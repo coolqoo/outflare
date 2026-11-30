@@ -162,7 +162,7 @@ func (s *Service) HandleWebhook(ctx context.Context, integrationID string, h htt
 // its mailboxes are read without anyone opening the list. Other connectors
 // are ignored. Register it as a connectors.Store OnConnect hook.
 func (s *Service) Connected(ctx context.Context, tx pgx.Tx, i connectors.Integration) error {
-	if !s.IsVendor(i.Connector) {
+	if !s.IsVendor(ctx, i.WorkspaceID, i.Connector) {
 		return nil
 	}
 	_, err := s.Ensure(ctx, tx, i.WorkspaceID, i.ID)
@@ -174,7 +174,7 @@ func (s *Service) Connected(ctx context.Context, tx pgx.Tx, i connectors.Integra
 // Other connectors are ignored. Register it as a connectors.Store
 // OnReconnect hook.
 func (s *Service) Reconnected(ctx context.Context, tx pgx.Tx, i connectors.Integration) error {
-	if !s.IsVendor(i.Connector) {
+	if !s.IsVendor(ctx, i.WorkspaceID, i.Connector) {
 		return nil
 	}
 	started, err := s.Ensure(ctx, tx, i.WorkspaceID, i.ID)

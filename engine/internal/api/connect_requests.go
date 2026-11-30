@@ -119,7 +119,7 @@ func (s *Server) createConnectRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	// A mailbox sign-in adds a mailbox, so asking for one needs what adding
 	// a mailbox needs.
-	if _, mail := s.mailSignIn(def.ID); mail {
+	if _, mail := s.mailSignIn(r.Context(), a.WorkspaceID, def.ID); mail {
 		if msg := mailboxRefusal(a); msg != "" {
 			writeError(w, r, http.StatusForbidden, "forbidden", msg)
 			return
@@ -294,7 +294,7 @@ func (s *Server) openLink(w http.ResponseWriter, r *http.Request, token string) 
 		return p, connectors.Definition{}, false
 	}
 	// Signing in to a mailbox adds it, so the person needs mailboxes.manage too.
-	if _, mail := s.mailSignIn(p.Connector); mail && !auth.Grants(scopes, auth.ScopeMailboxesManage) {
+	if _, mail := s.mailSignIn(r.Context(), p.Workspace, p.Connector); mail && !auth.Grants(scopes, auth.ScopeMailboxesManage) {
 		writeError(w, r, http.StatusForbidden, "forbidden", "your role in this workspace can't add mailboxes: ask a workspace admin to open the link")
 		return p, connectors.Definition{}, false
 	}

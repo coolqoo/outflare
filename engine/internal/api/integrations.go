@@ -790,7 +790,7 @@ func (s *Server) integrationAuthorize(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusNotFound, "not_found", "no OAuth connector by that id")
 		return
 	}
-	_, mail := s.mailSignIn(def.ID)
+	_, mail := s.mailSignIn(r.Context(), a.WorkspaceID, def.ID)
 	if mail {
 		// Signing in adds the mailbox, which needs what adding one needs.
 		if msg := mailboxRefusal(a); msg != "" {
@@ -1006,7 +1006,7 @@ func (s *Server) integrationCallback(w http.ResponseWriter, r *http.Request) {
 	if actorType == "" {
 		actorType = "human"
 	}
-	if ms, ok := s.mailSignIn(def.ID); ok {
+	if ms, ok := s.mailSignIn(r.Context(), st.Workspace, def.ID); ok {
 		id, refused, err := s.finishMailSignIn(r.Context(), st, def, ms, creds, account, actorType, name)
 		switch {
 		case errors.Is(err, errRequestUsed):

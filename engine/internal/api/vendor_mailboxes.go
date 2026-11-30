@@ -40,7 +40,7 @@ func (s *Server) loadVendor(w http.ResponseWriter, r *http.Request) (connectors.
 	if !ok {
 		return i, false
 	}
-	if !s.vendors.IsVendor(i.Connector) {
+	if !s.vendors.IsVendor(r.Context(), i.WorkspaceID, i.Connector) {
 		writeError(w, r, http.StatusUnprocessableEntity, "not_a_supplier", "this integration is not a mailbox supplier, so it has no mailboxes to import")
 		return i, false
 	}

@@ -67,8 +67,8 @@ func (s *Service) CompatURL(ws string) string {
 }
 
 // CanPush reports whether a connector supports push.
-func (s *Service) CanPush(connector string) bool {
-	c, ok := s.Store.Registry.Get(connector)
+func (s *Service) CanPush(ctx context.Context, ws, connector string) bool {
+	c, ok := s.Store.ConnectorIn(ctx, ws, connector)
 	if !ok {
 		return false
 	}
@@ -88,7 +88,7 @@ func (s *Service) pushStatus(ctx context.Context, q connectors.Querier, ws, id s
 	if err != nil {
 		return p, err
 	}
-	if u := s.CompatURL(ws); u != "" && s.CanPush(connector) {
+	if u := s.CompatURL(ws); u != "" && s.CanPush(ctx, ws, connector) {
 		p.Available = true
 		p.BaseURL = &u
 	}
@@ -115,7 +115,7 @@ func (s *Service) EnablePush(ctx context.Context, tx pgx.Tx, ws, id, tokenID, se
 	if err != nil {
 		return err
 	}
-	if !s.CanPush(connector) || s.CompatURL(ws) == "" {
+	if !s.CanPush(ctx, ws, connector) || s.CompatURL(ws) == "" {
 		return ErrPushUnavailable
 	}
 	if state == PushOn || state == PushConnecting {
