@@ -7673,7 +7673,24 @@ paths:
           description: Plugin store response.
           content:
             application/json:
-              schema: { type: object, required: [data], properties: { data: { type: array, items: { $ref: "#/components/schemas/ConnectorPluginPackage" } } } }
+              schema: { type: object, required: [data, refresh_available], properties: { refresh_available: { type: boolean }, data: { type: array, items: { $ref: "#/components/schemas/ConnectorPluginPackage" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{ws}/plugins/catalog/refresh:
+    parameters: [{ $ref: "#/components/parameters/Workspace" }]
+    post:
+      operationId: refreshConnectorPluginCatalog
+      tags: [connectors]
+      summary: Queue a refresh of the configured signed plugin catalog
+      x-outflare-access: { scope: integrations.manage }
+      responses:
+        "202":
+          description: The catalog refresh task or a mission approval.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: "#/components/schemas/ConnectorPluginDownload" }
+                  - { $ref: "#/components/schemas/MissionHeld" }
         default: { $ref: "#/components/responses/Error" }
   /v1/workspaces/{ws}/plugins/packages:
     parameters:

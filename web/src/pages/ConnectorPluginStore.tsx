@@ -34,6 +34,7 @@ export function ConnectorPluginStore({ ws, canManage, onChanged, onConnect }: {
   onConnect: (id: string) => Promise<void>;
 }) {
   const [catalog, setCatalog] = useState<Package[] | null>(null);
+  const [canRefresh, setCanRefresh] = useState(false);
   const [installed, setInstalled] = useState<Installation[] | null>(null);
   const [tab, setTab] = useState<"catalog" | "installed">("catalog");
   const [query, setQuery] = useState("");
@@ -52,6 +53,7 @@ export function ConnectorPluginStore({ ws, canManage, onChanged, onConnect }: {
     ]);
     if (c.error || i.error) setFailure(errorMessage(c.error ?? i.error));
     setCatalog(c.data?.data ?? []);
+    setCanRefresh(c.data?.refresh_available ?? false);
     setInstalled(i.data?.data ?? []);
   }, [ws]);
   useEffect(() => { void load(); }, [load]);
@@ -72,14 +74,18 @@ export function ConnectorPluginStore({ ws, canManage, onChanged, onConnect }: {
         if (cancelled) return;
         if (p.data) setSelected(p.data);
         else setFailure(errorMessage(p.error));
+      } else if (result.data?.status === "ready") {
+        await load();
+        if (cancelled) return;
+        toast("Plugin catalog refreshed.");
       } else {
-        setFailure(result.error ? errorMessage(result.error) : `Package download failed (${result.data?.error_code ?? "unavailable"}).`);
+        setFailure(result.error ? errorMessage(result.error) : `Plugin task failed (${result.data?.error_code ?? "unavailable"}).`);
       }
       setDownload(null);
     }
     void poll(download);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [ws, download]);
+  }, [ws, download, load]);
 
   async function prepare(body: Source) {
     setFailure("");
@@ -166,7 +172,17 @@ export function ConnectorPluginStore({ ws, canManage, onChanged, onConnect }: {
           setBusy(true);
           void encode(file).then((upload) => prepare({ upload })).catch((err: Error) => { setFailure(err.message); setBusy(false); });
         }} />
-        {download && <p role="status" className="text-sm text-muted-foreground">Downloading and validating package…</p>}
+        {canRefresh && <Button variant="ghost" disabled={busy || !!download} onClick={async () => {
+          setBusy(true);
+          setFailure("");
+          try {
+            const result = await api.POST("/v1/workspaces/{ws}/plugins/catalog/refresh", { params: { path: { ws } } });
+            if (result.error || !result.data) { setFailure(errorMessage(result.error)); return; }
+            if ("id" in result.data && "status" in result.data && result.data.status === "queued") setDownload(result.data.id);
+            else toast("Waiting for mission approval.");
+          } finally { setBusy(false); }
+        }}>Refresh catalog</Button>}
+        {download && <p role="status" className="text-sm text-muted-foreground">Checking the download…</p>}
       </div>}
       {selected && <article className="space-y-2 rounded-lg border p-4">
         <h3 className="font-semibold">{selected.name} {selected.version}</h3>

@@ -113,8 +113,7 @@ func Validate(data []byte) (*Package, error) {
 		files[entry.Name] = b
 	}
 	p := &Package{wasm: files["connector.wasm"], manifest: files["manifest.yaml"], fixtures: files["tests.json"]}
-	sum := sha256.Sum256(data)
-	p.Digest = hex.EncodeToString(sum[:])
+	p.Digest = Digest(data)
 	d := json.NewDecoder(bytes.NewReader(files["plugin.json"]))
 	d.DisallowUnknownFields()
 	if err := d.Decode(&p.Metadata); err != nil || d.Decode(new(any)) != io.EOF {
@@ -250,4 +249,10 @@ func Pack(files map[string][]byte) ([]byte, error) {
 func CheckURL(raw string) error {
 	_, err := publicURL(raw)
 	return err
+}
+
+// Digest returns the canonical spelling used for an exact ZIP's SHA-256.
+func Digest(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }

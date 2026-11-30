@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -23,6 +24,7 @@ func (s *Server) routesConnectorPlugins(mux *http.ServeMux) {
 	read, manage := auth.ScopeIntegrationsRead, auth.ScopeIntegrationsManage
 	const base = "/v1/workspaces/{ws}/plugins"
 	mux.HandleFunc("GET "+base+"/catalog", s.inWorkspace(read, s.pluginCatalog))
+	mux.HandleFunc("POST "+base+"/catalog/refresh", s.inWorkspace(manage, s.refreshPluginCatalog))
 	mux.HandleFunc("POST "+base+"/packages", s.inWorkspace(manage, s.preparePlugin))
 	mux.HandleFunc("GET "+base+"/packages/{digest}", s.inWorkspace(read, s.pluginPackage))
 	mux.HandleFunc("GET "+base+"/downloads/{id}", s.inWorkspace(read, s.pluginDownload))
@@ -60,7 +62,33 @@ func (s *Server) pluginCatalog(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": data})
+	out := make([]plugins.PackageInfo, 0, len(data))
+	for _, item := range data {
+		out = append(out, item.PackageInfo)
+	}
+	store := s.pluginStore()
+	refresh := store != nil && store.Remote != nil
+	if refresh {
+		a := accessFrom(r.Context())
+		entries, err := store.RemoteCatalogEntries(r.Context(), a.WorkspaceID)
+		if err != nil {
+			s.pluginError(w, r, err)
+			return
+		}
+		for _, e := range entries {
+			found := false
+			for _, i := range out {
+				if i.Digest == e.Digest {
+					found = true
+					break
+				}
+			}
+			if !found {
+				out = append(out, e.PackageInfo)
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": out, "refresh_available": refresh})
 }
 
 type pluginDownloadView struct {
@@ -71,8 +99,11 @@ type pluginDownloadView struct {
 }
 
 type pluginDownloadInput struct {
-	ID  string `json:"id"`
-	URL string `json:"url"`
+	Digest  string `json:"digest,omitempty"`
+	Source  string `json:"catalog_source,omitempty"`
+	Refresh bool   `json:"refresh,omitempty"`
+	ID      string `json:"id"`
+	URL     string `json:"url"`
 }
 
 func (s *Server) preparePlugin(w http.ResponseWriter, r *http.Request) {
@@ -109,24 +140,7 @@ func (s *Server) preparePlugin(w http.ResponseWriter, r *http.Request) {
 			s.pluginError(w, r, err)
 			return
 		}
-		result := pluginDownloadView{ID: uuid.NewString(), Status: "queued"}
-		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `INSERT INTO connector_plugin_downloads(workspace_id,id) VALUES($1,$2)`, a.WorkspaceID, result.ID); err != nil {
-				return err
-			}
-			ws := a.WorkspaceID
-			_, err := jobs.Enqueue(ctx, tx, jobs.NewJob{Kind: pluginDownloadJob, WorkspaceID: &ws, IdempotencyKey: result.ID,
-				Payload: pluginDownloadInput{ID: result.ID, URL: req.URL}})
-			if err != nil {
-				return err
-			}
-			return record(ctx, tx, &a.principal, ws, "connector_plugin.download_queued", "connector_plugin_download", result.ID, nil)
-		})
-		if err != nil {
-			s.pluginError(w, r, err)
-			return
-		}
-		writeJSON(w, http.StatusAccepted, result)
+		s.enqueuePluginDownload(w, r, pluginDownloadInput{URL: req.URL})
 		return
 	}
 	data := req.Upload
@@ -145,6 +159,17 @@ func (s *Server) preparePlugin(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if !trusted {
+			entries, err := store.RemoteCatalogEntries(ctx, a.WorkspaceID)
+			if err != nil {
+				s.pluginError(w, r, err)
+				return
+			}
+			for _, e := range entries {
+				if e.Digest == req.CatalogDigest {
+					s.enqueuePluginDownload(w, r, pluginDownloadInput{URL: e.URL, Digest: e.Digest, Source: store.Remote.Source()})
+					return
+				}
+			}
 			s.pluginError(w, r, plugins.ErrNotFound)
 			return
 		}
@@ -219,7 +244,16 @@ func (s *Server) downloadPluginJob(ctx context.Context, j jobs.Job) error {
 	if err != nil {
 		return err
 	}
+	if in.Refresh {
+		return s.runPluginCatalogRefresh(ctx, j, ws, in.ID)
+	}
+	if in.Digest != "" && (store.Remote == nil || store.Remote.Source() != in.Source) {
+		return s.finishPluginDownload(ctx, j, ws, in.ID, fmt.Errorf("%w: catalog source changed", plugins.ErrInvalid))
+	}
 	data, err := store.Fetch(ctx, in.URL)
+	if err == nil && in.Digest != "" && plugins.Digest(data) != in.Digest {
+		err = fmt.Errorf("%w: package digest differs from the signed catalog", plugins.ErrInvalid)
+	}
 	var p *plugins.Package
 	if err == nil {
 		p, err = store.Prepare(ctx, data)
@@ -230,7 +264,7 @@ func (s *Server) downloadPluginJob(ctx context.Context, j jobs.Job) error {
 			if err != nil || tag.RowsAffected() == 0 {
 				return err
 			}
-			if _, err = plugins.Put(ctx, tx, ws, p, data, false); err != nil {
+			if _, err = plugins.Put(ctx, tx, ws, p, data, in.Digest != ""); err != nil {
 				return err
 			}
 			if _, err = tx.Exec(ctx, `UPDATE connector_plugin_downloads SET digest=$3 WHERE workspace_id=$1 AND id=$2`, ws, in.ID, p.Digest); err != nil {
@@ -239,6 +273,10 @@ func (s *Server) downloadPluginJob(ctx context.Context, j jobs.Job) error {
 			return audit.Record(ctx, tx, audit.Event{WorkspaceID: ws, ActorType: "system", Action: "connector_plugin.package_validated", TargetType: "connector_plugin", TargetID: p.ConnectorID()})
 		})
 	}
+	return s.finishPluginDownload(ctx, j, ws, in.ID, err)
+}
+
+func (s *Server) finishPluginDownload(ctx context.Context, j jobs.Job, ws, id string, err error) error {
 	if err == nil {
 		return nil
 	}
@@ -255,7 +293,7 @@ func (s *Server) downloadPluginJob(ctx context.Context, j jobs.Job) error {
 		return err
 	}
 	track.Fail(ctx, s.log, track.Event{Name: "connector_plugin.download_failed", WorkspaceID: ws, ActorType: "system", Surface: "job"}, code, err)
-	_, err = s.pool.Exec(ctx, `UPDATE connector_plugin_downloads SET status='failed',error_code=$3 WHERE workspace_id=$1 AND id=$2 AND status='queued'`, ws, in.ID, code)
+	_, err = s.pool.Exec(ctx, `UPDATE connector_plugin_downloads SET status='failed',error_code=$3 WHERE workspace_id=$1 AND id=$2 AND status='queued'`, ws, id, code)
 	return err
 }
 

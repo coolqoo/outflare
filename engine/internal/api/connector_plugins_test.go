@@ -34,7 +34,12 @@ func TestConnectorPluginLifecycle(t *testing.T) {
 	owner, ws := setupOwner(t, e.h)
 	base := "/v1/workspaces/" + ws
 	packagePath := base + "/plugins/packages"
-	catalog := owner.must(200, "GET", base+"/plugins/catalog", nil)["data"].([]any)
+	listing := owner.must(200, "GET", base+"/plugins/catalog", nil)
+	if listing["refresh_available"] != false {
+		t.Fatalf("unexpected remote catalog: %v", listing)
+	}
+	owner.must(409, "POST", base+"/plugins/catalog/refresh", nil)
+	catalog := listing["data"].([]any)
 	if len(catalog) < 2 {
 		t.Fatalf("catalog: %v", catalog)
 	}

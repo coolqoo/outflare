@@ -264,6 +264,7 @@ Read (always available):
 | `list_inbox`, `get_inbox_message` | Replies from every mailbox and connected sequencer, filtered by brand, label, group (hot, later, closed, automatic), source, tag, review or confidence, and the whole conversation with a lead |
 | `list_inbox_tags`, `list_inbox_views` | One brand's reply tags with counts, and the inbox filters people saved for it (each brand has its own) |
 | `list_connector_plugins` | Browse reviewed packages in the connector plugin store. |
+| `refresh_connector_plugin_catalog` | Queue a refresh of the configured signed catalog. |
 | `list_installed_connector_plugins` | List this workspace's installations, versions and status. |
 | `get_connector_plugin` | Read an installation and its available versions. |
 | `get_connector_plugin_package` | Read a staged package's metadata and requested permissions. |

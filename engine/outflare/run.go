@@ -278,10 +278,14 @@ func Run(ctx context.Context, log *slog.Logger, cmd string, exts ...Extension) e
 		return err
 	}
 	defer pluginRuntime.Close(context.Background())
+	pluginCatalog, err := plugins.NewRemoteCatalog(cfg.PluginCatalogURL, cfg.PluginCatalogSigner)
+	if err != nil {
+		return err
+	}
 	oauthApps := connectors.OAuthAppsFromEnv(registry)
 	connectors.AddMetadataClients(oauthApps, registry, cfg.PublicURL)
 	integrations := &connectors.Store{Pool: pool, Box: box, Registry: registry, Client: connectorHTTP,
-		OAuthApps: oauthApps, Plugins: &plugins.Store{Pool: pool, Runtime: pluginRuntime}}
+		OAuthApps: oauthApps, Plugins: &plugins.Store{Pool: pool, Runtime: pluginRuntime, Remote: pluginCatalog}}
 	tokens.Integrations = integrations
 	send.Platforms = integrations
 	verifier := &verify.Service{Pool: pool, Store: integrations, Builtin: verifiers.Builtin{Resolver: net.DefaultResolver}, Log: log}

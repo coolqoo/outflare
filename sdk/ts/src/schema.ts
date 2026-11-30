@@ -5546,6 +5546,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/workspaces/{ws}/plugins/catalog/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The workspace ID, or its slug (its name in web app URLs). IDs never change; a slug can, so store IDs. */
+                ws: components["parameters"]["Workspace"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Queue a refresh of the configured signed plugin catalog */
+        post: operations["refreshConnectorPluginCatalog"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/workspaces/{ws}/plugins/packages": {
         parameters: {
             query?: never;
@@ -87926,8 +87946,33 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        refresh_available: boolean;
                         data: components["schemas"]["ConnectorPluginPackage"][];
                     };
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    refreshConnectorPluginCatalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The workspace ID, or its slug (its name in web app URLs). IDs never change; a slug can, so store IDs. */
+                ws: components["parameters"]["Workspace"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The catalog refresh task or a mission approval. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorPluginDownload"] | components["schemas"]["MissionHeld"];
                 };
             };
             default: components["responses"]["Error"];

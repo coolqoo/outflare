@@ -1254,6 +1254,15 @@ export function createServer({ client: gtm, workspace, readOnly = false, brand: 
     () => call(() => gtm.GET("/v1/workspaces/{ws}/plugins/catalog", { params: { path } })),
   );
 
+  if (!readOnly) server.registerTool(
+    "refresh_connector_plugin_catalog",
+    {
+      title: "Refresh the signed connector plugin catalog",
+      description: "Queues a refresh of the server's configured signed catalog. Poll get_connector_plugin_download for its status.",
+    },
+    () => call(() => gtm.POST("/v1/workspaces/{ws}/plugins/catalog/refresh", { params: { path } })),
+  );
+
   server.registerTool(
     "list_installed_connector_plugins",
     {

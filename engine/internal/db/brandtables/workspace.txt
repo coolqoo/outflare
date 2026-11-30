@@ -121,3 +121,4 @@ workspace_features
 connector_plugins
 connector_plugin_packages
 connector_plugin_downloads
+connector_plugin_catalogs

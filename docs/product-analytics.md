@@ -594,3 +594,6 @@ use `connector_plugin.download_failed`, `connector_plugin.lookup_failed`
 and `connector_plugin.run_failed` with the error code. A waiting worker
 records `job.paused`. The browser records `ui.connector_plugin_store_opened`
 and `ui.connector_plugin_tab_opened` when someone navigates the store.
+
+Refreshing a signed connector catalog emits `connector_plugin.catalog_refresh_queued`
+and then `connector_plugin.catalog_refreshed` when a verified list is stored.

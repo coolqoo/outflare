@@ -18,6 +18,7 @@ import (
 )
 
 type Store struct {
+	Remote  *RemoteCatalog
 	Pool    *pgxpool.Pool
 	Runtime *Runtime
 }

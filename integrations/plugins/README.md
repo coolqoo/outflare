@@ -83,3 +83,9 @@ The runtime limits each invocation to 30 seconds, 64 MiB of guest memory, 16 MiB
 Write tests with fake credential values, accounts and domains. A case contains an `input` invocation and an `expect` result. Provide `http` steps for provider requests in order. Each step has `method`, `url`, numeric `status` and the literal response `body`. Fixtures run with a fake transport during validation and never call the live provider.
 
 Use `outflare plugin check PACKAGE` to verify the format, ABI and fixtures. To distribute your plugin, share the ZIP and its SHA-256 digest, or serve the ZIP from a public HTTPS address. To propose a package for the store, submit its source, license, reproducible build instructions, fixtures, credential scope and outbound host list in a PR. A custom package displays as Community. Outflare marks the exact reviewed packages in its store.
+
+## Optional signed catalog for self-hosted servers
+
+Set `OUTFLARE_PLUGIN_CATALOG_URL` to the catalog's public HTTPS endpoint and `OUTFLARE_PLUGIN_CATALOG_SIGNER` to the Base64 encoding of its Ed25519 public key. The server keeps the last list verified with that source and key. A workspace administrator refreshes the list in the store.
+
+Serve a JSON envelope with `payload` and `signature`. Both are standard Base64 strings. The payload is the UTF-8 JSON release array. The signature covers the decoded payload bytes. Each release contains the package metadata from the author manifest, its exact ZIP SHA-256 in lowercase hex as `digest`, and a public HTTPS ZIP link as `url`. The download is allowed to stage the release only when its SHA-256 matches the signed digest.
