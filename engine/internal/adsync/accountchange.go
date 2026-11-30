@@ -126,7 +126,7 @@ func (s *Syncer) ApplyAccountChange(ctx context.Context, ws, changeID string, la
 	var check func() (bool, string, error)
 	switch kind {
 	case AccountConversionCreate:
-		m, ok := o.Connector.(connectors.AdConversionManager)
+		m, ok := connectors.As[connectors.AdConversionManager](o.Connector)
 		if !ok || req.Conversion == nil {
 			return invalid("create conversion actions")
 		}
@@ -147,7 +147,7 @@ func (s *Syncer) ApplyAccountChange(ctx context.Context, ws, changeID string, la
 			return false, "the platform doesn't list the new conversion action yet", nil
 		}
 	case AccountCalloutAdd, AccountCalloutRemove:
-		m, ok := o.Connector.(connectors.AdCalloutManager)
+		m, ok := connectors.As[connectors.AdCalloutManager](o.Connector)
 		if !ok {
 			return invalid("change callouts")
 		}
@@ -173,7 +173,7 @@ func (s *Syncer) ApplyAccountChange(ctx context.Context, ws, changeID string, la
 			return true, "", nil
 		}
 	case AccountPortfolioCreate, AccountPortfolioUpdate:
-		m, ok := o.Connector.(connectors.AdPortfolioManager)
+		m, ok := connectors.As[connectors.AdPortfolioManager](o.Connector)
 		if !ok || req.Portfolio == nil {
 			return invalid("change bidding strategies")
 		}

@@ -148,8 +148,8 @@ func (s *Server) syncNetworkSource(ctx context.Context, src networkCostSource) (
 	if err != nil {
 		return 0, s.networkCostFailed(ctx, src, err)
 	}
-	reader, ok1 := o.Connector.(connectors.AdsReader)
-	targets, ok2 := o.Connector.(connectors.AdTargetReader)
+	reader, ok1 := connectors.As[connectors.AdsReader](o.Connector)
+	targets, ok2 := connectors.As[connectors.AdTargetReader](o.Connector)
 	if !ok1 || !ok2 {
 		metrics.TrackerNetworkCostSync(network, "not_connected")
 		return 0, nil
@@ -195,7 +195,7 @@ func (s *Server) syncNetworkSource(ctx context.Context, src networkCostSource) (
 		}
 	}
 	// Then each campaign's targets as the network holds them now.
-	if lister, ok := o.Connector.(connectors.AdTargetStateReader); ok {
+	if lister, ok := connectors.As[connectors.AdTargetStateReader](o.Connector); ok {
 		if err := s.syncNetworkTargets(ctx, src, lister, o, acct, seen); err != nil {
 			return done, err
 		}

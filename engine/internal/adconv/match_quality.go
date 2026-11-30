@@ -87,7 +87,7 @@ func (s *Sender) matchQualityConnectors() []string {
 	}
 	for _, d := range s.Store.Registry.All() {
 		if c, ok := s.Store.Registry.Get(d.ID); ok {
-			if _, ok := c.(connectors.MatchQualityReader); ok {
+			if _, ok := connectors.As[connectors.MatchQualityReader](c); ok {
 				out = append(out, d.ID)
 			}
 		}
@@ -203,7 +203,7 @@ func (s *Sender) ReadMatchQuality(ctx context.Context, ws, accountID, targetID s
 	if err != nil {
 		return res, err
 	}
-	reader, ok := o.Connector.(connectors.MatchQualityReader)
+	reader, ok := connectors.As[connectors.MatchQualityReader](o.Connector)
 	if !ok {
 		return res, connectors.ErrNotFound
 	}

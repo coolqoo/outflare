@@ -234,7 +234,7 @@ type Request struct {
 	// of text as the model writes it, so a chat can show the reply as it
 	// comes. Chat still returns the whole Response at the end, exactly as
 	// without it. It runs on the calling goroutine and must not block.
-	OnText func(delta string)
+	OnText func(delta string) `json:"-"`
 }
 
 // Citation is a web page a model's answer is based on.

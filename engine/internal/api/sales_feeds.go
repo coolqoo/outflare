@@ -284,7 +284,7 @@ func (s *Server) feedConnection(w http.ResponseWriter, r *http.Request, a *acces
 		s.feedFailed(w, r, a, "open", err)
 		return nil, nil, false
 	}
-	reader, ok := o.Connector.(connectors.FeedReader)
+	reader, ok := connectors.As[connectors.FeedReader](o.Connector)
 	if !ok {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", notOne)
 		return nil, nil, false

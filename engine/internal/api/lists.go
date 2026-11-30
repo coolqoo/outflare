@@ -280,7 +280,7 @@ func (s *Server) applyList(ctx context.Context, a *access, in *listInput, v *lis
 		if err != nil {
 			return connectors.Definition{}, err
 		}
-		d, _ := s.integrations.Registry.Definition(i.Connector)
+		d, _ := s.integrations.ConnectorDefinitionIn(ctx, i.WorkspaceID, i.Connector)
 		if !d.Has(capability) {
 			what := map[string]string{connectors.CapSearchPeople: "search for people", connectors.CapEnrichPerson: "find emails or enrich people"}[capability]
 			return d, errInvalid(d.Name + " cannot " + what)
@@ -391,7 +391,7 @@ func (s *Server) searchFilters(d connectors.Definition) ([]string, bool) {
 	if !ok {
 		return nil, false
 	}
-	ps, ok := c.(connectors.PeopleSearcher)
+	ps, ok := connectors.As[connectors.PeopleSearcher](c)
 	if !ok {
 		return nil, false
 	}
@@ -1018,7 +1018,7 @@ func (s *Server) listDataProviders(w http.ResponseWriter, r *http.Request) {
 			AuthOptions: opts, Fields: fields, Pricing: d.Pricing,
 			Status: d.Status, Capabilities: d.Capabilities, Filters: []string{}, Integrations: []dataIntegrationView{}}
 		if c, ok := s.integrations.Registry.Get(d.ID); ok {
-			if ps, ok := c.(connectors.PeopleSearcher); ok {
+			if ps, ok := connectors.As[connectors.PeopleSearcher](c); ok {
 				v.Filters = ps.SearchFilters()
 			}
 		}

@@ -39,7 +39,7 @@ func (cs *Connections) OpenID(ctx context.Context, workspaceID string, brand *st
 		if i.ID != id || i.Status != connectors.StatusConnected {
 			continue
 		}
-		d, ok := cs.h.store.Registry.Definition(i.Connector)
+		d, ok := cs.h.store.ConnectorDefinitionIn(ctx, workspaceID, i.Connector)
 		if !ok || !d.Has(capability) {
 			return nil, ErrNotConnected
 		}
@@ -57,7 +57,7 @@ func (cs *Connections) OpenID(ctx context.Context, workspaceID string, brand *st
 
 // InspectWorkspaceDomain uses only the selected connection's credentials.
 func (c *Connection) InspectWorkspaceDomain(ctx context.Context, customerID, domain string) (WorkspaceDomain, error) {
-	v, ok := c.o.Connector.(connectors.WorkspaceInspector)
+	v, ok := connectors.As[connectors.WorkspaceInspector](c.o.Connector)
 	if !ok {
 		return WorkspaceDomain{}, ErrNotConnected
 	}
@@ -83,7 +83,7 @@ type (
 // UpdateWorkspaceUser changes one existing user's profile with only the
 // selected connection's credentials.
 func (c *Connection) UpdateWorkspaceUser(ctx context.Context, u WorkspaceUserUpdate) (WorkspaceUserResult, error) {
-	v, ok := c.o.Connector.(connectors.WorkspaceUserManager)
+	v, ok := connectors.As[connectors.WorkspaceUserManager](c.o.Connector)
 	if !ok {
 		return WorkspaceUserResult{}, ErrNotConnected
 	}
@@ -112,7 +112,7 @@ type (
 // CreateWorkspaceUser creates one user with only the selected connection's
 // credentials. A retry for a user already in that tenant changes nothing.
 func (c *Connection) CreateWorkspaceUser(ctx context.Context, u WorkspaceUserCreate) (WorkspaceUserCreated, error) {
-	v, ok := c.o.Connector.(connectors.WorkspaceUserCreator)
+	v, ok := connectors.As[connectors.WorkspaceUserCreator](c.o.Connector)
 	if !ok {
 		return WorkspaceUserCreated{}, ErrNotConnected
 	}
@@ -125,7 +125,7 @@ func (c *Connection) CreateWorkspaceUser(ctx context.Context, u WorkspaceUserCre
 // CheckWorkspaceCreate says whether the selected connection could create a
 // user now, without creating or changing anything. Nil means it could.
 func (c *Connection) CheckWorkspaceCreate(ctx context.Context) error {
-	v, ok := c.o.Connector.(connectors.WorkspaceCreateChecker)
+	v, ok := connectors.As[connectors.WorkspaceCreateChecker](c.o.Connector)
 	if !ok {
 		return ErrNotConnected
 	}

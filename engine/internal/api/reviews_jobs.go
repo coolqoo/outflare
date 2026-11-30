@@ -77,7 +77,7 @@ func (s *Server) webSearchers(ctx context.Context, q connectors.Querier, ws stri
 		return nil, nil
 	}
 	var ids []string
-	for _, d := range s.integrations.Registry.All() {
+	for _, d := range s.integrations.WorkspaceDefinitions(ctx, ws) {
 		if d.Has(connectors.CapWebSearch) {
 			ids = append(ids, d.ID)
 		}
@@ -310,7 +310,7 @@ func (s *Server) ReadReviewPages(ctx context.Context, ws, integrationID string) 
 		}
 		return nil
 	}
-	f, ok := o.Connector.(connectors.PageFetcher)
+	f, ok := connectors.As[connectors.PageFetcher](o.Connector)
 	if !ok {
 		return nil
 	}
@@ -372,7 +372,7 @@ var errPagePending = errors.New("the page reader is still reading the page")
 // otherwise with one wait for the answer. Saving the job on the page
 // failing is a *reviewBug.
 func (s *Server) fetchReviewURL(ctx context.Context, ws string, o *connectors.Opened, f connectors.PageFetcher, p *dueReviewPage, url string, render bool) (connectors.FetchedPage, error) {
-	j, ok := f.(connectors.PageJobs)
+	j, ok := connectors.As[connectors.PageJobs](f)
 	if !ok || !render {
 		return f.FetchPage(ctx, o.Client, o.Creds, url, render)
 	}
@@ -841,7 +841,7 @@ func (s *Server) DiscoverReviewPages(ctx context.Context, ws, brandID string) er
 	if err != nil {
 		return fail("connector_"+connectors.KindOf(err), err)
 	}
-	ws2, ok := o.Connector.(connectors.WebSearcher)
+	ws2, ok := connectors.As[connectors.WebSearcher](o.Connector)
 	if !ok {
 		return nil
 	}

@@ -90,11 +90,11 @@ func (s *Server) seoSources(ctx context.Context, ws string, sel brandSel) ([]seo
 	}
 	out := []seoSource{}
 	for _, i := range list {
-		c, ok := s.integrations.Registry.Get(i.Connector)
+		c, ok := s.integrations.ConnectorIn(ctx, i.WorkspaceID, i.Connector)
 		if !ok {
 			continue
 		}
-		r, ok := c.(connectors.SEOReader)
+		r, ok := connectors.As[connectors.SEOReader](c)
 		if !ok {
 			continue
 		}
@@ -179,8 +179,8 @@ func (s *Server) openSEO(w http.ResponseWriter, r *http.Request) (*connectors.Op
 	if !ok {
 		return nil, nil, false
 	}
-	c, _ := s.integrations.Registry.Get(i.Connector)
-	reader, isReader := c.(connectors.SEOReader)
+	c, _ := s.integrations.ConnectorIn(r.Context(), i.WorkspaceID, i.Connector)
+	reader, isReader := connectors.As[connectors.SEOReader](c)
 	if !isReader {
 		writeError(w, r, http.StatusBadRequest, "not_seo", i.Name+" is not an SEO connection; GET /v1/brands/{brand}/seo lists them")
 		return nil, nil, false

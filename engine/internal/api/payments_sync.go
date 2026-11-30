@@ -178,7 +178,7 @@ func (s *Server) syncPayments(ctx context.Context, ws, id string) error {
 	if err != nil {
 		return err
 	}
-	reader, ok := o.Connector.(connectors.PaymentReader)
+	reader, ok := connectors.As[connectors.PaymentReader](o.Connector)
 	if !ok || o.Status != connectors.StatusConnected {
 		return nil
 	}

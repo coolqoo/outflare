@@ -168,12 +168,12 @@ func (s *Service) URL(token string) string {
 }
 
 // Hooked returns the connector's webhook support, if it has any.
-func (s *Service) Hooked(connector string) (connectors.Hooked, bool) {
-	c, ok := s.Store.Registry.Get(connector)
+func (s *Service) Hooked(ctx context.Context, ws, connector string) (connectors.Hooked, bool) {
+	c, ok := s.Store.ConnectorIn(ctx, ws, connector)
 	if !ok {
 		return nil, false
 	}
-	h, ok := c.(connectors.Hooked)
+	h, ok := connectors.As[connectors.Hooked](c)
 	return h, ok
 }
 
@@ -212,7 +212,7 @@ type registerPayload struct {
 // Connected sets up live updates for a new connection that can send them.
 // Register it as a connectors.Store OnConnect hook.
 func (s *Service) Connected(ctx context.Context, tx pgx.Tx, i connectors.Integration) error {
-	h, ok := s.Hooked(i.Connector)
+	h, ok := s.Hooked(ctx, i.WorkspaceID, i.Connector)
 	if !ok || !h.HookSetup().Auto || !s.Reachable() {
 		return nil
 	}
@@ -227,7 +227,7 @@ func (s *Service) SetUp(ctx context.Context, tx pgx.Tx, ws, integrationID string
 	if err != nil {
 		return err
 	}
-	if _, ok := s.Hooked(i.Connector); !ok {
+	if _, ok := s.Hooked(ctx, i.WorkspaceID, i.Connector); !ok {
 		return ErrNotHooked
 	}
 	if !s.Reachable() {
@@ -237,7 +237,10 @@ func (s *Service) SetUp(ctx context.Context, tx pgx.Tx, ws, integrationID string
 }
 
 func (s *Service) setUp(ctx context.Context, tx pgx.Tx, ws, integrationID, connector string) error {
-	h, _ := s.Hooked(connector)
+	h, ok := s.Hooked(ctx, ws, connector)
+	if !ok {
+		return ErrNotHooked
+	}
 	auto := h.HookSetup().Auto
 	var status string
 	err := tx.QueryRow(ctx, `SELECT status FROM connection_hooks WHERE integration_id = $1 AND workspace_id = $2 FOR UPDATE`, integrationID, ws).Scan(&status)
@@ -366,7 +369,7 @@ func (s *Service) deleteRemote(ctx context.Context, q connectors.Querier, ws, in
 	if err != nil {
 		return
 	}
-	r, ok := o.Connector.(connectors.HookRegistrar)
+	r, ok := connectors.As[connectors.HookRegistrar](o.Connector)
 	if !ok {
 		return
 	}
@@ -394,7 +397,7 @@ func (s *Service) registerJob(ctx context.Context, job jobs.Job) error {
 		return err
 	}
 	ev.Props["connector"] = o.Integration.Connector
-	r, ok := o.Connector.(connectors.HookRegistrar)
+	r, ok := connectors.As[connectors.HookRegistrar](o.Connector)
 	if !ok {
 		return nil
 	}
@@ -498,7 +501,7 @@ func (s *Service) Receive(ctx context.Context, token string, h http.Header, body
 	out.Connector = connector
 	ev := track.Event{Name: "connection_hook.received", WorkspaceID: ws, ActorType: "system", Surface: "system",
 		Props: map[string]any{"integration_id": integrationID, "connector": connector}}
-	hk, ok := s.Hooked(connector)
+	hk, ok := s.Hooked(ctx, ws, connector)
 	if !ok {
 		metrics.HookDelivery(connector, "not_found")
 		return out, ErrNotFound
@@ -680,7 +683,7 @@ type View struct {
 // Get returns a connection's live updates; Status is off when they are
 // not set up.
 func (s *Service) Get(ctx context.Context, q connectors.Querier, ws string, i connectors.Integration) (View, error) {
-	h, ok := s.Hooked(i.Connector)
+	h, ok := s.Hooked(ctx, i.WorkspaceID, i.Connector)
 	if !ok {
 		return View{}, ErrNotHooked
 	}

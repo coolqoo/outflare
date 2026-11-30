@@ -112,7 +112,7 @@ func (m aivisModels) Open(ctx context.Context, ws string, t aivis.Target, cents 
 		return aivis.Choice{}, aivis.Refused{Code: "connector_needed",
 			Message: "An AI model connection chosen under SEO → AI visibility → Settings is no longer connected. Reconnect it or choose another."}
 	}
-	p, _ := llm.ProviderFor(conns[i].Connector)
+	p := models.Provider(conns[i])
 	price, ok := llm.KnownPrice(p.ID, t.Model)
 	if !ok && t.InputCents != nil && t.OutputCents != nil {
 		price, ok = llm.Price{Input: *t.InputCents, Output: *t.OutputCents}, true
@@ -131,7 +131,7 @@ func (m aivisModels) Open(ctx context.Context, ws string, t aivis.Target, cents 
 	if err != nil {
 		return aivis.Choice{}, err
 	}
-	model, err := llm.New(models.Config(p, o.Client, o.Creds["api_key"], t.Model))
+	model, err := models.OpenModel(o, t.Model)
 	if err != nil {
 		return aivis.Choice{}, refused(err)
 	}
@@ -321,7 +321,7 @@ func (s *Server) putAIVisibilitySettings(w http.ResponseWriter, r *http.Request)
 				bad(at + "integration_id is not a connected AI model in this workspace (Claude, OpenAI, Gemini, Mistral, xAI, DeepSeek, OpenRouter, Vercel AI Gateway or Requesty)")
 				return
 			}
-			p, _ := llm.ProviderFor(conns[j].Connector)
+			p := models.Provider(conns[j])
 			t.Provider = p.ID
 			switch {
 			case !modelID.MatchString(t.Model):

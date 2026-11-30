@@ -44,6 +44,7 @@ type Event struct {
 // brandOf finds a target's brand, by target type, from its id ($1) in the
 // workspace ($2).
 var brandOf = map[string]string{
+	"connector_plugin_run": `SELECT brand_id FROM connector_plugin_runs WHERE id = $1::uuid AND workspace_id = $2`,
 	"brand":                `SELECT id FROM brands WHERE id = $1::uuid AND workspace_id = $2`,
 	"product":              `SELECT brand_id FROM products WHERE id = $1::uuid AND workspace_id = $2`,
 	"sequence":             `SELECT brand_id FROM sequences WHERE id = $1::uuid AND workspace_id = $2`,

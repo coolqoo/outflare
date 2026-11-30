@@ -91,8 +91,8 @@ func (s *Server) adConnections(ctx context.Context, ws, id string) ([]adConnecti
 			return nil, err
 		}
 		c.Setup, c.ConversionFields, c.ConversionSet = []connectors.Field{}, []connectors.Field{}, []string{}
-		if conn, ok := s.integrations.Registry.Get(c.Connector); ok {
-			if n, ok := conn.(connectors.SetupNeeder); ok {
+		if conn, ok := s.integrations.ConnectorIn(ctx, ws, c.Connector); ok {
+			if n, ok := connectors.As[connectors.SetupNeeder](conn); ok {
 				// Optional fields (Reddit's conversions token) never hold
 				// the connection up; they are listed apart, so the
 				// connection's own screen can ask for them.
@@ -171,8 +171,8 @@ func (s *Server) setAdConnectionSetup(w http.ResponseWriter, r *http.Request) {
 		s.connectorFailed(w, r, err)
 		return
 	}
-	reader, ok := o.Connector.(connectors.AdsReader)
-	needer, ok2 := o.Connector.(connectors.SetupNeeder)
+	reader, ok := connectors.As[connectors.AdsReader](o.Connector)
+	needer, ok2 := connectors.As[connectors.SetupNeeder](o.Connector)
 	if !ok {
 		writeError(w, r, http.StatusNotFound, "not_found", "ad connection not found")
 		return

@@ -345,7 +345,7 @@ func (s *Server) slackSources(ctx context.Context, ws, integration string, chann
 	if err != nil {
 		return nil, err
 	}
-	reader, ok := o.Connector.(connectors.MessageReader)
+	reader, ok := connectors.As[connectors.MessageReader](o.Connector)
 	if !ok {
 		return nil, connectors.Errf(connectors.ErrInvalid, "that connection can't read messages; connect Slack (knowledge)")
 	}

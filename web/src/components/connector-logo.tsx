@@ -6,6 +6,10 @@ import { cn } from "@/lib/utils";
 const sizes = { sm: "size-5 rounded-[5px] p-0.5", md: "size-8 rounded-md p-1", lg: "size-10 rounded-lg p-1.5" };
 
 export function ConnectorLogo({ id, size = "md", className }: { id: string; size?: keyof typeof sizes; className?: string }) {
+  if (id.startsWith("plugin_")) {
+    const initial = id.split("__").at(-1)?.slice(0, 1).toUpperCase();
+    return <span aria-hidden className={cn("inline-flex shrink-0 items-center justify-center border bg-background text-xs font-medium text-muted-foreground", sizes[size], className)}>{initial}</span>;
+  }
   const src = `/v1/connectors/${encodeURIComponent(id)}/logo.svg`;
   return (
     <span aria-hidden className={cn("inline-flex shrink-0 items-center justify-center border bg-background", sizes[size], className)}>

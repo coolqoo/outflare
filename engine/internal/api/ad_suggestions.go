@@ -406,7 +406,7 @@ func (s *Server) keywordManagerFor(w http.ResponseWriter, r *http.Request, ws, i
 		s.connectorFailed(w, r, err)
 		return false
 	}
-	if _, ok := o.Connector.(connectors.AdKeywordManager); !ok {
+	if _, ok := connectors.As[connectors.AdKeywordManager](o.Connector); !ok {
 		writeError(w, r, http.StatusUnprocessableEntity, "connector_invalid", o.Connector.Definition().Name+" keywords can't be changed here yet")
 		return false
 	}
@@ -424,7 +424,7 @@ func (s *Server) listAdRecommendations(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	k, ok := o.Connector.(connectors.AdKeywordManager)
+	k, ok := connectors.As[connectors.AdKeywordManager](o.Connector)
 	if !ok {
 		writeJSON(w, http.StatusOK, map[string]any{"data": []any{}, "supported": false})
 		return

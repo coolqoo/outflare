@@ -31,7 +31,7 @@ func Answer(ctx context.Context, pool *pgxpool.Pool, store *connectors.Store, o 
 }
 
 func answer(ctx context.Context, pool *pgxpool.Pool, store *connectors.Store, o *connectors.Opened, engine string, q connectors.AnswerQuery, ref string) (connectors.AnswerResult, error) {
-	r, ok := o.Connector.(connectors.AnswerReader)
+	r, ok := connectors.As[connectors.AnswerReader](o.Connector)
 	if !ok {
 		return connectors.AnswerResult{Engine: engine}, connectors.Errf(connectors.ErrInvalid, "%s cannot ask AI assistants", o.Name)
 	}

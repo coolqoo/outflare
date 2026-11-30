@@ -48,6 +48,7 @@ import (
 	"github.com/outflareai/outflare/engine/internal/connectors"
 	"github.com/outflareai/outflare/engine/internal/connectors/catalog"
 	"github.com/outflareai/outflare/engine/internal/connectors/cheapinboxes"
+	"github.com/outflareai/outflare/engine/internal/connectors/plugins"
 	"github.com/outflareai/outflare/engine/internal/connectors/verifiers"
 	"github.com/outflareai/outflare/engine/internal/cookies"
 	"github.com/outflareai/outflare/engine/internal/coverage/linkorders"
@@ -138,6 +139,13 @@ func Main(exts ...Extension) {
 	}
 	if cmd == "verify-app" || cmd == "unverify-app" {
 		os.Exit(verifyApp(context.Background(), log, cmd == "verify-app", os.Args[2:]))
+	}
+	if cmd == "plugin" {
+		if err := plugins.Command(context.Background(), os.Args[2:], os.Stdout); err != nil {
+			log.Error("plugin command failed", "err", err)
+			os.Exit(1)
+		}
+		return
 	}
 	if cmd == "features" {
 		os.Exit(featuresCommand(context.Background(), os.Args[2:]))
@@ -265,10 +273,15 @@ func Run(ctx context.Context, log *slog.Logger, cmd string, exts ...Extension) e
 	infraSvc := &infra.Service{Pool: pool, Mail: mail, Log: log}
 	infraSvc.Register(queue)
 	registry := catalog.New()
+	pluginRuntime, err := plugins.NewRuntime(ctx)
+	if err != nil {
+		return err
+	}
+	defer pluginRuntime.Close(context.Background())
 	oauthApps := connectors.OAuthAppsFromEnv(registry)
 	connectors.AddMetadataClients(oauthApps, registry, cfg.PublicURL)
 	integrations := &connectors.Store{Pool: pool, Box: box, Registry: registry, Client: connectorHTTP,
-		OAuthApps: oauthApps}
+		OAuthApps: oauthApps, Plugins: &plugins.Store{Pool: pool, Runtime: pluginRuntime}}
 	tokens.Integrations = integrations
 	send.Platforms = integrations
 	verifier := &verify.Service{Pool: pool, Store: integrations, Builtin: verifiers.Builtin{Resolver: net.DefaultResolver}, Log: log}

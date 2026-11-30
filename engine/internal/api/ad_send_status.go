@@ -87,7 +87,7 @@ func (s *Server) getAdConversionSendStatus(w http.ResponseWriter, r *http.Reques
 		s.connectorFailed(w, r, err)
 		return
 	}
-	rd, ok := o.Connector.(connectors.FeedStatusReader)
+	rd, ok := connectors.As[connectors.FeedStatusReader](o.Connector)
 	if !ok {
 		out.Detail = o.Connector.Definition().Name + " reports nothing after accepting a conversion."
 		writeJSON(w, http.StatusOK, out)

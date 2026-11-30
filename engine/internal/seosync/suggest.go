@@ -131,7 +131,7 @@ func (s *Syncer) suggestWeekly(ctx context.Context, ws, integrationID string) er
 	if err != nil {
 		return nil
 	}
-	r, ok := o.Connector.(connectors.SEOReader)
+	r, ok := connectors.As[connectors.SEOReader](o.Connector)
 	if !ok || !connectors.SupportsSEO(r, connectors.SEOCompetitors) {
 		return nil
 	}

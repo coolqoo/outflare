@@ -55,7 +55,7 @@ func (s *Server) watchSocialConnections() {
 		return
 	}
 	s.integrations.OnConnect = append(s.integrations.OnConnect, func(ctx context.Context, tx pgx.Tx, i connectors.Integration) error {
-		if c, ok := s.integrations.Registry.Get(i.Connector); ok && (c.Definition().Has(connectors.CapSocialMetrics) || c.Definition().Has(connectors.CapCrawlFetch)) {
+		if c, ok := s.integrations.ConnectorIn(ctx, i.WorkspaceID, i.Connector); ok && (c.Definition().Has(connectors.CapSocialMetrics) || c.Definition().Has(connectors.CapCrawlFetch)) {
 			return enqueueSocialSync(ctx, tx, i.WorkspaceID, i.ID, "connected")
 		}
 		return nil
@@ -209,12 +209,12 @@ func (s *Server) SyncSocialAccounts(ctx context.Context, ws, integrationID strin
 		return failAll(err)
 	}
 	ev.Props["connector"] = o.Connector.Definition().ID
-	if m, ok := o.Connector.(connectors.SocialMetrics); ok {
+	if m, ok := connectors.As[connectors.SocialMetrics](o.Connector); ok {
 		return s.syncSocialChannel(ctx, ws, o, o.Connector.Definition().ID, m, nil, ev, start, failAll, retryable)
 	}
 	// A page reader reads the public profiles in brand links, channel by
 	// channel.
-	f, isFetcher := o.Connector.(connectors.PageFetcher)
+	f, isFetcher := connectors.As[connectors.PageFetcher](o.Connector)
 	if !isFetcher {
 		return nil
 	}

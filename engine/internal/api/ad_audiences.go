@@ -106,7 +106,7 @@ func (s *Server) audienceConnector(id string) (name string, canSync bool) {
 	if !ok {
 		return id, false
 	}
-	_, creates := conn.(connectors.AudienceCreator)
+	_, creates := connectors.As[connectors.AudienceCreator](conn)
 	return conn.Definition().Name, creates && conn.Definition().Has(connectors.CapAdsAudiences)
 }
 

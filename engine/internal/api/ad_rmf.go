@@ -569,7 +569,7 @@ func (s *Server) adPortfolioReport(w http.ResponseWriter, r *http.Request) {
 			failed = append(failed, adReportError{AdAccountID: acct.id, Code: "not_active", Message: "the ad account's platform is no longer connected"})
 			continue
 		}
-		m, ok := o.Connector.(connectors.AdPortfolioManager)
+		m, ok := connectors.As[connectors.AdPortfolioManager](o.Connector)
 		if !ok {
 			continue
 		}
@@ -623,7 +623,7 @@ func (s *Server) adRemoverFor(w http.ResponseWriter, r *http.Request, ws, integr
 		s.connectorFailed(w, r, err)
 		return false
 	}
-	if _, ok := o.Connector.(connectors.AdRemover); !ok {
+	if _, ok := connectors.As[connectors.AdRemover](o.Connector); !ok {
 		writeError(w, r, http.StatusUnprocessableEntity, "connector_invalid", o.Connector.Definition().Name+" campaigns, ads and keywords can't be removed here: Google Ads only")
 		return false
 	}

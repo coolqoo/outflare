@@ -84,7 +84,7 @@ func (s *Server) visitorHook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	conn, ok := s.integrations.Registry.Get(connector)
-	parser, can := conn.(connectors.PersonRevealer)
+	parser, can := connectors.As[connectors.PersonRevealer](conn)
 	if !ok || !can {
 		writeError(w, r, http.StatusNotFound, "not_found", "no such webhook")
 		return

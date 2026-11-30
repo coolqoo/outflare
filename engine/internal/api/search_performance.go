@@ -213,7 +213,7 @@ func (s *Server) siteSearchPerformance(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	reader, ok := o.Connector.(connectors.SearchAnalyticsReader)
+	reader, ok := connectors.As[connectors.SearchAnalyticsReader](o.Connector)
 	if !ok {
 		writeError(w, r, http.StatusConflict, "connector_needed", o.Name+" can't answer Search Console's Performance report; connect Google Search Console")
 		return

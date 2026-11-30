@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -24,33 +23,13 @@ const JobPushReply = "outcomes.push_reply"
 
 // PushReply is a labelled reply to write into a CRM: the contact, a note
 // with the reply, and optionally a task to follow up.
-type PushReply struct {
-	Email, FirstName, LastName, Company string
-	// Label is the reply's label, such as interested; LabelText says it
-	// in words ("Interested").
-	Label, LabelText string
-	Sequence         string
-	// Body is the reply's new text, without the quoted thread.
-	Body       string
-	ReceivedAt time.Time
-	// URL opens the reply in Outflare.
-	URL string
-	// Task adds a follow-up task, due a day after the reply, for OwnerEmail
-	// when the CRM has a user with that address.
-	Task       bool
-	OwnerEmail string
-}
+type PushReply = connectors.PushReply
 
 // PushedReply is what the CRM made.
-type PushedReply struct {
-	ContactID, NoteID, TaskID string
-}
+type PushedReply = connectors.PushedReply
 
 // ReplyWriter writes labelled replies into a CRM.
-type ReplyWriter interface {
-	connectors.Connector
-	PushReply(ctx context.Context, c *connectors.Client, creds connectors.Creds, r PushReply) (PushedReply, error)
-}
+type ReplyWriter = connectors.ReplyWriter
 
 // QueueReplyPush queues a reply for every connected CRM whose push_replies
 // includes its label. expand turns the configured labels and groups into
@@ -103,7 +82,7 @@ func (s *Syncer) HandlePushReply(ctx context.Context, job jobs.Job) error {
 		return err
 	}
 	ev.Props = map[string]any{"connector": o.Connector.Definition().ID}
-	w, ok := o.Connector.(ReplyWriter)
+	w, ok := connectors.As[ReplyWriter](o.Connector)
 	if !ok || !o.Connector.Definition().Has(CapPushReplies) {
 		return nil
 	}

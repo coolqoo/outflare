@@ -109,7 +109,7 @@ func (s *Service) IsVendor(connector string) bool {
 	if !ok {
 		return false
 	}
-	_, ok = c.(connectors.MailboxVendor)
+	_, ok = connectors.As[connectors.MailboxVendor](c)
 	return ok
 }
 
@@ -175,7 +175,7 @@ func (s *Service) open(ctx context.Context, ws, id string) (*connectors.Opened, 
 	if err != nil {
 		return nil, nil, err
 	}
-	v, ok := o.Connector.(connectors.MailboxVendor)
+	v, ok := connectors.As[connectors.MailboxVendor](o.Connector)
 	if !ok {
 		return nil, nil, ErrNotVendor
 	}
@@ -548,7 +548,7 @@ func (s *Service) importJob(ctx context.Context, job jobs.Job) error {
 	if err != nil {
 		return err
 	}
-	_, canAppPassword := v.(connectors.AppPasswordVendor)
+	_, canAppPassword := connectors.As[connectors.AppPasswordVendor](v)
 	needAppPasswords := false
 	for _, m := range batch {
 		if m.Status != connectors.VendorActive && m.Status != connectors.VendorCancelling {

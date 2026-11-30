@@ -181,6 +181,6 @@ func (a outcomeAdapter) PageConversions(ctx context.Context, c *connectors.Clien
 	return a.reader.LandingOutcomes(ctx, c, creds, q)
 }
 func isOutcomeReader(c connectors.Connector) bool {
-	_, ok := c.(connectors.LandingOutcomeReader)
+	_, ok := connectors.As[connectors.LandingOutcomeReader](c)
 	return ok
 }

@@ -176,7 +176,7 @@ func Connectors(r *connectors.Registry) []string {
 	var out []string
 	for _, d := range r.All() {
 		if c, ok := r.Get(d.ID); ok && d.Status == connectors.Available {
-			if _, ok := c.(connectors.AdsReader); ok {
+			if _, ok := connectors.As[connectors.AdsReader](c); ok {
 				out = append(out, d.ID)
 			}
 		}
@@ -362,7 +362,7 @@ func (s *Syncer) SyncOnce(ctx context.Context, ws, integrationID string) (Result
 		return res, err
 	}
 	res.Connector = o.Connector.Definition().ID
-	reader, ok := o.Connector.(connectors.AdsReader)
+	reader, ok := connectors.As[connectors.AdsReader](o.Connector)
 	if !ok {
 		return res, connectors.Errf(connectors.ErrInvalid, "%s is not an ad platform connection", o.Name)
 	}
@@ -415,7 +415,7 @@ func (s *Syncer) SyncOnce(ctx context.Context, ws, integrationID string) (Result
 		// Yesterday's clicks, and the backfill on a first sync. A refused
 		// read stops the harvest for this run, not the sync: the next run
 		// carries on from the last day stored.
-		if cr, ok := o.Connector.(connectors.AdClickReader); ok {
+		if cr, ok := connectors.As[connectors.AdClickReader](o.Connector); ok {
 			day, n, err := s.harvestClicks(ctx, o, cr, accounts, marks.clicksDay)
 			res.Clicks = n
 			if day != nil {
@@ -721,19 +721,19 @@ func (s *Syncer) syncAccount(ctx context.Context, o *connectors.Opened, r connec
 	if err != nil {
 		return dbError{err}
 	}
-	if ir, ok := r.(connectors.AdItemsReader); ok {
+	if ir, ok := connectors.As[connectors.AdItemsReader](r); ok {
 		for _, level := range []string{connectors.AdLevelGroup, connectors.AdLevelAd} {
 			if err := s.syncItems(ctx, o, ir, a, level, from, to, res); err != nil {
 				return err
 			}
 		}
 	}
-	if cr, ok := r.(connectors.AdCampaignAdsReader); ok {
+	if cr, ok := connectors.As[connectors.AdCampaignAdsReader](r); ok {
 		if err := s.syncCampaignAds(ctx, o, cr, a, camps, rows, from, to, res); err != nil {
 			return err
 		}
 	}
-	if kr, ok := r.(connectors.AdKeywordsReader); ok {
+	if kr, ok := connectors.As[connectors.AdKeywordsReader](r); ok {
 		if err := s.syncKeywords(ctx, o, kr, a, from, to, res); err != nil {
 			return err
 		}

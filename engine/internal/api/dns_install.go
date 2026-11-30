@@ -75,7 +75,7 @@ func (s *Server) connectionsWith(ctx context.Context, ws, capability string) (fu
 	return func(brand string) []string {
 		out := []string{}
 		for _, c := range conns {
-			if d, ok := s.integrations.Registry.Definition(c.Connector); ok && d.Has(capability) && c.Status == connectors.StatusConnected && c.Serves(brand, conns) {
+			if d, ok := s.integrations.ConnectorDefinitionIn(ctx, ws, c.Connector); ok && d.Has(capability) && c.Status == connectors.StatusConnected && c.Serves(brand, conns) {
 				out = append(out, c.ID)
 			}
 		}
@@ -216,7 +216,7 @@ func (s *Server) addSubjectRecords(ctx context.Context, ws string, p dnsAddJob) 
 	if err != nil {
 		return connectors.DNSResult{}, err
 	}
-	host, ok := o.Connector.(connectors.DNSHost)
+	host, ok := connectors.As[connectors.DNSHost](o.Connector)
 	if !ok {
 		return connectors.DNSResult{}, errInvalid(o.Connector.Definition().Name + " can't add DNS records")
 	}

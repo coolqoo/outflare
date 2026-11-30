@@ -248,7 +248,7 @@ func (s *Server) partnerPromoCodeJob(ctx context.Context, job jobs.Job) error {
 	if err != nil {
 		return err
 	}
-	writer, ok := o.Connector.(connectors.PromoCodeWriter)
+	writer, ok := connectors.As[connectors.PromoCodeWriter](o.Connector)
 	if !ok || o.Status != connectors.StatusConnected {
 		return fail("connector_needed", errors.New("the billing connection can't make promo codes, or isn't connected"))
 	}
@@ -258,10 +258,10 @@ func (s *Server) partnerPromoCodeJob(ctx context.Context, job jobs.Job) error {
 		return nil
 	} // creation is queued at its start time
 	var id string
-	if _, ok := o.Connector.(connectors.ManagedPromoCodeWriter); !ok && string(raw) != "{}" {
+	if _, ok := connectors.As[connectors.ManagedPromoCodeWriter](o.Connector); !ok && string(raw) != "{}" {
 		return fail("connector_needed", errors.New("the billing connector does not support these coupon restrictions"))
 	}
-	if rich, ok := o.Connector.(connectors.ManagedPromoCodeWriter); ok && string(raw) != "{}" {
+	if rich, ok := connectors.As[connectors.ManagedPromoCodeWriter](o.Connector); ok && string(raw) != "{}" {
 		if external != nil && *external != "" {
 			id = *external
 			active := !rules.Disabled && (rules.EndsAt == nil || rules.EndsAt.After(time.Now()))

@@ -476,6 +476,8 @@ export type UiEvent =
   | "ui.ai_cost_notice_accepted" // connecting an AI model: the person accepted that their provider bills them (connector, via)
   | "ui.analytics_site_brand_created" // a new brand made from a site no brand fitted, in that step (connector)
   | "ui.connect_for_opened" // a page's Connect button for a service it needs, such as Geonode on Social (connector, from)
+  | "ui.connector_plugin_store_opened"
+  | "ui.connector_plugin_tab_opened"
   | "ui.connect_for_returned" // back on that page after Connectors (connector, from, connected)
   | "ui.query_table_inserted" // Query Studio: a table, column or record type inserted into the SQL from the side panel (kind: table, column, type)
   | "ui.query_chart_shown" // Query Studio: results switched to a chart (type: bar, line, area or none; series; rows)

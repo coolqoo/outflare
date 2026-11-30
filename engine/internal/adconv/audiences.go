@@ -191,7 +191,7 @@ func (s *Sender) SyncAudience(ctx context.Context, ws, destinationID string) (Au
 	if err != nil {
 		return fail(err)
 	}
-	feeder, ok := o.Connector.(connectors.AudienceCreator)
+	feeder, ok := connectors.As[connectors.AudienceCreator](o.Connector)
 	if !ok || !o.Connector.Definition().Has(connectors.CapAdsAudiences) {
 		return fail(connectors.Errf(connectors.ErrInvalid, "%s cannot fill audiences from here", o.Connector.Definition().Name))
 	}
@@ -299,7 +299,7 @@ func (s *Sender) SyncAudience(ctx context.Context, ws, destinationID string) (Au
 	// The network's own count is nice to have: a failure to read it never
 	// fails the sync.
 	var size *connectors.AudienceSize
-	if sizer, ok := o.Connector.(connectors.AudienceSizer); ok && !res.Created {
+	if sizer, ok := connectors.As[connectors.AudienceSizer](o.Connector); ok && !res.Created {
 		if sz, err := sizer.AudienceSize(ctx, o.Client, o.Creds, acct, externalID); err == nil {
 			size = &sz
 		}

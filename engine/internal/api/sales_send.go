@@ -317,7 +317,7 @@ func (s *Server) salesSendJob(ctx context.Context, job jobs.Job) error {
 		if err = s.salesOpen(sourceSealed, l.ID, &source); err != nil {
 			return err
 		}
-		reader, ok := opened.Connector.(connectors.ReplyThreadSource)
+		reader, ok := connectors.As[connectors.ReplyThreadSource](opened.Connector)
 		if !ok {
 			return errors.New("original EmailBison source cannot preserve threads")
 		}
@@ -341,7 +341,7 @@ func (s *Server) salesSendJob(ctx context.Context, job jobs.Job) error {
 		return err
 	}
 	if kind == "introduction" {
-		sender, ok := opened.Connector.(connectors.ReplyThreadSource)
+		sender, ok := connectors.As[connectors.ReplyThreadSource](opened.Connector)
 		if !ok {
 			return s.salesSendResult(ctx, a, l, msg, "failed", "provider_unavailable", target)
 		}

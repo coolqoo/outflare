@@ -29,69 +29,27 @@ const (
 
 // SourceConfig is what outcome connectors read from an integration's
 // config. Every field is optional.
-type SourceConfig struct {
-	// The company's own domains, so colleagues on an invite are never
-	// taken for leads. The connected account's domain is always included.
-	OwnDomains []string `json:"own_domains,omitempty"`
-	// Calendar to read, for calendar connectors. Default: the primary one.
-	CalendarID string `json:"calendar_id,omitempty"`
-	// Write meetings booked from outreach into the CRM. Off by default:
-	// many CRMs already log meetings from their own calendar sync.
-	PushMeetings bool `json:"push_meetings,omitempty"`
-	// Pause syncing without disconnecting.
-	Paused bool `json:"paused,omitempty"`
-	// Reply labels and groups (such as "hot") whose replies are written
-	// into the CRM: the contact, a note and, with ReplyTasks, a task to
-	// follow up. Empty writes none.
-	PushReplies []string `json:"push_replies,omitempty"`
-	// ReplyTasks adds a follow-up task with each reply written.
-	ReplyTasks bool `json:"reply_tasks,omitempty"`
-}
+type SourceConfig = connectors.SourceConfig
 
 // MeetingPage is one run's worth of meetings from a source.
-type MeetingPage struct {
-	Meetings []SyncedMeeting
-	// Cursor to pass next time. Empty keeps the previous one.
-	Cursor string
-	// More is true when the source has more right now; the sync runs again
-	// straight away.
-	More bool
-	// Reset asks to drop the cursor and start over (an expired sync token).
-	Reset bool
-}
+type MeetingPage = connectors.MeetingPage
 
 // MeetingSource reads meetings from a calendar, booking tool or CRM. It
 // only reads.
-type MeetingSource interface {
-	connectors.Connector
-	SyncMeetings(ctx context.Context, c *connectors.Client, creds connectors.Creds, cfg SourceConfig, account connectors.Account, cursor string) (MeetingPage, error)
-}
+type MeetingSource = connectors.MeetingSource
 
 // DealPage is one run's worth of deals.
-type DealPage struct {
-	Deals  []SyncedDeal
-	Cursor string
-	More   bool
-}
+type DealPage = connectors.DealPage
 
 // DealSource reads deals from a CRM. It only reads.
-type DealSource interface {
-	connectors.Connector
-	SyncDeals(ctx context.Context, c *connectors.Client, creds connectors.Creds, cursor string) (DealPage, error)
-}
+type DealSource = connectors.DealSource
 
 // PushMeeting is a meeting to write into a CRM.
-type PushMeeting struct {
-	Meeting
-	LeadFirstName, LeadLastName, LeadCompany string
-}
+type PushMeeting = connectors.PushMeeting
 
 // CRMWriter writes outcomes into a CRM. It returns the CRM's id for the
 // meeting so the meeting is written once.
-type CRMWriter interface {
-	connectors.Connector
-	PushMeeting(ctx context.Context, c *connectors.Client, creds connectors.Creds, m PushMeeting) (string, error)
-}
+type CRMWriter = connectors.CRMWriter
 
 // Syncer runs outcome syncs as jobs.
 type Syncer struct {
@@ -142,12 +100,14 @@ func (s *Syncer) outcomeConnectors() []string {
 
 func (s *Syncer) tick(ctx context.Context) error {
 	ids := s.outcomeConnectors()
-	if len(ids) == 0 {
-		return nil
-	}
 	rows, err := s.Pool.Query(ctx, `
 		SELECT i.id, i.workspace_id FROM integrations i
-		WHERE i.connector = ANY($1) AND i.status = 'connected' AND NOT COALESCE((i.config->>'paused')::boolean, false)
+		WHERE (i.connector = ANY($1) OR EXISTS (
+			SELECT 1 FROM connector_plugins pi JOIN connector_plugin_packages pp
+			  ON pp.workspace_id=pi.workspace_id AND pp.digest=pi.digest
+			WHERE pi.workspace_id=i.workspace_id AND pi.connector=i.connector AND pi.status='enabled'
+			  AND pp.metadata->'interfaces' ?| ARRAY['MeetingSource','DealSource']
+		  )) AND i.status = 'connected' AND NOT COALESCE((i.config->>'paused')::boolean, false)
 		  AND NOT EXISTS (SELECT 1 FROM outcome_syncs o WHERE o.integration_id = i.id AND o.last_run_at > now() - $2::interval)`,
 		ids, fmt.Sprintf("%d seconds", int(syncInterval.Seconds())))
 	if err != nil {
@@ -222,17 +182,17 @@ func (s *Syncer) SyncOnce(ctx context.Context, ws, integrationID string) (more b
 			firstErr = err
 		}
 	}
-	if src, ok := o.Connector.(MeetingSource); ok && o.Connector.Definition().Has(CapMeetings) {
+	if src, ok := connectors.As[MeetingSource](o.Connector); ok && o.Connector.Definition().Has(CapMeetings) {
 		m, err := s.syncMeetings(ctx, o, src, cfg)
 		more = more || m
 		note(err)
 	}
-	if src, ok := o.Connector.(DealSource); ok && o.Connector.Definition().Has(CapDeals) {
+	if src, ok := connectors.As[DealSource](o.Connector); ok && o.Connector.Definition().Has(CapDeals) {
 		m, err := s.syncDeals(ctx, o, src)
 		more = more || m
 		note(err)
 	}
-	if w, ok := o.Connector.(CRMWriter); ok && cfg.PushMeetings && o.Connector.Definition().Has(CapPushCRM) {
+	if w, ok := connectors.As[CRMWriter](o.Connector); ok && cfg.PushMeetings && o.Connector.Definition().Has(CapPushCRM) {
 		note(s.push(ctx, o, w))
 	}
 	// Only credential problems mark the integration broken.

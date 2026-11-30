@@ -40,7 +40,7 @@ const (
 // platform's answer and internal for our own database; it never fails the
 // mailbox sync around it, and the next try waits retryAfter.
 func (s *Service) syncBlocklist(ctx context.Context, ws string, op *connectors.Opened) (pulled, pushed int) {
-	bl, ok := op.Connector.(connectors.Blocklist)
+	bl, ok := connectors.As[connectors.Blocklist](op.Connector)
 	if !ok {
 		return 0, 0
 	}
@@ -85,7 +85,7 @@ func (s *Service) syncBlocklist(ctx context.Context, ws string, op *connectors.O
 		return 0, 0 // the last try failed a moment ago
 	}
 	source := op.Integration.Connector + "_sync"
-	if r, ok := bl.(connectors.BlocklistReader); ok && pull && (pulledAt == nil || now.Sub(*pulledAt) >= pullEvery) {
+	if r, ok := connectors.As[connectors.BlocklistReader](bl); ok && pull && (pulledAt == nil || now.Sub(*pulledAt) >= pullEvery) {
 		s.pullBlocklist(ctx, ws, op, r, source, &pulled, fail, provider)
 		if failErr == nil {
 			if _, err := s.Pool.Exec(ctx, `UPDATE suppression_syncs SET pulled_at = $2 WHERE integration_id = $1`, integrationID, now); err != nil {

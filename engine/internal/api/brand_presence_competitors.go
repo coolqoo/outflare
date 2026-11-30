@@ -227,7 +227,7 @@ func (s *Server) coverageCompetitorScanJob(ctx context.Context, j jobs.Job) erro
 		fail("backlinks", "connector_needed", nil)
 	} else if o, err := s.integrations.Open(ctx, s.pool, ws, readerID); err != nil {
 		fail("backlinks", "connector_unavailable", err)
-	} else if reader, ok := o.Connector.(connectors.SEOReader); !ok {
+	} else if reader, ok := connectors.As[connectors.SEOReader](o.Connector); !ok {
 		fail("backlinks", "connector_invalid", nil)
 	} else {
 		brand, competitor := req.Brand, req.Competitor

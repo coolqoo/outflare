@@ -263,6 +263,15 @@ Read (always available):
 | `list_messages` | Every send attempt, including ones the policy blocked and why |
 | `list_inbox`, `get_inbox_message` | Replies from every mailbox and connected sequencer, filtered by brand, label, group (hot, later, closed, automatic), source, tag, review or confidence, and the whole conversation with a lead |
 | `list_inbox_tags`, `list_inbox_views` | One brand's reply tags with counts, and the inbox filters people saved for it (each brand has its own) |
+| `list_connector_plugins` | Browse reviewed packages in the connector plugin store. |
+| `list_installed_connector_plugins` | List this workspace's installations, versions and status. |
+| `get_connector_plugin` | Read an installation and its available versions. |
+| `get_connector_plugin_package` | Read a staged package's metadata and requested permissions. |
+| `list_connector_plugin_operations` | Discover a brand connection’s custom operations and schemas. |
+| `run_connector_plugin_operation` | Queue a custom operation. |
+| `list_connector_plugin_runs` | List a brand’s recent operation runs. |
+| `get_connector_plugin_run` | Read an operation status and result. |
+| `get_connector_plugin_download` | Track a package download and find its digest when ready. |
 | `list_connectors` | Services that can be connected (verification, sequencers, mailbox suppliers, CRMs, data, DNS), their credential fields and how many are connected |
 | `list_integrations` | Connected accounts with status, credits, last error and the brands that use each; `brand` lists what one brand uses |
 | `list_connections` | Every connected account in one list: connector integrations (Gmail and Outlook mailbox sign-ins among them) |

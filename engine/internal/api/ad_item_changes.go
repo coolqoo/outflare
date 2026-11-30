@@ -197,9 +197,9 @@ func (s *Server) setAdItemStatus(w http.ResponseWriter, r *http.Request, active 
 	}
 	can := false
 	if i.level == connectors.AdLevelAd {
-		_, can = conn.(connectors.AdStatusManager)
+		_, can = connectors.As[connectors.AdStatusManager](conn)
 	} else {
-		_, can = conn.(connectors.AdGroupManager)
+		_, can = connectors.As[connectors.AdGroupManager](conn)
 	}
 	if !can {
 		writeError(w, r, http.StatusUnprocessableEntity, "connector_invalid", conn.Definition().Name+" "+i.what()+"s can be read here but not paused or resumed yet")
@@ -259,7 +259,7 @@ func (s *Server) updateAdItem(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, can := conn.(connectors.AdGroupBudgetManager); !can {
+	if _, can := connectors.As[connectors.AdGroupBudgetManager](conn); !can {
 		writeError(w, r, http.StatusUnprocessableEntity, "connector_invalid", conn.Definition().Name+" ad groups have no budget that can be set here")
 		return
 	}
@@ -334,7 +334,7 @@ func (s *Server) setAdUnitBid(w http.ResponseWriter, r *http.Request, keyword bo
 	if !ok {
 		return
 	}
-	m, can := conn.(connectors.AdUnitBidManager)
+	m, can := connectors.As[connectors.AdUnitBidManager](conn)
 	if !can {
 		writeError(w, r, http.StatusUnprocessableEntity, "connector_invalid", conn.Definition().Name+" "+what+" bids can't be set here yet")
 		return

@@ -167,7 +167,7 @@ func (s *Server) adTesterFor(w http.ResponseWriter, r *http.Request, ws, integra
 		s.connectorFailed(w, r, err)
 		return false
 	}
-	t, ok := o.Connector.(connectors.AdTester)
+	t, ok := connectors.As[connectors.AdTester](o.Connector)
 	if !ok {
 		writeError(w, r, http.StatusUnprocessableEntity, "connector_invalid", o.Connector.Definition().Name+" tests can't be run from Outflare yet; make the change and Outflare measures it before and after")
 		return false

@@ -72,7 +72,7 @@ func (s *Server) crmImporterFor(w http.ResponseWriter, r *http.Request, id strin
 		s.internal(w, r, err)
 		return nil, nil, false
 	}
-	imp, ok := o.Connector.(connectors.CRMImporter)
+	imp, ok := connectors.As[connectors.CRMImporter](o.Connector)
 	if !ok || !o.Connector.Definition().Has(connectors.CapImportCRM) {
 		writeError(w, r, http.StatusBadRequest, "not_crm_importer", o.Name+" cannot import a CRM")
 		return nil, nil, false

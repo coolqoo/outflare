@@ -34,8 +34,8 @@ func (s *Server) answerConnections(ctx context.Context, ws string) ([]connectors
 		if i.Status != connectors.StatusConnected {
 			continue
 		}
-		if c, ok := s.integrations.Registry.Get(i.Connector); ok {
-			if _, ok := c.(connectors.AnswerReader); ok {
+		if c, ok := s.integrations.ConnectorIn(ctx, i.WorkspaceID, i.Connector); ok {
+			if _, ok := connectors.As[connectors.AnswerReader](c); ok {
 				out = append(out, i)
 			}
 		}
@@ -52,7 +52,7 @@ func (s *Server) answerEngines(connector string) []connectors.AnswerEngine {
 	if !ok {
 		return nil
 	}
-	r, ok := c.(connectors.AnswerReader)
+	r, ok := connectors.As[connectors.AnswerReader](c)
 	if !ok {
 		return nil
 	}

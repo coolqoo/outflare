@@ -120,7 +120,7 @@ func audienceCall(ctx context.Context, c *call) callResult {
 	case err != nil:
 		return retry("connector_unavailable", shortErr(err))
 	}
-	syncer, ok := o.Connector.(connectors.AudienceSyncer)
+	syncer, ok := connectors.As[connectors.AudienceSyncer](o.Connector)
 	if !ok || !o.Connector.Definition().Has(connectors.CapAdsAudiences) {
 		return failed("connector_needed", o.Connector.Definition().Name+" can't add people to audiences yet")
 	}

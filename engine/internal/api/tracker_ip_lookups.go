@@ -131,7 +131,7 @@ func (s *Server) putIPLookups(w http.ResponseWriter, r *http.Request) {
 				s.internal(w, r, err)
 				return
 			}
-			if d, ok := s.integrations.Registry.Definition(i.Connector); !ok || !d.Has(connectors.CapIPScore) {
+			if d, ok := s.integrations.ConnectorDefinitionIn(r.Context(), i.WorkspaceID, i.Connector); !ok || !d.Has(connectors.CapIPScore) {
 				writeError(w, r, http.StatusBadRequest, "invalid_request", i.Name+" can't score addresses: connect IPQualityScore under Fraud checks")
 				return
 			}

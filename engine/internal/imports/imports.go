@@ -104,7 +104,7 @@ func (s *Service) importer(ctx context.Context, ws, integrationID string) (*conn
 	if err != nil {
 		return nil, nil, err
 	}
-	imp, ok := o.Connector.(connectors.Importer)
+	imp, ok := connectors.As[connectors.Importer](o.Connector)
 	if !ok {
 		return nil, nil, ErrNotImporter
 	}

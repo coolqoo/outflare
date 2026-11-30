@@ -50,7 +50,7 @@ func ChangeReaders(r *connectors.Registry) []string {
 	var out []string
 	for _, d := range r.All() {
 		if c, ok := r.Get(d.ID); ok && d.Status == connectors.Available {
-			if _, ok := c.(connectors.AdChangeReader); ok {
+			if _, ok := connectors.As[connectors.AdChangeReader](c); ok {
 				out = append(out, d.ID)
 			}
 		}
@@ -131,7 +131,7 @@ func (s *Syncer) ReadChangeEvents(ctx context.Context, ws, integrationID string)
 	}
 	connector := o.Connector.Definition().ID
 	ev := track.Event{Name: "ad_change_events.read", WorkspaceID: ws, ActorType: "system", Surface: "job", Props: map[string]any{"connector": connector}}
-	reader, ok := o.Connector.(connectors.AdChangeReader)
+	reader, ok := connectors.As[connectors.AdChangeReader](o.Connector)
 	if !ok {
 		return 0, nil
 	}

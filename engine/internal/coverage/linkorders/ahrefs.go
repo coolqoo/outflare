@@ -188,7 +188,7 @@ func (c *Checker) read(ctx context.Context, ws, brand, domain, actor string) (st
 	if err != nil {
 		return AhrefsNoConnection, nil, err
 	}
-	r, ok := o.Connector.(connectors.SEOReader)
+	r, ok := connectors.As[connectors.SEOReader](o.Connector)
 	if !ok || !connectors.SupportsSEO(r, connectors.SEODonor) {
 		return AhrefsNoConnection, nil, ErrNoAhrefs
 	}

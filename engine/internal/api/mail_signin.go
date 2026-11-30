@@ -36,7 +36,7 @@ func (s *Server) mailSignIn(connector string) (connectors.MailSignIn, bool) {
 	if !ok {
 		return nil, false
 	}
-	ms, ok := c.(connectors.MailSignIn)
+	ms, ok := connectors.As[connectors.MailSignIn](c)
 	return ms, ok
 }
 

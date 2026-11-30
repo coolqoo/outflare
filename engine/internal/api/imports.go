@@ -44,7 +44,7 @@ func (s *Server) importTarget(w http.ResponseWriter, r *http.Request) (connector
 		s.internal(w, r, err)
 		return i, false
 	}
-	if d, ok := s.integrations.Registry.Definition(i.Connector); !ok || !d.Has(connectors.CapImportCampaigns) {
+	if d, ok := s.integrations.ConnectorDefinitionIn(r.Context(), i.WorkspaceID, i.Connector); !ok || !d.Has(connectors.CapImportCampaigns) {
 		writeError(w, r, http.StatusBadRequest, "not_importer", i.Name+" cannot import campaigns")
 		return i, false
 	}

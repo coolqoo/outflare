@@ -51,7 +51,7 @@ func (s *Server) adTargeterFor(w http.ResponseWriter, r *http.Request, ws, integ
 		s.connectorFailed(w, r, err)
 		return nil, nil, false
 	}
-	t, ok := o.Connector.(connectors.AdTargetingManager)
+	t, ok := connectors.As[connectors.AdTargetingManager](o.Connector)
 	if !ok {
 		writeError(w, r, http.StatusUnprocessableEntity, "connector_invalid", o.Connector.Definition().Name+" targeting can't be changed here yet")
 		return nil, nil, false
@@ -91,7 +91,7 @@ func (s *Server) getAdTargeting(w http.ResponseWriter, r *http.Request) {
 		s.connectorFailed(w, r, err)
 		return
 	}
-	t, ok := o.Connector.(connectors.AdTargetingManager)
+	t, ok := connectors.As[connectors.AdTargetingManager](o.Connector)
 	if !ok {
 		writeJSON(w, http.StatusOK, map[string]any{"supported": false, "bidding_methods": []string{}})
 		return

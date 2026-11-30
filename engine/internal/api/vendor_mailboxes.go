@@ -272,7 +272,7 @@ func (s *Server) setPush(ctx context.Context, tx pgx.Tx, a *access, i connectors
 		return nil // already on
 	}
 	name := "Push from " + i.Connector
-	if c, ok := s.integrations.Registry.Get(i.Connector); ok {
+	if c, ok := s.integrations.ConnectorIn(ctx, i.WorkspaceID, i.Connector); ok {
 		name = "Push from " + c.Definition().Name
 	}
 	var actorID string

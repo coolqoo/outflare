@@ -74,7 +74,7 @@ func (s *Server) revealConnection(ctx context.Context, q connectors.Querier, ws 
 	}
 	first := ""
 	for _, i := range list {
-		d, _ := s.integrations.Registry.Definition(i.Connector)
+		d, _ := s.integrations.ConnectorDefinitionIn(ctx, i.WorkspaceID, i.Connector)
 		if !d.Has(connectors.CapRevealCompany) || i.Status != connectors.StatusConnected {
 			continue
 		}
@@ -213,7 +213,7 @@ func (s *Server) visitorRevealJob(ctx context.Context, job jobs.Job) error {
 		if err != nil {
 			return err
 		}
-		rv, ok := o.Connector.(connectors.CompanyRevealer)
+		rv, ok := connectors.As[connectors.CompanyRevealer](o.Connector)
 		if !ok {
 			return nil
 		}
@@ -415,7 +415,7 @@ func (s *Server) revealConnections(ctx context.Context, ws string) ([]map[string
 		return nil, err
 	}
 	for _, i := range list {
-		if d, _ := s.integrations.Registry.Definition(i.Connector); d.Has(connectors.CapRevealCompany) {
+		if d, _ := s.integrations.ConnectorDefinitionIn(ctx, i.WorkspaceID, i.Connector); d.Has(connectors.CapRevealCompany) {
 			out = append(out, map[string]string{"id": i.ID, "name": i.Name, "connector": i.Connector, "status": i.Status})
 		}
 	}

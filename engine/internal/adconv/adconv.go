@@ -566,12 +566,12 @@ func (s *Sender) SendRule(ctx context.Context, ws, ruleID string) (Result, error
 		}
 		return res, err
 	}
-	if _, ok := o.Connector.(connectors.ConversionSender); !ok {
+	if _, ok := connectors.As[connectors.ConversionSender](o.Connector); !ok {
 		err := connectors.Errf(connectors.ErrInvalid, "%s cannot take conversions yet", o.Connector.Definition().Name)
 		s.failAll(ctx, ruleID, err.Error(), &res)
 		return res, err
 	}
-	_, hasFeed := o.Connector.(connectors.FeedSender)
+	_, hasFeed := connectors.As[connectors.FeedSender](o.Connector)
 	mode, err := s.consentMode(ctx, ws, r.brand)
 	if err != nil {
 		return res, dbError{err}

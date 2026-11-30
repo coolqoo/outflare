@@ -1245,6 +1245,102 @@ export function createServer({ client: gtm, workspace, readOnly = false, brand: 
   );
 
   server.registerTool(
+    "list_connector_plugins",
+    {
+      title: "Browse connector plugins",
+      description: "Lists reviewed connector packages with versions, capabilities, allowed hosts and SHA-256 digests.",
+      annotations: read,
+    },
+    () => call(() => gtm.GET("/v1/workspaces/{ws}/plugins/catalog", { params: { path } })),
+  );
+
+  server.registerTool(
+    "list_installed_connector_plugins",
+    {
+      title: "List installed connector plugins",
+      description: "Shows this workspace's connector plugin versions and whether they are enabled, disabled or removed.",
+      annotations: read,
+    },
+    () => call(() => gtm.GET("/v1/workspaces/{ws}/plugins", { params: { path } })),
+  );
+
+  server.registerTool(
+    "get_connector_plugin",
+    {
+      title: "Read connector plugin",
+      description: "Shows an installation and the verified packages available to upgrade or roll back to.",
+      inputSchema: { connector: z.string() },
+      annotations: read,
+    },
+    ({ connector }) => call(() => gtm.GET("/v1/workspaces/{ws}/plugins/{connector}", { params: { path: { ...path, connector } } })),
+  );
+
+  server.registerTool(
+    "get_connector_plugin_package",
+    {
+      title: "Read connector plugin package",
+      description: "Shows the exact package's permission request before installation.",
+      inputSchema: { digest: z.string() },
+      annotations: read,
+    },
+    ({ digest }) => call(() => gtm.GET("/v1/workspaces/{ws}/plugins/packages/{digest}", { params: { path: { ...path, digest } } })),
+  );
+
+  server.registerTool(
+    "list_connector_plugin_operations",
+    {
+      title: "List a connection's custom operations",
+      description: "Reads operation IDs and their input and output schemas for a plugin connection used by the brand.",
+      inputSchema: { brand: brandRef, integration_id: id },
+      annotations: read,
+    },
+    ({ brand, integration_id }) => call(() => onBrand(brand, (b) => gtm.GET("/v1/brands/{brand}/integrations/{id}/operations", { params: { path: { brand: b, id: integration_id } } }))),
+  );
+
+  server.registerTool(
+    "list_connector_plugin_runs",
+    {
+      title: "List connector plugin runs",
+      description: "Lists recent custom operations and their results for the brand.",
+      inputSchema: { brand: brandRef },
+      annotations: read,
+    },
+    ({ brand }) => call(() => onBrand(brand, (b) => gtm.GET("/v1/brands/{brand}/plugin-runs", { params: { path: { brand: b } } }))),
+  );
+
+  server.registerTool(
+    "get_connector_plugin_run",
+    {
+      title: "Read a connector plugin run",
+      description: "Read an operation's status and validated result.",
+      inputSchema: { brand: brandRef, run_id: id },
+      annotations: read,
+    },
+    ({ brand, run_id }) => call(() => onBrand(brand, (b) => gtm.GET("/v1/brands/{brand}/plugin-runs/{id}", { params: { path: { brand: b, id: run_id } } }))),
+  );
+
+  if (!readOnly) server.registerTool(
+    "run_connector_plugin_operation",
+    {
+      title: "Run a connector plugin operation",
+      description: "Queue an operation listed by list_connector_plugin_operations with the declared arguments. Poll get_connector_plugin_run for the result.",
+      inputSchema: { brand: brandRef, integration_id: id, operation: z.string(), input: z.record(z.string(), z.unknown()) },
+    },
+    ({ brand, ...body }) => call(() => onBrand(brand, (b) => gtm.POST("/v1/brands/{brand}/plugin-runs", { params: { path: { brand: b } }, body }))),
+  );
+
+  server.registerTool(
+    "get_connector_plugin_download",
+    {
+      title: "Read connector plugin download",
+      description: "Returns a package download's status and validated digest when it is ready.",
+      inputSchema: { id },
+      annotations: read,
+    },
+    ({ id }) => call(() => gtm.GET("/v1/workspaces/{ws}/plugins/downloads/{id}", { params: { path: { ...path, id } } })),
+  );
+
+  server.registerTool(
     "list_integrations",
     {
       title: "List connected accounts",

@@ -102,7 +102,7 @@ func (s *Server) putSalesAlerts(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		if _, ok := o.Connector.(connectors.FeedPoster); !ok {
+		if _, ok := connectors.As[connectors.FeedPoster](o.Connector); !ok {
 			writeError(w, r, http.StatusBadRequest, "invalid_request", "this Slack connection can't post")
 			return
 		}
@@ -333,7 +333,7 @@ func (s *Server) salesAlertJob(ctx context.Context, job jobs.Job) error {
 	if err != nil {
 		return failed(err)
 	}
-	poster, ok := o.Connector.(connectors.FeedPoster)
+	poster, ok := connectors.As[connectors.FeedPoster](o.Connector)
 	if !ok {
 		return failed(connectors.Errf(connectors.ErrAuth, "the Slack connection can't post"))
 	}

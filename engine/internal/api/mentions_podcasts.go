@@ -52,7 +52,7 @@ func (s *Server) podcastSearchers(ctx context.Context, q connectors.Querier, ws 
 		return nil, nil
 	}
 	var ids []string
-	for _, d := range s.integrations.Registry.All() {
+	for _, d := range s.integrations.WorkspaceDefinitions(ctx, ws) {
 		if d.Has(connectors.CapPodcastSearch) {
 			ids = append(ids, d.ID)
 		}
@@ -82,7 +82,7 @@ func (s *Server) mentionsFromPodcasts(ctx context.Context, ws, brand string, sub
 	if err != nil {
 		return nil, 0, "connector_" + connectors.KindOf(err), nil
 	}
-	searcher, ok := o.Connector.(connectors.PodcastSearcher)
+	searcher, ok := connectors.As[connectors.PodcastSearcher](o.Connector)
 	if !ok {
 		return nil, 0, "connector_needed", nil
 	}

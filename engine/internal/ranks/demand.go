@@ -49,7 +49,7 @@ func AIVolume(ctx context.Context, pool *pgxpool.Pool, store *connectors.Store, 
 
 func paidDemand(ctx context.Context, pool *pgxpool.Pool, store *connectors.Store, o *connectors.Opened, ref, what, country string,
 	estimate func(connectors.DemandReader) connectors.SEOCost, call func(context.Context, connectors.DemandReader) (connectors.SEOCost, error)) error {
-	r, ok := o.Connector.(connectors.DemandReader)
+	r, ok := connectors.As[connectors.DemandReader](o.Connector)
 	if !ok {
 		return connectors.Errf(connectors.ErrInvalid, "%s cannot read what people ask AI assistants", o.Name)
 	}

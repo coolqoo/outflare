@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -250,6 +251,19 @@ func (s *Server) aiConnections(ctx context.Context, ws string) ([]connectors.Int
 			}
 		}
 	}
+	for _, i := range list {
+		if !strings.HasPrefix(i.Connector, "plugin_") || i.Status != connectors.StatusConnected {
+			continue
+		}
+		c, ok := s.integrations.ConnectorIn(ctx, ws, i.Connector)
+		if !ok {
+			continue
+		}
+		if _, ok := connectors.As[connectors.ChatModelProvider](c); ok {
+			out = append(out, i)
+		}
+	}
+
 	return out, nil
 }
 
@@ -269,7 +283,7 @@ func pickAI(row aiSettingsRow, conns []connectors.Integration) (connectors.Integ
 		}
 		conn, model = conns[i], row.Model
 	}
-	p, _ := llm.ProviderFor(conn.Connector)
+	p := models.Provider(conn)
 	if model == "" {
 		model = p.DefaultModel
 	}
@@ -328,7 +342,7 @@ func (s *Server) aiModel(ctx context.Context, ws, task string) (aiChoice, error)
 	if err != nil {
 		return aiChoice{}, err
 	}
-	m, err := llm.New(models.Config(p, o.Client, o.Creds["api_key"], model))
+	m, err := models.OpenModel(o, model)
 	if err != nil {
 		return aiChoice{}, err
 	}
@@ -344,7 +358,12 @@ func (s *Server) aiMonthSpend(ctx context.Context, q connectors.Querier, ws stri
 func aiMonthSpend(ctx context.Context, q rowQuerier, ws string) (int64, error) {
 	var cents int64
 	err := q.QueryRow(ctx, `SELECT COALESCE(sum(amount_cents), 0) FROM spend_entries
-		WHERE workspace_id = $1 AND source = 'auto' AND category = 'software' AND provider = ANY($2)
+		WHERE workspace_id = $1 AND source = 'auto' AND category = 'software' AND (provider = ANY($2) OR EXISTS (
+			SELECT 1 FROM connector_plugins i JOIN connector_plugin_packages p
+			  ON p.workspace_id = i.workspace_id AND p.digest = i.digest
+			WHERE i.workspace_id = $1 AND i.connector = spend_entries.provider
+			  AND p.metadata->>'category' = 'model'
+		))
 		  AND occurred_at >= date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`, ws, llm.Vendors()).Scan(&cents)
 	return cents, err
 }
@@ -631,7 +650,7 @@ func (s *Server) putAISettings(w http.ResponseWriter, r *http.Request) {
 			bad("integration_id is not a connected AI model in this workspace (Claude, OpenAI, Gemini, Mistral, xAI, DeepSeek, OpenRouter, Vercel AI Gateway or Requesty)")
 			return
 		}
-		p, _ := llm.ProviderFor(conns[i].Connector)
+		p := models.Provider(conns[i])
 		provider = p.ID
 		model := req.Model
 		if model == "" {
@@ -656,6 +675,12 @@ func (s *Server) putAISettings(w http.ResponseWriter, r *http.Request) {
 			taskProvider = conns[0].Connector
 		}
 		p, _ := llm.ProviderFor(taskProvider)
+		for _, candidate := range conns {
+			if candidate.Connector == taskProvider {
+				p = models.Provider(candidate)
+				break
+			}
+		}
 		out := map[string]taskModel{}
 		for id, t := range *req.TaskModels {
 			switch {
@@ -741,7 +766,8 @@ func (s *Server) listIntegrationModels(w http.ResponseWriter, r *http.Request) {
 		connectorError(w, r, err)
 		return
 	}
-	if !models.IsModel(o.Integration.Connector) {
+	_, dynamic := connectors.As[connectors.ChatModelProvider](o.Connector)
+	if !models.IsModel(o.Integration.Connector) && !dynamic {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "this integration is not an AI model; models are listed for AI model connections such as claude, openai or openrouter")
 		return
 	}
@@ -755,7 +781,7 @@ func (s *Server) listIntegrationModels(w http.ResponseWriter, r *http.Request) {
 		connectorError(w, r, err)
 		return
 	}
-	p, _ := llm.ProviderFor(o.Integration.Connector)
+	p := models.Provider(o.Integration)
 	type modelView struct {
 		ID    string     `json:"id"`
 		Name  string     `json:"name"`

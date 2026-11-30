@@ -79,7 +79,7 @@ func (s *Server) planAdLocations(w http.ResponseWriter, r *http.Request) (adCamp
 	if !ok {
 		return c, none, plan, false
 	}
-	ls, ok := o.Connector.(connectors.AdLocationSetter)
+	ls, ok := connectors.As[connectors.AdLocationSetter](o.Connector)
 	if !ok {
 		writeError(w, r, http.StatusUnprocessableEntity, "connector_invalid", o.Connector.Definition().Name+" places can't be set together here yet; add or remove a country with POST .../countries")
 		return c, none, plan, false
@@ -239,7 +239,7 @@ func (s *Server) renameAdCampaign(w http.ResponseWriter, r *http.Request) {
 		s.connectorFailed(w, r, err)
 		return
 	}
-	if _, ok := o.Connector.(connectors.AdCampaignRenamer); !ok {
+	if _, ok := connectors.As[connectors.AdCampaignRenamer](o.Connector); !ok {
 		writeError(w, r, http.StatusUnprocessableEntity, "connector_invalid", o.Connector.Definition().Name+" campaigns can't be renamed here yet")
 		return
 	}

@@ -277,9 +277,9 @@ func (s *Server) loadLinkRead(ctx context.Context, a *access, id string) (*linkR
 // links (integrationID when given), preferring Ahrefs; "" when it has none.
 func (s *Server) linkReaderID(ctx context.Context, ws, integrationID string) (string, error) {
 	var ids []string
-	for _, d := range s.integrations.Registry.All() {
-		if c, ok := s.integrations.Registry.Get(d.ID); ok {
-			if sr, ok := c.(connectors.SEOReader); ok && connectors.SupportsSEO(sr, connectors.SEOLinks) {
+	for _, d := range s.integrations.WorkspaceDefinitions(ctx, ws) {
+		if c, ok := s.integrations.ConnectorIn(ctx, ws, d.ID); ok {
+			if sr, ok := connectors.As[connectors.SEOReader](c); ok && connectors.SupportsSEO(sr, connectors.SEOLinks) {
 				ids = append(ids, d.ID)
 			}
 		}
@@ -317,7 +317,7 @@ func (s *Server) linkReader(w http.ResponseWriter, r *http.Request, ws, integrat
 		connectorError(w, r, err)
 		return nil, nil, false
 	}
-	return o, o.Connector.(connectors.SEOReader), true
+	return o, connectors.Require[connectors.SEOReader](o.Connector), true
 }
 
 func (s *Server) readLinks(w http.ResponseWriter, r *http.Request) {

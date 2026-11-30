@@ -433,7 +433,7 @@ func (s *Syncer) retrySiteReads(ctx context.Context, ws, integrationID string) e
 	if err != nil {
 		return err
 	}
-	r, ok := o.Connector.(connectors.SEOReader)
+	r, ok := connectors.As[connectors.SEOReader](o.Connector)
 	if !ok {
 		return nil
 	}

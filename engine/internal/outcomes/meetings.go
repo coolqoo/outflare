@@ -3,6 +3,7 @@ package outcomes
 import (
 	"context"
 	"errors"
+	"github.com/outflareai/outflare/engine/internal/connectors"
 	"strings"
 	"time"
 
@@ -28,36 +29,7 @@ const (
 )
 
 // Meeting is a meeting with a lead.
-type Meeting struct {
-	ID                string     `json:"id"`
-	SequenceID        *string    `json:"sequence_id"`
-	MissionID         *string    `json:"mission_id"`
-	LeadID            *string    `json:"lead_id"`
-	InboundID         *string    `json:"inbound_id"`
-	Source            string     `json:"source"`
-	IntegrationID     *string    `json:"integration_id"`
-	ExternalID        *string    `json:"external_id"`
-	Title             string     `json:"title"`
-	StartsAt          time.Time  `json:"starts_at"`
-	EndsAt            *time.Time `json:"ends_at"`
-	BookedAt          time.Time  `json:"booked_at"`
-	Status            string     `json:"status"`
-	AttendeeEmail     string     `json:"attendee_email"`
-	AttendeeName      string     `json:"attendee_name"`
-	OrganizerEmail    string     `json:"organizer_email"`
-	Attribution       string     `json:"attribution"`
-	AttributionPinned bool       `json:"attribution_pinned"`
-	Qualified         *bool      `json:"qualified"`
-	Notes             string     `json:"notes"`
-	CreatedBy         *string    `json:"created_by"`
-	CreatedAt         time.Time  `json:"created_at"`
-	UpdatedAt         time.Time  `json:"updated_at"`
-	// Joined for display.
-	LeadEmail    *string `json:"lead_email"`
-	SequenceName *string `json:"sequence_name"`
-	// The brand it belongs to.
-	BrandID *string `json:"brand_id"`
-}
+type Meeting = connectors.Meeting
 
 // ErrNotFound means no such row in the workspace.
 var ErrNotFound = errors.New("not found")
@@ -335,30 +307,10 @@ func DeleteMeeting(ctx context.Context, tx pgx.Tx, ws, id string) error {
 }
 
 // SyncedMeeting is a meeting as a calendar, booking tool or CRM reports it.
-type SyncedMeeting struct {
-	ExternalID string
-	Title      string
-	StartsAt   time.Time
-	EndsAt     *time.Time
-	BookedAt   *time.Time
-	Canceled   bool
-	// Status reported by the source when it knows more than booked or
-	// canceled, e.g. a CRM meeting outcome: held or no_show.
-	Status         string
-	OrganizerEmail string
-	// Every attendee, including the workspace's own people.
-	Attendees []Attendee
-	// LeadID when the source already resolved a lead (e.g. a CRM contact).
-	LeadID *string
-	// Private: the calendar marks the event private or confidential.
-	Private bool
-}
+type SyncedMeeting = connectors.SyncedMeeting
 
 // Attendee is one invitee.
-type Attendee struct {
-	Email string
-	Name  string
-}
+type Attendee = connectors.Attendee
 
 // UpsertSynced records a synced meeting. It returns false without storing
 // anything when no attendee is tied to outreach: the rest of a calendar is

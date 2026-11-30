@@ -667,6 +667,8 @@ func (s *Server) buildHandler() http.Handler {
 	s.routesInfra(mux)
 	s.routesOutcomes(mux)
 	s.routesIntegrations(mux)
+	s.routesConnectorPlugins(mux)
+	s.routesConnectorPluginRuns(mux)
 	s.routesAISettings(mux)
 	s.routesAIUsage(mux)
 	s.routesConnectionUsage(mux)

@@ -174,7 +174,7 @@ func (s *Server) routesPartnerImports(mux *http.ServeMux) {
 // asked for, or the first. errNotFound when there is none.
 func (s *Server) partnerImportIntegration(ctx context.Context, ws, want string) (id, connector string, err error) {
 	var ids []string
-	for _, d := range s.integrations.Registry.All() {
+	for _, d := range s.integrations.WorkspaceDefinitions(ctx, ws) {
 		if slices.Contains(d.Capabilities, connectors.CapPartnersImport) {
 			ids = append(ids, d.ID)
 		}
@@ -212,7 +212,7 @@ func (s *Server) listPartnerImportSources(w http.ResponseWriter, r *http.Request
 		s.internal(w, r, err)
 		return
 	}
-	imp, ok := o.Connector.(connectors.PartnerImporter)
+	imp, ok := connectors.As[connectors.PartnerImporter](o.Connector)
 	if !ok {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", o.Connector.Definition().Name+" can't import a partner program")
 		return
@@ -455,7 +455,7 @@ func (r *partnerImportRun) step(ctx context.Context, program string, integration
 	if r.o, err = r.s.integrations.Open(ctx, r.s.pool, r.ws, *integration); err != nil {
 		return false, err
 	}
-	imp, ok := r.o.Connector.(connectors.PartnerImporter)
+	imp, ok := connectors.As[connectors.PartnerImporter](r.o.Connector)
 	if !ok {
 		return false, errInvalid(r.o.Connector.Definition().Name + " can't import a partner program")
 	}
@@ -738,7 +738,7 @@ func (r *partnerImportRun) note(kind, result string) {
 // partner by id. They count as partners read.
 func (r *partnerImportRun) missingPartners(ctx context.Context, page connectors.PartnerObjects,
 	oneOf func(string, func(pgx.Tx) (string, error), string) error) error {
-	f, ok := r.imp.(connectors.PartnerFetcher)
+	f, ok := connectors.As[connectors.PartnerFetcher](r.imp)
 	if !ok {
 		return nil
 	}

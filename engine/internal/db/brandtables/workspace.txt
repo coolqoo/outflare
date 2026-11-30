@@ -117,3 +117,7 @@ alert_mutes
 inbox_tags
 inbox_views
 workspace_features
+# Connector software, its versions and installation state shared by the team.
+connector_plugins
+connector_plugin_packages
+connector_plugin_downloads

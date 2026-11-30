@@ -50,7 +50,7 @@ func (s *Server) scanSuppressionSync(row pgx.CollectableRow) (suppressionSyncVie
 	var v suppressionSyncView
 	err := row.Scan(&v.IntegrationID, &v.Connector, &v.Name, &v.Pull, &v.Push, &v.PulledAt, &v.PushedAt, &v.PulledCount, &v.PushedCount, &v.LastError, &v.ErrorCode)
 	if c, ok := s.integrations.Registry.Get(v.Connector); ok {
-		_, v.CanPull = c.(connectors.BlocklistReader)
+		_, v.CanPull = connectors.As[connectors.BlocklistReader](c)
 	}
 	if !v.CanPull {
 		v.Pull = false

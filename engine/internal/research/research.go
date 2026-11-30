@@ -336,7 +336,7 @@ func (c connectorPages) Homepage(ctx context.Context, ws, domain string) (classi
 		if err != nil {
 			continue
 		}
-		f, ok := o.Connector.(connectors.PageFetcher)
+		f, ok := connectors.As[connectors.PageFetcher](o.Connector)
 		if !ok {
 			continue
 		}

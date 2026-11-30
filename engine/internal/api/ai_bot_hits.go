@@ -177,7 +177,7 @@ func (s *Server) botLogConnectors() []string {
 	ids := []string{}
 	for _, d := range s.integrations.Registry.All() {
 		if c, ok := s.integrations.Registry.Get(d.ID); ok {
-			if _, ok := c.(connectors.BotLogReader); ok {
+			if _, ok := connectors.As[connectors.BotLogReader](c); ok {
 				ids = append(ids, d.ID)
 			}
 		}

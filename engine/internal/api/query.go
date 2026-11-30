@@ -90,6 +90,7 @@ type queryTable struct {
 // queryTables are the views in the query schema. A test checks the list
 // and the schema agree.
 var queryTables = []queryTable{
+	{"connector_plugin_runs", auth.ScopeIntegrationsRead, "Custom connector operations requested by the brand and their results."},
 	{"people", auth.ScopeCustomersRead, "People, without merged or archived ones; email is their main email."},
 	{"companies", auth.ScopeCustomersRead, "Companies, without merged or archived ones; domain is their main domain."},
 	{"records", auth.ScopeCustomersRead, "Every customer record of every type, including merged (merged_into) and archived ones."},

@@ -76,7 +76,7 @@ func (s *Server) hookIntegration(w http.ResponseWriter, r *http.Request) (connec
 		s.internal(w, r, err)
 		return i, false
 	}
-	if _, ok := s.inbound.Hooked(i.Connector); !ok {
+	if _, ok := s.inbound.Hooked(r.Context(), i.WorkspaceID, i.Connector); !ok {
 		writeError(w, r, http.StatusNotFound, "not_found", "this connection can't send live updates")
 		return i, false
 	}

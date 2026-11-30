@@ -1,0 +1,49 @@
+{
+  "abi": 1,
+  "publisher": "example",
+  "id": "verifier",
+  "version": "1.0.0",
+  "name": "Example verifier",
+  "category": "email_verification",
+  "summary": "Example connector for testing the plugin API.",
+  "website": "https://acme.example",
+  "docs_url": "https://acme.example/docs",
+  "brand_kind": "shared",
+  "capabilities": [
+    "verify"
+  ],
+  "interfaces": [
+    "Verifier"
+  ],
+  "hosts": [],
+  "fields": [
+    {
+      "name": "api_key",
+      "label": "Example test key",
+      "secret": true,
+      "optional": false
+    }
+  ],
+  "operations": [
+    {
+      "id": "status",
+      "summary": "Check whether the example account is ready.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ready": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ready"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

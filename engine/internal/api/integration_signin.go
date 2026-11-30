@@ -45,8 +45,8 @@ func (s *Server) integrationSignIn(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	signer, ok := o.Connector.(connectors.AccountSignIn)
-	o1, isOAuth1 := o.Connector.(connectors.AccountSignInOAuth1)
+	signer, ok := connectors.As[connectors.AccountSignIn](o.Connector)
+	o1, isOAuth1 := connectors.As[connectors.AccountSignInOAuth1](o.Connector)
 	if !ok && !isOAuth1 {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", o.Connector.Definition().Name+" has no account sign-in; connect it from Connectors")
 		return
@@ -59,6 +59,9 @@ func (s *Server) integrationSignIn(w http.ResponseWriter, r *http.Request) {
 		Workspace: a.WorkspaceID, Actor: a.ActorID, ActorType: a.ActorType, Connector: o.Connector.Definition().ID, Integration: id,
 		Return: back, Verifier: newID() + newID(), Expires: time.Now().Add(15 * time.Minute).Unix(),
 	}
+	if plugin, ok := o.Connector.(interface{ PluginVersion() string }); ok {
+		state.PluginVersion = plugin.PluginVersion()
+	}
 	st, _ := json.Marshal(state)
 	sealed := base64.RawURLEncoding.EncodeToString(s.box.Seal(st, []byte(integrationStatePurpose)))
 	if isOAuth1 {
@@ -66,8 +69,12 @@ func (s *Server) integrationSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	link := signer.SignInURL(o.Client, o.Creds, s.integrationRedirectURI(), sealed)
-	if pk, ok := signer.(connectors.AccountSignInPKCE); ok {
+	if pk, ok := connectors.As[connectors.AccountSignInPKCE](signer); ok {
 		link = pk.SignInURLPKCE(o.Client, o.Creds, s.integrationRedirectURI(), sealed, state.Verifier)
+	}
+	if !validPluginSignInURL(o.Connector, link) {
+		writeError(w, r, http.StatusUnprocessableEntity, "connector_invalid", "the plugin returned an unapproved sign-in URL")
+		return
 	}
 	if r.URL.Query().Get("format") == "json" {
 		writeJSON(w, http.StatusOK, map[string]string{"url": link, "redirect_uri": s.integrationRedirectURI()})
@@ -92,6 +99,10 @@ func (s *Server) integrationSignInOAuth1(w http.ResponseWriter, r *http.Request,
 	link, tok, sec, err := o1.SignInRequest(ctx, o.Client, o.Creds, s.integrationRedirectURI())
 	if err != nil {
 		connectorError(w, r, err)
+		return
+	}
+	if !validPluginSignInURL(o.Connector, link) {
+		writeError(w, r, http.StatusUnprocessableEntity, "connector_invalid", "the plugin returned an unapproved sign-in URL")
 		return
 	}
 	creds := connectors.Creds{}
@@ -127,8 +138,12 @@ func (s *Server) finishAccountSignIn(w http.ResponseWriter, r *http.Request, st 
 		fail("the connection is no longer there; connect it again")
 		return
 	}
-	signer, ok := o.Connector.(connectors.AccountSignIn)
-	o1, isOAuth1 := o.Connector.(connectors.AccountSignInOAuth1)
+	if plugin, ok := o.Connector.(interface{ PluginVersion() string }); ok && plugin.PluginVersion() != st.PluginVersion {
+		fail("the connector plugin changed version; start sign-in again")
+		return
+	}
+	signer, ok := connectors.As[connectors.AccountSignIn](o.Connector)
+	o1, isOAuth1 := connectors.As[connectors.AccountSignInOAuth1](o.Connector)
 	if (!ok && !isOAuth1) || o.Connector.Definition().ID != st.Connector {
 		fail("this connection cannot sign in to an account")
 		return
@@ -147,7 +162,7 @@ func (s *Server) finishAccountSignIn(w http.ResponseWriter, r *http.Request, st 
 			return
 		}
 		creds, account, err = o1.SignInAccess(ctx, o.Client, o.Creds, tok, o.Creds[connectors.OAuth1RequestSecret], q.Get("oauth_verifier"))
-	} else if pk, ok := signer.(connectors.AccountSignInPKCE); ok {
+	} else if pk, ok := connectors.As[connectors.AccountSignInPKCE](signer); ok {
 		creds, account, err = pk.SignInPKCE(ctx, o.Client, o.Creds, r.URL.Query().Get("code"), s.integrationRedirectURI(), st.Verifier)
 	} else {
 		creds, account, err = signer.SignIn(ctx, o.Client, o.Creds, r.URL.Query().Get("code"), s.integrationRedirectURI())
@@ -254,4 +269,9 @@ func (s *Server) finishReconnect(w http.ResponseWriter, r *http.Request, st inte
 		}
 	}
 	done(params)
+}
+
+func validPluginSignInURL(c connectors.Connector, link string) bool {
+	p, ok := c.(interface{ AllowsSignInURL(string) bool })
+	return !ok || p.AllowsSignInURL(link)
 }

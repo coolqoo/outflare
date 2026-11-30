@@ -93,11 +93,11 @@ func (s *Syncer) readers() (fast, slow []string) {
 		if !ok || d.Status != connectors.Available {
 			continue
 		}
-		r, ok := c.(connectors.AnalyticsReader)
+		r, ok := connectors.As[connectors.AnalyticsReader](c)
 		if !ok {
 			continue
 		}
-		if ca, ok := r.(connectors.AnalyticsCacher); ok && ca.CacheFor() >= 6*time.Hour {
+		if ca, ok := connectors.As[connectors.AnalyticsCacher](r); ok && ca.CacheFor() >= 6*time.Hour {
 			slow = append(slow, d.ID)
 		} else {
 			fast = append(fast, d.ID)
@@ -114,7 +114,7 @@ func (s *Syncer) QueueDue(ctx context.Context) error {
 		ids   []string
 		every time.Duration
 	}{{fast, interval}, {slow, slowInterval}} {
-		if len(group.ids) == 0 {
+		if len(group.ids) == 0 && group.every != interval {
 			continue
 		}
 		// A connection is due after its interval, or sooner while its last
@@ -131,10 +131,15 @@ func (s *Syncer) QueueDue(ctx context.Context) error {
 						(SELECT max(y.failures) FROM search_syncs y WHERE y.integration_id = i.id),
 						(SELECT max(c.failures) FROM page_conversion_syncs c WHERE c.integration_id = i.id), 0) AS failures
 				FROM integrations i
-				WHERE i.connector = ANY($1) AND i.status = 'connected'
+				WHERE (i.connector = ANY($1) OR $3 AND EXISTS (
+					SELECT 1 FROM connector_plugins pi JOIN connector_plugin_packages pp
+					  ON pp.workspace_id=pi.workspace_id AND pp.digest=pi.digest
+					WHERE pi.workspace_id=i.workspace_id AND pi.connector=i.connector AND pi.status='enabled'
+					  AND pp.metadata->'interfaces' ? 'AnalyticsReader'
+				  )) AND i.status = 'connected'
 				  AND NOT COALESCE((i.config->>'sync_paused')::boolean, false)) d
 			WHERE d.last_run < now() - $2::interval OR (d.failures > 0 AND d.last_run < now() - `+retry.SQL("d.failures")+`)`,
-			group.ids, fmt.Sprintf("%d seconds", int(group.every.Seconds())))
+			group.ids, fmt.Sprintf("%d seconds", int(group.every.Seconds())), group.every == interval)
 		if err != nil {
 			return err
 		}
@@ -322,7 +327,7 @@ func (s *Syncer) SyncOnce(ctx context.Context, ws, integrationID string) (Result
 		}
 		return res, err
 	}
-	reader, ok := o.Connector.(connectors.AnalyticsReader)
+	reader, ok := connectors.As[connectors.AnalyticsReader](o.Connector)
 	if !ok {
 		return res, connectors.Errf(connectors.ErrInvalid, "%s is not an analytics connection", o.Name)
 	}
@@ -375,16 +380,16 @@ func (s *Syncer) SyncOnce(ctx context.Context, ws, integrationID string) (Result
 			continue
 		}
 		err := s.syncSite(ctx, o, reader, p, &res)
-		if sc, ok := reader.(connectors.SearchConsoleReader); ok && err == nil {
+		if sc, ok := connectors.As[connectors.SearchConsoleReader](reader); ok && err == nil {
 			_, err = s.syncSearch(ctx, o, sc, p, &res)
 		}
-		if pc, ok := reader.(connectors.PageConversionReader); ok && err == nil {
+		if pc, ok := connectors.As[connectors.PageConversionReader](reader); ok && err == nil {
 			_, err = s.syncConversions(ctx, o, pc, p, &res)
 		}
-		if ga, ok := reader.(connectors.LandingOutcomeReader); ok && err == nil {
+		if ga, ok := connectors.As[connectors.LandingOutcomeReader](reader); ok && err == nil {
 			_, err = s.syncConversions(ctx, o, outcomeAdapter{AnalyticsReader: reader, reader: ga}, p, &res)
 		}
-		if oc, ok := reader.(connectors.OrganicConversionReader); ok && err == nil {
+		if oc, ok := connectors.As[connectors.OrganicConversionReader](reader); ok && err == nil {
 			_, err = s.syncOrganicConversions(ctx, o, oc, p, &res)
 		}
 		if err == nil {
@@ -402,7 +407,7 @@ func (s *Syncer) SyncOnce(ctx context.Context, ws, integrationID string) (Result
 			return res, db.error
 		}
 	}
-	if br, ok := reader.(connectors.BotLogReader); ok && firstErr == nil {
+	if br, ok := connectors.As[connectors.BotLogReader](reader); ok && firstErr == nil {
 		if err := s.syncBots(ctx, o, br, &res); err != nil {
 			var db dbError
 			if errors.As(err, &db) {
@@ -486,7 +491,7 @@ func (s *Syncer) syncSite(ctx context.Context, o *connectors.Opened, reader conn
 		trafficFrom, breakdownFrom = yesterday.AddDate(0, 0, -(backfillDays-1)), yesterday.AddDate(0, 0, -(breakdownDays-1))
 	}
 	slow := false
-	if ca, ok := reader.(connectors.AnalyticsCacher); ok && ca.CacheFor() >= 6*time.Hour {
+	if ca, ok := connectors.As[connectors.AnalyticsCacher](reader); ok && ca.CacheFor() >= 6*time.Hour {
 		// Tools with a few calls a day (Clarity) only store totals.
 		slow = true
 	}

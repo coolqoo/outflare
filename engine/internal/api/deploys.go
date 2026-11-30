@@ -92,7 +92,7 @@ func (s *Server) deployReader(w http.ResponseWriter, r *http.Request, id string)
 		}
 		return nil, nil, false
 	}
-	reader, ok := o.Connector.(connectors.DeployReader)
+	reader, ok := connectors.As[connectors.DeployReader](o.Connector)
 	if !ok {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", o.Name+" can't report deploys; connect GitHub or Vercel")
 		return nil, nil, false

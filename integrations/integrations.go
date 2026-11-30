@@ -10,5 +10,8 @@ import "embed"
 // FS is publishers.yaml, every connector folder and the traffic-source and
 // affiliate-network templates.
 //
-//go:embed publishers.yaml connectors traffic-sources affiliate-networks
+//go:embed LICENSE publishers.yaml connectors traffic-sources affiliate-networks
 var FS embed.FS
+
+//go:embed plugins/example/main.go plugins/example/plugin.json plugins/example/tests.json plugins/example/LICENSE
+var PluginExample embed.FS

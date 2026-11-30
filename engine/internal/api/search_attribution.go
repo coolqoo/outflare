@@ -184,7 +184,7 @@ func (s *Server) aiReferralsFromAnalytics(ctx context.Context, ws, brand string,
 			failed = err
 			continue
 		}
-		reader := o.Connector.(connectors.AnalyticsReader)
+		reader := connectors.Require[connectors.AnalyticsReader](o.Connector)
 		tried = true
 		ans, err := s.analyticsFetch(ctx, o, reader, connectors.AnalyticsQuery{Report: connectors.ReportSources, From: win.from, To: win.to, Limit: 1000}, false)
 		if err != nil {

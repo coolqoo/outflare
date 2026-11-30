@@ -54,7 +54,7 @@ func (s *Service) appPasswordsJob(ctx context.Context, job jobs.Job) error {
 	if err != nil {
 		return err
 	}
-	apv, ok := v.(connectors.AppPasswordVendor)
+	apv, ok := connectors.As[connectors.AppPasswordVendor](v)
 	if !ok {
 		_, err := s.Pool.Exec(ctx, `UPDATE vendor_mailboxes SET import_state = 'failed',
 			import_error = 'This supplier cannot create Google app passwords. Turn off app passwords for it, or connect these mailboxes with Google OAuth.'

@@ -72,7 +72,7 @@ func (s *Service) CanPush(connector string) bool {
 	if !ok {
 		return false
 	}
-	_, ok = c.(connectors.PushVendor)
+	_, ok = connectors.As[connectors.PushVendor](c)
 	return ok
 }
 
@@ -219,7 +219,7 @@ func (s *Service) openPush(ctx context.Context, ws, id string) (*connectors.Open
 	if err != nil {
 		return nil, nil, err
 	}
-	pv, ok := v.(connectors.PushVendor)
+	pv, ok := connectors.As[connectors.PushVendor](v)
 	if !ok {
 		return nil, nil, fmt.Errorf("%w: %s cannot push", jobs.ErrPermanent, o.Integration.Connector)
 	}

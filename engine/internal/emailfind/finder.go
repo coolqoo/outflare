@@ -82,7 +82,7 @@ var finderRate = pipeline.Rate{PerMinute: 120, Burst: MaxBatch}
 // pace when it names one, else finderRate.
 func finderPace(c connectors.Connector) pipeline.Rate {
 	rate := finderRate
-	if p, ok := c.(connectors.FindPacer); ok && p.FindsPerMinute() > 0 {
+	if p, ok := connectors.As[connectors.FindPacer](c); ok && p.FindsPerMinute() > 0 {
 		rate.PerMinute = p.FindsPerMinute()
 	}
 	return rate
@@ -146,20 +146,20 @@ func (s *Service) finders(ctx context.Context, ws string) ([]*finderGroup, error
 		if i.Status != connectors.StatusConnected {
 			continue
 		}
-		if d, ok := s.Store.Registry.Definition(i.Connector); !ok || !d.Has(connectors.CapFindEmail) {
+		if d, ok := s.Store.ConnectorDefinitionIn(ctx, i.WorkspaceID, i.Connector); !ok || !d.Has(connectors.CapFindEmail) {
 			continue
 		}
-		c, ok := s.Store.Registry.Get(i.Connector)
+		c, ok := s.Store.ConnectorIn(ctx, i.WorkspaceID, i.Connector)
 		if !ok {
 			continue
 		}
-		if _, ok := c.(connectors.PersonEnricher); !ok {
+		if _, ok := connectors.As[connectors.PersonEnricher](c); !ok {
 			continue
 		}
 		g := byConnector[i.Connector]
 		if g == nil {
 			g = &finderGroup{connector: i.Connector}
-			if pf, ok := c.(connectors.ProfileFinder); ok {
+			if pf, ok := connectors.As[connectors.ProfileFinder](c); ok {
 				g.profile, g.profileOnly = true, pf.ProfileOnly()
 			}
 			byConnector[i.Connector] = g
@@ -486,10 +486,10 @@ type finderAsk struct {
 func (s *Service) callFinder(ctx, cctx context.Context, ws, connector string, c *finderConn, q connectors.PersonQuery, key string) (e connectors.Enriched, how int, code string, wait time.Duration) {
 	_, how, code, wait = s.callConn(ctx, cctx, ws, connector, c, finderAsk{
 		key: key, byProfile: q.LinkedInURL != "",
-		can: func(c connectors.Connector) bool { _, ok := c.(connectors.PersonEnricher); return ok },
+		can: func(c connectors.Connector) bool { _, ok := connectors.As[connectors.PersonEnricher](c); return ok },
 		call: func(callCtx context.Context, o *connectors.Opened) (finderReply, error) {
 			var err error
-			e, err = o.Connector.(connectors.PersonEnricher).EnrichPerson(callCtx, o.Client, o.Creds, q)
+			e, err = connectors.Require[connectors.PersonEnricher](o.Connector).EnrichPerson(callCtx, o.Client, o.Creds, q)
 			if err != nil {
 				e = connectors.Enriched{}
 				return finderReply{}, err

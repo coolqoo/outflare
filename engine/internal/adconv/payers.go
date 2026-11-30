@@ -182,7 +182,7 @@ func (s *Sender) RefreshPayers(ctx context.Context, ws, accountID string) (Payer
 		finish(0, 0, "", err)
 		return res, err
 	}
-	feeder, ok := o.Connector.(connectors.AudienceFeeder)
+	feeder, ok := connectors.As[connectors.AudienceFeeder](o.Connector)
 	if !ok {
 		err := connectors.Errf(connectors.ErrInvalid, "%s cannot fill customer lists from here", o.Connector.Definition().Name)
 		finish(0, 0, "", err)

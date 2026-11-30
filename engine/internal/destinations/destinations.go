@@ -518,7 +518,7 @@ func (s *Sender) single(ctx context.Context, d destination) (func(context.Contex
 			return nil, "its connection could not be opened: " + connectors.KindOf(err)
 		}
 		if d.kind == "slack" {
-			n, ok := o.Connector.(connectors.Notifier)
+			n, ok := connectors.As[connectors.Notifier](o.Connector)
 			if !ok {
 				return nil, "its connection can't post messages"
 			}
@@ -526,7 +526,7 @@ func (s *Sender) single(ctx context.Context, d destination) (func(context.Contex
 				return connOutcome(n.Post(ctx, o.Client, o.Creds, d.config.Channel, notice(e)))
 			}, ""
 		}
-		p, ok := o.Connector.(connectors.ContactPusher)
+		p, ok := connectors.As[connectors.ContactPusher](o.Connector)
 		if !ok {
 			return nil, "its connection can't update contacts"
 		}

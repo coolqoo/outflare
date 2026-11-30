@@ -264,6 +264,9 @@ func startCRMImport(ctx context.Context, tx pgx.Tx, a *access, integrationID, co
 
 // RegisterJobs adds the server's own background work to the queue.
 func (s *Server) RegisterJobs(q *jobs.Queue) {
+	q.Handle(pluginDownloadJob, s.downloadPluginJob)
+	q.Handle(runConnectorPluginJob, s.runPluginJob)
+	q.Handle(cleanupPluginHooksJob, s.cleanupPluginHooksJob)
 	q.Handle(jobCRMGoogleSync, s.crmGoogleSyncJob)
 	q.Handle(jobSalesDraftAssist, s.salesDraftAssistJob)
 	q.Handle(jobSalesSend, s.salesSendJob)
@@ -457,7 +460,7 @@ func (r *crmRun) step(ctx context.Context, integrationID string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	imp, ok := o.Connector.(connectors.CRMImporter)
+	imp, ok := connectors.As[connectors.CRMImporter](o.Connector)
 	if !ok {
 		return false, errInvalid(o.Name + " cannot import a CRM")
 	}
@@ -476,7 +479,7 @@ func (r *crmRun) step(ctx context.Context, integrationID string) (bool, error) {
 		var page []connectors.CRMRecord
 		var err error
 		if list, ok := strings.CutPrefix(op.Slug, "list:"); ok {
-			importer, ok := r.imp.(connectors.CRMListImporter)
+			importer, ok := connectors.As[connectors.CRMListImporter](r.imp)
 			if !ok {
 				return false, errInvalid("this connector cannot import list entries")
 			}
@@ -547,7 +550,7 @@ func (r *crmRun) plan(ctx context.Context) error {
 	}
 	// Companies before people, so a person's companies are already here.
 	objects := slices.Clone(preview.Objects)
-	if _, ok := r.imp.(connectors.CRMListImporter); ok {
+	if _, ok := connectors.As[connectors.CRMListImporter](r.imp); ok {
 		for _, list := range preview.Lists {
 			if len(want) > 0 && !want[list.Object] {
 				continue
@@ -1285,7 +1288,7 @@ func (r *crmRun) identity(ctx context.Context, tx pgx.Tx, sum *crmImportSummary,
 // Bring linked history over after its records and members exist. Pages use the
 // same resumable job and connector metrics as the rest of the import.
 func (r *crmRun) activityStep(ctx context.Context) (bool, error) {
-	imp, ok := r.imp.(connectors.CRMActivityImporter)
+	imp, ok := connectors.As[connectors.CRMActivityImporter](r.imp)
 	if !ok {
 		return true, nil
 	}

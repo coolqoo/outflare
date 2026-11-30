@@ -42,7 +42,7 @@ func (s *Server) routesConnectionUsage(mux *http.ServeMux) {
 // usual one first, or none when its calls cost nothing per call (or are AI
 // calls, which have their own limits under Settings → AI usage).
 func (s *Server) usageUnits(ctx context.Context, i connectors.Integration) ([]string, error) {
-	c, ok := s.integrations.Registry.Get(i.Connector)
+	c, ok := s.integrations.ConnectorIn(ctx, i.WorkspaceID, i.Connector)
 	if !ok {
 		return nil, nil
 	}
@@ -53,7 +53,7 @@ func (s *Server) usageUnits(ctx context.Context, i connectors.Integration) ([]st
 	var units []string
 	switch {
 	case d.Has(connectors.CapSEO):
-		if r, ok := c.(connectors.SEOReader); ok {
+		if r, ok := connectors.As[connectors.SEOReader](c); ok {
 			units = append(units, seosync.Unit(r))
 		}
 	case d.Has(connectors.CapSERP):

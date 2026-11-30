@@ -206,6 +206,30 @@ func (s *Server) getBrandGeneration(w http.ResponseWriter, r *http.Request) {
 // generationConnection finds the brand's connected account for a
 // provider: its own connection first, else one the workspace shares with
 // it. Nil when there is none.
+func (s *Server) generationProviders(ctx context.Context, ws, kind string) ([]string, error) {
+	ids := slices.Clone(media.Providers[kind])
+	if s.integrations == nil {
+		return ids, nil
+	}
+	defs, err := s.integrations.DefinitionsIn(ctx, s.pool, ws)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range defs {
+		if !strings.HasPrefix(d.ID, "plugin_") || d.Status != connectors.Available || !d.Has("media."+kind) {
+			continue
+		}
+		c, ok := s.integrations.ConnectorIn(ctx, ws, d.ID)
+		if !ok {
+			continue
+		}
+		if _, ok := connectors.As[connectors.MediaGenerator](c); ok {
+			ids = append(ids, d.ID)
+		}
+	}
+	return ids, nil
+}
+
 func (s *Server) generationConnection(ctx context.Context, ws, brand, connector string) (*connectors.Integration, error) {
 	if s.integrations == nil {
 		return nil, nil
@@ -245,10 +269,15 @@ func (s *Server) listGenerationProviders(w http.ResponseWriter, r *http.Request)
 	out := []generationKind{}
 	for _, kind := range connectors.MediaKinds {
 		k := generationKind{Kind: kind, Providers: []generationProvider{}}
-		for _, id := range media.Providers[kind] {
+		ids, err := s.generationProviders(r.Context(), a.WorkspaceID, kind)
+		if err != nil {
+			s.internal(w, r, err)
+			return
+		}
+		for _, id := range ids {
 			p := generationProvider{Provider: id, Name: id}
 			if s.integrations != nil {
-				if d, ok := s.integrations.Registry.Definition(id); ok {
+				if d, ok := s.integrations.ConnectorDefinitionIn(r.Context(), a.WorkspaceID, id); ok {
 					p.Name = d.Name
 				}
 			}
@@ -423,7 +452,10 @@ func (s *Server) readyGeneration(ctx context.Context, ws, brand string, in gener
 	if len(g.name) > 200 {
 		return g, errInvalid("name is at most 200 characters")
 	}
-	providers := media.Providers[q.Kind]
+	providers, err := s.generationProviders(ctx, ws, q.Kind)
+	if err != nil {
+		return g, err
+	}
 	if in.Provider != "" {
 		if !slices.Contains(providers, in.Provider) {
 			return g, errInvalid("provider for a " + q.Kind + " is one of " + strings.Join(providers, ", "))
@@ -651,8 +683,7 @@ func (s *Server) RunGeneration(ctx context.Context, ws, id string) error {
 	if g.Status == "done" || g.Status == "failed" {
 		return nil
 	}
-	gen, ok := media.For(g.Provider)
-	if !ok || s.integrations == nil || s.files == nil {
+	if s.integrations == nil || s.files == nil {
 		return s.failGeneration(ctx, g, "not_configured", "this server can no longer make this")
 	}
 	if g.IntegrationID == nil {
@@ -668,6 +699,13 @@ func (s *Server) RunGeneration(ctx context.Context, ws, id string) error {
 			return s.failGeneration(ctx, g, "connector_needed", "the connection this was to run on was removed. Connect the account again and ask once more.")
 		}
 		return err
+	}
+	gen, ok := connectors.As[connectors.MediaGenerator](o.Connector)
+	if !ok {
+		gen, ok = media.For(g.Provider)
+	}
+	if !ok {
+		return s.failGeneration(ctx, g, "not_configured", "the connector no longer supports this kind of media")
 	}
 	q := connectors.MediaRequest{Kind: g.Kind, Model: g.Model, Prompt: g.Prompt, Voice: g.Voice, Options: g.Options}
 	if len(q.Options) == 0 {

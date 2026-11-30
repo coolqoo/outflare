@@ -213,7 +213,7 @@ func (s *Syncer) ApplyChange(ctx context.Context, ws, changeID string, last bool
 	if kind == ChangeRename {
 		return s.applyRename(ctx, ws, changeID, connector, o, acct, entityExternal, want, last, ev, fail)
 	}
-	m, ok := o.Connector.(connectors.AdsManager)
+	m, ok := connectors.As[connectors.AdsManager](o.Connector)
 	if !ok {
 		return fail("failed", "connector_invalid", fmt.Errorf("%s cannot change campaigns", o.Connector.Definition().Name))
 	}
@@ -314,7 +314,7 @@ var ChangeKinds = []string{ChangePause, ChangeResume, ChangeBudget, ChangeKeywor
 // next sync lists them.
 func (s *Syncer) applyKeyword(ctx context.Context, ws, changeID, kind, connector string, o *connectors.Opened, ad connectors.AdAccount, campaignExternal string,
 	want ChangeState, last bool, ev track.Event, fail func(outcome, code string, err error) error) error {
-	k, ok := o.Connector.(connectors.AdKeywordManager)
+	k, ok := connectors.As[connectors.AdKeywordManager](o.Connector)
 	if !ok {
 		return fail("failed", "connector_invalid", fmt.Errorf("%s cannot change keywords", o.Connector.Definition().Name))
 	}
@@ -348,7 +348,7 @@ func (s *Syncer) applyKeyword(ctx context.Context, ws, changeID, kind, connector
 // says, and the campaign's targeting is read live.
 func (s *Syncer) applyTargeting(ctx context.Context, ws, changeID, kind, connector string, o *connectors.Opened, acct account, campaignExternal string,
 	want ChangeState, last bool, ev track.Event, fail func(outcome, code string, err error) error) error {
-	t, ok := o.Connector.(connectors.AdTargetingManager)
+	t, ok := connectors.As[connectors.AdTargetingManager](o.Connector)
 	if !ok {
 		return fail("failed", "connector_invalid", fmt.Errorf("%s cannot change targeting", o.Connector.Definition().Name))
 	}
@@ -428,7 +428,7 @@ func (s *Syncer) applyTargeting(ctx context.Context, ws, changeID, kind, connect
 // longer the ones the change was planned on, and makes what is left of the
 // change in one request. It answers the mark the places should have after.
 func (s *Syncer) setLocations(ctx context.Context, o *connectors.Opened, t connectors.AdTargetingManager, ad connectors.AdAccount, campaignExternal string, want *connectors.AdLocationChange) (string, error) {
-	ls, ok := o.Connector.(connectors.AdLocationSetter)
+	ls, ok := connectors.As[connectors.AdLocationSetter](o.Connector)
 	if !ok {
 		return "", connectors.Errf(connectors.ErrInvalid, "%s can't have a campaign's places set together", o.Connector.Definition().Name)
 	}
@@ -463,7 +463,7 @@ func (s *Syncer) setLocations(ctx context.Context, o *connectors.Opened, t conne
 // mirror takes the name the platform shows.
 func (s *Syncer) applyRename(ctx context.Context, ws, changeID, connector string, o *connectors.Opened, acct account, campaignExternal string,
 	want ChangeState, last bool, ev track.Event, fail func(outcome, code string, err error) error) error {
-	rn, ok := o.Connector.(connectors.AdCampaignRenamer)
+	rn, ok := connectors.As[connectors.AdCampaignRenamer](o.Connector)
 	if !ok {
 		return fail("failed", "connector_invalid", fmt.Errorf("%s campaigns can't be renamed here", o.Connector.Definition().Name))
 	}
@@ -477,7 +477,7 @@ func (s *Syncer) applyRename(ctx context.Context, ws, changeID, connector string
 	now := s.now()
 	var verifiedAt *time.Time
 	note, name := "", want.Name
-	if m, ok := o.Connector.(connectors.AdsManager); !ok {
+	if m, ok := connectors.As[connectors.AdsManager](o.Connector); !ok {
 		note = "the name was sent; it shows here after the next sync"
 	} else if got, readErr := m.AdCampaign(ctx, o.Client, o.Creds, ad, campaignExternal); readErr != nil {
 		note = "could not read the campaign back: " + trim(readErr.Error(), 300)
@@ -524,7 +524,7 @@ func ChangeKind(k string) bool {
 // corrects it.
 func (s *Syncer) applyRemove(ctx context.Context, ws, changeID, kind, connector string, o *connectors.Opened, acct account, campaignExternal string,
 	want ChangeState, last bool, ev track.Event, fail func(outcome, code string, err error) error) error {
-	rm, ok := o.Connector.(connectors.AdRemover)
+	rm, ok := connectors.As[connectors.AdRemover](o.Connector)
 	if !ok {
 		return fail("failed", "connector_invalid", fmt.Errorf("%s cannot remove campaigns, ads or keywords here", o.Connector.Definition().Name))
 	}

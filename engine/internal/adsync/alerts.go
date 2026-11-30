@@ -844,7 +844,7 @@ func (s *Syncer) autoApplyOn(ctx context.Context, ws string, byAccount map[strin
 			}
 			continue
 		}
-		r, ok := o.Connector.(connectors.AdAutoApplyReader)
+		r, ok := connectors.As[connectors.AdAutoApplyReader](o.Connector)
 		if !ok {
 			continue
 		}

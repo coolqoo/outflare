@@ -3,6 +3,7 @@ package outcomes
 import (
 	"context"
 	"errors"
+	"github.com/outflareai/outflare/engine/internal/connectors"
 	"strings"
 	"time"
 
@@ -329,18 +330,7 @@ func DeleteDeal(ctx context.Context, tx pgx.Tx, ws, id string) error {
 }
 
 // SyncedDeal is a deal as the CRM reports it.
-type SyncedDeal struct {
-	ExternalID  string
-	Name        string
-	Stage       string
-	State       string
-	AmountCents *int64
-	Currency    string
-	OpenedAt    time.Time
-	ClosedAt    *time.Time
-	// Emails of the deal's contacts, matched to leads.
-	ContactEmails []string
-}
+type SyncedDeal = connectors.SyncedDeal
 
 // UpsertSyncedDeal records a CRM deal. Deals with no contact tied to
 // outreach are skipped unless already stored.
