@@ -12,12 +12,12 @@ import (
 )
 
 // Changes made on the ad platforms themselves (plans/paid-ads/plan.md,
-// sync and alerts): what adsync reads from Google's change history every
+// sync and alerts): what adsync reads from a connector's change history every
 // 15 minutes into ad_change_events, shown on the Changes tab beside
 // Outflare's own changes (listBrandAdChanges). Each says when, what, how, from
 // where (web, api, automated_rule, recommendation_auto_apply, script) and
-// who: outflare for Outflare's own, google for the platform's automation,
-// else the SHA-256 of the user's email, never the address.
+// who: outflare for Outflare's own, google for Google's automation, or
+// the SHA-256 of the user's email if the source identifies a person.
 
 func (s *Server) routesAdPlatformChanges(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/brands/{brand}/ads/platform-changes", s.onBrand(auth.ScopeAnalyticsRead, s.listAdPlatformChanges))

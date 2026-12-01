@@ -74,10 +74,11 @@ func (s *Server) adConnections(ctx context.Context, ws, id string) ([]adConnecti
 	ids := adsync.Connectors(s.integrations.Registry)
 	rows, err := s.pool.Query(ctx, `
 		SELECT i.id, i.connector, i.name, i.status, COALESCE((i.config->>'`+setupDone+`')::boolean, false),
-			(SELECT count(*) FROM ad_accounts a WHERE a.integration_id = i.id AND a.status = 'active'),
+			(SELECT count(*) FROM ad_accounts a WHERE a.integration_id = i.id AND a.workspace_id = i.workspace_id AND a.status = 'active'),
 			y.last_run_at, y.last_ok_at, COALESCE(y.last_error, i.last_error)
-		FROM integrations i LEFT JOIN ad_syncs y ON y.integration_id = i.id
-		WHERE i.workspace_id = $1 AND i.connector = ANY($2) AND ($3 = '' OR i.id::text = $3)
+		FROM integrations i LEFT JOIN ad_syncs y ON y.integration_id = i.id AND y.workspace_id = i.workspace_id`+adsync.EnabledPluginJoin+`
+		WHERE i.workspace_id = $1 AND (i.connector = ANY($2) OR pp.metadata->'interfaces' ? 'AdsReader')
+		  AND ($3 = '' OR i.id::text = $3)
 		ORDER BY i.created_at, i.id`, ws, ids, id)
 	if err != nil {
 		return nil, err

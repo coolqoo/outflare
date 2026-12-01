@@ -2,6 +2,7 @@ package adsync
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,15 +18,12 @@ import (
 )
 
 // Change events (plans/paid-ads/plan.md, sync and alerts): every 15
-// minutes, for each connection whose network reports its change history
-// (Google's change_event), a job reads what changed since the last read
-// into ad_change_events: when, what, how, who (the user's email hashed,
+// minutes, a job reads what changed on each connection that reports its
+// history. It writes into ad_change_events: when, what, how, who (the user's email hashed,
 // never kept) and from where (the web client, the API, an automated rule,
 // a recommendation Google applied on its own). A change Outflare made
 // itself (an ad_changes row applied around then, or the connection's own
-// sign-in through the API) is marked outflare, so the Changes tab tells
-// Outflare's changes, people's and Google's apart, and the auto-apply
-// audit knows what Google did on its own.
+// sign-in through the API) is marked outflare.
 
 const (
 	JobChangeEvents = "ads.change_events"
@@ -62,11 +60,9 @@ func ChangeReaders(r *connectors.Registry) []string {
 // 15-minute slot.
 func (s *Syncer) QueueChangeEvents(ctx context.Context) error {
 	readers := ChangeReaders(s.Store.Registry)
-	if len(readers) == 0 {
-		return nil
-	}
-	rows, err := s.Pool.Query(ctx, `SELECT i.id, i.workspace_id FROM integrations i
-		WHERE i.connector = ANY($1) AND i.status = 'connected' AND NOT COALESCE((i.config->>'sync_paused')::boolean, false)`, readers)
+	rows, err := s.Pool.Query(ctx, `SELECT i.id, i.workspace_id FROM integrations i`+EnabledPluginJoin+`
+		WHERE (i.connector = ANY($1) OR pp.metadata->'interfaces' ? 'AdChangeReader')
+		  AND i.status = 'connected' AND NOT COALESCE((i.config->>'sync_paused')::boolean, false)`, readers)
 	if err != nil {
 		return err
 	}
@@ -158,6 +154,9 @@ func (s *Syncer) ReadChangeEvents(ctx context.Context, ws, integrationID string)
 		}
 		events, err := reader.AdChangeEvents(ctx, o.Client, o.Creds, a.ad(), since)
 		if err != nil {
+			if errors.Is(err, connectors.ErrPluginPaused) {
+				return stored, err
+			}
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -166,7 +165,7 @@ func (s *Syncer) ReadChangeEvents(ctx context.Context, ws, integrationID string)
 			}
 			continue
 		}
-		n, err := s.saveChangeEvents(ctx, ws, a, ownHash, events)
+		n, err := s.saveChangeEvents(ctx, ws, connector, a, ownHash, events)
 		if err != nil {
 			return stored, dbError{err}
 		}
@@ -204,7 +203,7 @@ func (s *Syncer) ReadChangeEvents(ctx context.Context, ws, integrationID string)
 
 // saveChangeEvents stores one account's changes, skipping ones already
 // stored, and returns how many were new.
-func (s *Syncer) saveChangeEvents(ctx context.Context, ws string, a account, ownHash string, events []connectors.AdChangeEvent) (int, error) {
+func (s *Syncer) saveChangeEvents(ctx context.Context, ws, connector string, a account, ownHash string, events []connectors.AdChangeEvent) (int, error) {
 	if len(events) == 0 {
 		return 0, nil
 	}
@@ -214,7 +213,7 @@ func (s *Syncer) saveChangeEvents(ctx context.Context, ws string, a account, own
 			if e.ID == "" {
 				continue
 			}
-			actor, err := s.changeActor(ctx, tx, a, ownHash, e)
+			actor, err := s.changeActor(ctx, tx, connector, a, ownHash, e)
 			if err != nil {
 				return err
 			}
@@ -237,8 +236,8 @@ func (s *Syncer) saveChangeEvents(ctx context.Context, ws string, a account, own
 // changeActor says who made a platform change: outflare for one of
 // Outflare's own (a change Outflare applied on the same campaign within
 // ownChangeWindow, or the connection's sign-in acting through the API),
-// google for the platform's own automation, else the user's hash.
-func (s *Syncer) changeActor(ctx context.Context, tx pgx.Tx, a account, ownHash string, e connectors.AdChangeEvent) (string, error) {
+// google for Google's own automation, else the user's hash when known.
+func (s *Syncer) changeActor(ctx context.Context, tx pgx.Tx, connector string, a account, ownHash string, e connectors.AdChangeEvent) (string, error) {
 	api := strings.Contains(e.ClientType, "API")
 	if api && e.CampaignID != "" {
 		var own bool
@@ -255,8 +254,15 @@ func (s *Syncer) changeActor(ctx context.Context, tx pgx.Tx, a account, ownHash 
 	if api && ownHash != "" && e.UserHash == ownHash {
 		return actorOutflare, nil
 	}
-	// Google's own doing: a rule or recommendation it applied, or a change
-	// with no user behind it.
+	if strings.HasPrefix(connector, "plugin_") {
+		hash, err := hex.DecodeString(e.UserHash)
+		if err != nil || len(hash) != 32 {
+			return "", nil
+		}
+		return strings.ToLower(e.UserHash), nil
+	}
+	// A rule or recommendation Google applied, or a change it reported
+	// without a user.
 	if e.UserHash == "" || strings.Contains(e.ClientType, "AUTOMATED") || strings.Contains(e.ClientType, "RECOMMENDATION") {
 		return actorGoogle, nil
 	}

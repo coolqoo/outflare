@@ -37,6 +37,7 @@ Start with the [example manifest](example/plugin.json). The package identity com
 
 - Set `abi` to `1`. `category` and `brand_kind` use the [API contract](../../api/openapi.yaml).
 - List the existing connector `capabilities` the product should discover and the `interfaces` your module implements. See [the connector protocol](capabilities.md) for method names and types. Declare an optional interface when you implement its full method set.
+- For ad plugins, declare `AdsReader` to join the normal ad sync schedule and `AdChangeReader` to pull provider change history. Both schedules only use enabled plugins.
 - List exact public DNS names in `hosts`. Specify each API, authorization and callback verification host your code contacts. Hosts must use HTTPS on the default port.
 - Describe the workspace's own credential `fields`. Each field has a name, label, secret flag and optional flag. Use form help to explain where an administrator can obtain a scoped credential. Leave keys and tokens out of the artifact.
 - Declare optional `operations` with an ID, summary, and JSON Schema objects in `input_schema` and `output_schema`. Schemas must describe JSON objects and work offline. Keep customer records in the existing domain integration paths. Custom operation arguments and results are stored with the brand and exposed to its authorized readers. Avoid personal data, credentials and tokens in these payloads.

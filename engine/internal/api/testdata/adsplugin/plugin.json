@@ -1,0 +1,7 @@
+{
+  "abi": 1, "publisher": "example", "id": "ads", "version": "1.0.0",
+  "name": "Example ads", "category": "ads", "summary": "Offline advertising test.",
+  "website": "https://acme.example", "docs_url": "https://acme.example/docs",
+  "capabilities": ["ads.read"], "interfaces": ["AdsReader", "AdChangeReader"], "hosts": [],
+  "fields": [{"name": "api_key", "label": "Example key", "secret": true, "optional": false}]
+}

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/outflareai/outflare/engine/internal/adsync"
 	"github.com/outflareai/outflare/engine/internal/api"
 	"github.com/outflareai/outflare/engine/internal/connectors"
 	"github.com/outflareai/outflare/engine/internal/connectors/plugins"
@@ -268,6 +269,83 @@ func TestConnectorPluginHookCleanup(t *testing.T) {
 	waitForCleanup(`SELECT EXISTS(SELECT 1 FROM audit_events WHERE workspace_id=$1 AND target_id=$2 AND action='connector_plugin.hooks_removed')`)
 	if v := owner.must(200, "POST", hookPath, nil); v["url"] == nil || v["url"] == oldURL {
 		t.Fatalf("new hook: %v", v)
+	}
+}
+
+func TestConnectorPluginAdsSync(t *testing.T) {
+	ctx := t.Context()
+	rt, err := plugins.NewRuntime(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rt.Close(context.Background()) })
+	e := freshEnvWith(t, func(opts *api.Options) {
+		opts.Integrations.Plugins = &plugins.Store{Pool: opts.Integrations.Pool, Runtime: rt}
+		opts.AdSync.Now = func() time.Time { return time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC) }
+	})
+	owner, ws := setupOwner(t, e.h)
+	other := owner.must(201, "POST", "/v1/workspaces", map[string]string{"name": "Other workspace"})["id"].(string)
+	upload := base64.StdEncoding.EncodeToString(testPlugin(t, "engine/internal/api/testdata/adsplugin", "1.0.0"))
+	connect := func(ws string) (base, plugin, id string) {
+		base = "/v1/workspaces/" + ws
+		p := owner.must(201, "POST", base+"/plugins/packages", map[string]string{"upload": upload})
+		plugin = owner.must(201, "POST", base+"/plugins", map[string]any{"digest": p["digest"]})["connector"].(string)
+		account := owner.must(201, "POST", base+"/integrations", map[string]any{
+			"connector": plugin, "credentials": map[string]string{"api_key": "test_not_a_real_ad_key"},
+		})
+		return base, plugin, account["id"].(string)
+	}
+	base, plugin, id := connect(ws)
+	otherBase, otherPlugin, _ := connect(other)
+	owner.must(200, "PATCH", otherBase+"/plugins/"+otherPlugin, map[string]any{"generation": 1, "status": "disabled"})
+
+	if err := e.ads.QueueDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	q := jobs.New(e.pool, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	q.Only = []string{adsync.JobSync, adsync.JobChangeEvents}
+	q.PollInterval = 25 * time.Millisecond
+	e.ads.Register(q)
+	worker, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); _ = q.Run(worker, 1) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	connections := waitFor(t, owner, base+"/ads/connections", func(resp map[string]any) bool {
+		list := resp["data"].([]any)
+		return len(list) == 1 && list[0].(map[string]any)["last_ok_at"] != nil
+	})["data"].([]any)
+	if c := connections[0].(map[string]any); c["connector"] != plugin || c["accounts"] != float64(1) {
+		t.Fatalf("scheduled sync result: %v", c)
+	}
+	if err := e.ads.QueueChangeEvents(ctx); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var stored bool
+		if err := e.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ad_change_events WHERE workspace_id=$1 AND external_id='example-change' AND actor='')`, ws).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		if stored {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("scheduled plugin ad change was not stored")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	queued := owner.must(202, "POST", base+"/ads/sync", nil)["queued"].([]any)
+	if len(queued) != 1 || queued[0] != id {
+		t.Fatalf("manual sync omitted the plugin: %v", queued)
+	}
+	if list := owner.must(200, "GET", otherBase+"/ads/connections", nil)["data"].([]any); len(list) != 0 {
+		t.Fatalf("a disabled plugin in another workspace was offered for sync: %v", list)
+	}
+	var otherJobs int
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE workspace_id=$1 AND kind IN ($2,$3)`, other, adsync.JobSync, adsync.JobChangeEvents).Scan(&otherJobs); err != nil || otherJobs != 0 {
+		t.Fatalf("jobs for disabled plugin: %d, %v", otherJobs, err)
 	}
 }
 
