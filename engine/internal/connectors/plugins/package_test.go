@@ -86,6 +86,17 @@ func TestSignInAccountChecksAppAndIssuedCredentials(t *testing.T) {
 	}
 }
 
+func TestUpgradeKeepsEmbeddedInterfaces(t *testing.T) {
+	old := Metadata{Category: "custom", Interfaces: []string{"Hooked"}}
+	next := Metadata{Category: "custom", Interfaces: []string{"HookRegistrar"}}
+	if !compatible(old, next) {
+		t.Fatal("an upgrade to HookRegistrar still implements Hooked")
+	}
+	if compatible(next, old) {
+		t.Fatal("a release without HookRegistrar removes its registration methods")
+	}
+}
+
 func TestDeclarativeErrorsDoNotExposeProviderBodies(t *testing.T) {
 	items, err := Catalog()
 	if err != nil {

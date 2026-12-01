@@ -318,9 +318,11 @@ func (s *Syncer) push(ctx context.Context, o *connectors.Opened, w CRMWriter) er
 	source := sourceFor(o.Connector.Definition().ID)
 	rows, err := s.Pool.Query(ctx, `
 		SELECT `+meetingCols+`, COALESCE(l.first_name, ''), COALESCE(l.last_name, ''), COALESCE(l.company, '')`+meetingFrom+`
-		WHERE m.workspace_id = $1 AND m.source <> $2 AND m.attribution <> 'none' AND m.status <> 'canceled'
+		WHERE m.workspace_id = $1
+		  AND (m.source <> $2 OR ($2 = 'api' AND m.integration_id IS DISTINCT FROM $3))
+		  AND m.attribution <> 'none' AND m.status <> 'canceled'
 		  AND m.brand_id IS NOT NULL AND EXISTS (
-			SELECT 1 FROM integrations i WHERE i.workspace_id=m.workspace_id AND i.id=$3 AND integration_serves(i,m.brand_id))
+			SELECT 1 FROM integrations i WHERE i.workspace_id=m.workspace_id AND i.id=$3 AND integration_serves_assigned_brand(i,m.brand_id))
 		  AND m.created_at >= $4
 		  AND NOT EXISTS (SELECT 1 FROM outcome_links k WHERE k.integration_id = $3 AND k.kind = 'meeting' AND k.local_id = m.id)
 		ORDER BY m.created_at LIMIT 50`, o.WorkspaceID, source, o.ID, o.CreatedAt)

@@ -256,7 +256,7 @@ func UpdateDeal(ctx context.Context, tx pgx.Tx, ws, id string, p DealPatch) (Dea
 		return cur, err
 	}
 	crmOwned := p.Name != nil || p.Stage != nil || p.State != nil || p.AmountCents != nil || p.Currency != nil || p.ClosedAt != nil
-	if crmOwned && cur.Source != "manual" && cur.Source != SourceAPI {
+	if crmOwned && cur.Source != "manual" && (cur.Source != SourceAPI || cur.IntegrationID != nil) {
 		return cur, invalid("this deal is synced from %s; change its name, stage or amount there", cur.Source)
 	}
 	if p.Name != nil {

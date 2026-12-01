@@ -82,7 +82,8 @@ func TestPluginHookRegistrationRetainsLateRemoteIDs(t *testing.T) {
 		if err := tx.QueryRow(ctx, `INSERT INTO workspaces(name,slug) VALUES('Hooks','hooks-'||gen_random_uuid()) RETURNING id`).Scan(&ws); err != nil {
 			return err
 		}
-		i, err := store.Insert(ctx, tx, ws, p.Definition().ID, connectors.AuthAPIKey, "Example webhook", nil, connectors.Account{}, "")
+		i, err := store.Insert(ctx, tx, ws, p.Definition().ID, connectors.AuthAPIKey, "Example webhook",
+			connectors.Creds{"api_key": "test_not_a_real_hook_key"}, connectors.Account{}, "")
 		if err != nil {
 			return err
 		}
@@ -121,5 +122,12 @@ func TestPluginHookRegistrationRetainsLateRemoteIDs(t *testing.T) {
 	}
 	if cleanup.Digest != p.PluginVersion() || cleanup.Integration != id || len(cleanup.RemoteIDs) != 1 || cleanup.RemoteIDs[0] != "example-remote-hook" {
 		t.Fatalf("teardown lost the registering version or its subscription: %+v", cleanup)
+	}
+	creds, err := cleanup.OpenCredentials(box, ws)
+	if err != nil || creds["api_key"] != "test_not_a_real_hook_key" {
+		t.Fatal("cleanup could not use the registering account's credentials")
+	}
+	if _, err := cleanup.OpenCredentials(box, "other"); err == nil {
+		t.Fatal("cleanup credentials were not bound to the workspace")
 	}
 }

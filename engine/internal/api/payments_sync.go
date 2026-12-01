@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/outflareai/outflare/engine/internal/connectors"
+	"github.com/outflareai/outflare/engine/internal/connectors/plugins"
 	"github.com/outflareai/outflare/engine/internal/customers"
 	"github.com/outflareai/outflare/engine/internal/jobs"
 	"github.com/outflareai/outflare/engine/internal/metrics"
@@ -124,7 +126,9 @@ func (s *Server) schedulePayments(ctx context.Context) error {
 			WHERE pi.workspace_id=i.workspace_id AND pi.connector=i.connector AND pi.status='enabled'
 			  AND pp.metadata->'interfaces' ?| $3
 		)) AND i.status = 'connected'
-		  AND COALESCE(p.last_run_at, '-infinity') < now() - make_interval(secs => $2)`, ids, paymentsEvery.Seconds(), connectors.PluginImplementers("PaymentReader"))
+		  AND payment_connection_brand(i) IS NOT NULL
+		  AND (p.brand_id IS DISTINCT FROM payment_connection_brand(i)
+		       OR COALESCE(p.last_run_at, '-infinity') < now() - make_interval(secs => $2))`, ids, paymentsEvery.Seconds(), connectors.PluginImplementers("PaymentReader"))
 	if err != nil {
 		return err
 	}
@@ -186,18 +190,33 @@ func (s *Server) syncPayments(ctx context.Context, ws, id string) error {
 	if !ok || o.Status != connectors.StatusConnected {
 		return nil
 	}
-	if _, err := s.pool.Exec(ctx, `INSERT INTO payment_syncs (integration_id, workspace_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, id, ws); err != nil {
-		return err
-	}
 	var st paymentState
 	var brand string
-	// The payments connection's brand owns the people it brings in
-	// (plans/brands/README.md, decision 4): customers are matched and made
-	// there, and the same customer of two brands is two people.
-	if err := s.pool.QueryRow(ctx, `UPDATE payment_syncs SET last_run_at = now(), updated_at = now() WHERE integration_id = $1 AND workspace_id = $2
-		RETURNING phase, backfill_kind, backfill_cursor, changes_cursor, totals,
-			COALESCE((SELECT i.brand_id FROM integrations i WHERE i.id = payment_syncs.integration_id), brand_id, outflare_first_brand(workspace_id))::text`, id, ws).
-		Scan(&st.Phase, &st.BackfillKind, &st.BackfillCursor, &st.ChangesCursor, &st.Totals, &brand); err != nil {
+	// Resolve allocation again when a queued job starts. A new owner gets
+	// its own backfill, including when an older job defaulted to another brand.
+	err = s.pool.QueryRow(ctx, `
+		WITH connection AS (
+			SELECT i.id, i.workspace_id, payment_connection_brand(i) AS brand_id
+			FROM integrations i WHERE i.workspace_id=$2 AND i.id=$1
+		)
+		INSERT INTO payment_syncs (integration_id,workspace_id,brand_id,last_run_at)
+		SELECT id,workspace_id,brand_id,now() FROM connection WHERE brand_id IS NOT NULL
+		ON CONFLICT (integration_id) DO UPDATE SET
+			brand_id=EXCLUDED.brand_id,last_run_at=now(),updated_at=now(),
+			phase=CASE WHEN payment_syncs.brand_id=EXCLUDED.brand_id THEN payment_syncs.phase ELSE 'backfill' END,
+			backfill_kind=CASE WHEN payment_syncs.brand_id=EXCLUDED.brand_id THEN payment_syncs.backfill_kind END,
+			backfill_cursor=CASE WHEN payment_syncs.brand_id=EXCLUDED.brand_id THEN payment_syncs.backfill_cursor END,
+			changes_cursor=CASE WHEN payment_syncs.brand_id=EXCLUDED.brand_id THEN payment_syncs.changes_cursor END,
+			backfilled_at=CASE WHEN payment_syncs.brand_id=EXCLUDED.brand_id THEN payment_syncs.backfilled_at END,
+			last_error=CASE WHEN payment_syncs.brand_id=EXCLUDED.brand_id THEN payment_syncs.last_error END,
+			last_success_at=CASE WHEN payment_syncs.brand_id=EXCLUDED.brand_id THEN payment_syncs.last_success_at END,
+			totals=CASE WHEN payment_syncs.brand_id=EXCLUDED.brand_id THEN payment_syncs.totals ELSE '{}'::jsonb END
+		RETURNING phase,backfill_kind,backfill_cursor,changes_cursor,totals,brand_id`, id, ws).
+		Scan(&st.Phase, &st.BackfillKind, &st.BackfillCursor, &st.ChangesCursor, &st.Totals, &brand)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
 	run := &paymentRun{s: s, ws: ws, brand: brand, o: o, reader: reader, provider: o.Connector.Definition().ID, st: st,
@@ -230,7 +249,7 @@ func (s *Server) syncPayments(ctx context.Context, ws, id string) error {
 	}
 	_, err = s.pool.Exec(ctx, `UPDATE payment_syncs SET last_error = $3,
 		last_success_at = CASE WHEN $3::text IS NULL THEN now() ELSE last_success_at END, updated_at = now()
-		WHERE integration_id = $1 AND workspace_id = $2`, id, ws, msg)
+		WHERE integration_id = $1 AND workspace_id = $2 AND brand_id=$4`, id, ws, msg, brand)
 	return err
 }
 
@@ -317,8 +336,8 @@ func (r *paymentRun) run(ctx context.Context) error {
 func (r *paymentRun) save(ctx context.Context, q customers.Querier) error {
 	_, err := q.Exec(ctx, `UPDATE payment_syncs SET phase = $3, backfill_kind = $4, backfill_cursor = $5, changes_cursor = $6, totals = $7,
 		backfilled_at = CASE WHEN $3 = 'changes' THEN COALESCE(backfilled_at, now()) ELSE NULL END, updated_at = now()
-		WHERE integration_id = $1 AND workspace_id = $2`,
-		r.o.ID, r.ws, r.st.Phase, r.st.BackfillKind, r.st.BackfillCursor, r.st.ChangesCursor, r.st.Totals)
+		WHERE integration_id = $1 AND workspace_id = $2 AND brand_id=$8`,
+		r.o.ID, r.ws, r.st.Phase, r.st.BackfillKind, r.st.BackfillCursor, r.st.ChangesCursor, r.st.Totals, r.brand)
 	return err
 }
 
@@ -329,6 +348,16 @@ func (r *paymentRun) apply(ctx context.Context, page connectors.PaymentPage) err
 		return err
 	}
 	return pgx.BeginFunc(ctx, r.s.pool, func(tx pgx.Tx) error {
+		// Hold the allocation while this page is written. A page fetched
+		// before reassignment is discarded without advancing either cursor.
+		var brand *string
+		if err := tx.QueryRow(ctx, `SELECT payment_connection_brand(i) FROM integrations i
+			WHERE i.workspace_id=$1 AND i.id=$2 FOR SHARE`, r.ws, r.o.ID).Scan(&brand); err != nil {
+			return err
+		}
+		if brand == nil || *brand != r.brand {
+			return errPaymentAllocationChanged
+		}
 		var n paymentTotals
 		touched := map[string]bool{}
 		partnerSales, err := billingSalesOn(ctx, tx, r.ws, r.provider)
@@ -378,7 +407,7 @@ func (r *paymentRun) apply(ctx context.Context, page connectors.PaymentPage) err
 				continue
 			}
 			added, err := customers.Record(ctx, tx, r.ws, customers.Event{RecordID: rec, Name: evPaymentSucceeded, Source: r.provider,
-				OccurredAt: ch.Created, MessageID: r.provider + ":charge:" + ch.ID, RequestID: RequestID(ctx),
+				OccurredAt: ch.Created, MessageID: paymentMessageID(r.brand, r.provider, "payment", r.transactionID(ch.ID)), RequestID: RequestID(ctx),
 				Properties: map[string]any{"amount_minor": ch.AmountMinor, "currency": ch.Currency, "provider": r.provider,
 					"payment_id": ch.ID, "invoice_id": ch.InvoiceID, "customer_id": ch.CustomerID}})
 			if err != nil {
@@ -408,7 +437,7 @@ func (r *paymentRun) apply(ctx context.Context, page connectors.PaymentPage) err
 				continue
 			}
 			added, err := customers.Record(ctx, tx, r.ws, customers.Event{RecordID: rec, Name: evPaymentRefunded, Source: r.provider,
-				OccurredAt: rf.Created, MessageID: r.provider + ":refund:" + rf.ID, RequestID: RequestID(ctx),
+				OccurredAt: rf.Created, MessageID: paymentMessageID(r.brand, r.provider, "refund", r.transactionID(rf.ID)), RequestID: RequestID(ctx),
 				Properties: map[string]any{"amount_minor": rf.AmountMinor, "currency": rf.Currency, "provider": r.provider,
 					"refund_id": rf.ID, "payment_id": rf.ChargeID, "customer_id": rf.CustomerID}})
 			if err != nil {
@@ -451,7 +480,25 @@ func (r *paymentRun) apply(ctx context.Context, page connectors.PaymentPage) err
 	})
 }
 
-func (r *paymentRun) namespace() string { return r.provider + ".customer" }
+var errPaymentAllocationChanged = errors.New("payment connection brand changed during sync")
+
+func (r *paymentRun) namespace() string {
+	if plugins.IsID(r.provider) {
+		return "payment." + strings.ReplaceAll(r.o.ID, "-", "") + ".customer"
+	}
+	return r.provider + ".customer"
+}
+
+func (r *paymentRun) transactionID(id string) string {
+	if id == "" || !plugins.IsID(r.provider) {
+		return id
+	}
+	scoped := r.o.ID + ":id:" + id
+	if len(scoped) <= 200 {
+		return scoped
+	}
+	return fmt.Sprintf("%s:sha256:%x", r.o.ID, sha256.Sum256([]byte(id)))
+}
 
 // counted reports whether a charge is a payment the payer's brand already
 // has from the API or an order event (docs/transactions.md, "One payment,
@@ -461,10 +508,11 @@ func (r *paymentRun) counted(ctx context.Context, tx pgx.Tx, rec string, ch conn
 	if err != nil || brand == "" {
 		return false, err
 	}
-	if err := lockTransaction(ctx, tx, brand, "payment", ch.ID); err != nil {
+	sourceID := r.transactionID(ch.ID)
+	if err := lockTransaction(ctx, tx, brand, "payment", sourceID); err != nil {
 		return false, err
 	}
-	known, found, err := samePayment(ctx, tx, brand, r.provider, ch.ID, rec, ch.AmountMinor, strings.ToUpper(ch.Currency), ch.Created)
+	known, found, err := samePayment(ctx, tx, brand, r.provider, sourceID, rec, ch.AmountMinor, strings.ToUpper(ch.Currency), ch.Created)
 	if err != nil || !found {
 		return false, err
 	}
@@ -478,7 +526,8 @@ func (r *paymentRun) counted(ctx context.Context, tx pgx.Tx, rec string, ch conn
 // payerBrand is the brand a payer's transactions belong to.
 func (r *paymentRun) payerBrand(ctx context.Context, tx pgx.Tx, rec string) (string, error) {
 	var brand *string
-	if err := tx.QueryRow(ctx, `SELECT COALESCE(r.brand_id, NULLIF($3, '')::uuid, outflare_first_brand($1))::text FROM records r WHERE r.id = $2`,
+	if err := tx.QueryRow(ctx, `SELECT r.brand_id::text
+		FROM records r WHERE r.id=$2 AND r.workspace_id=$1 AND r.brand_id=$3::uuid`,
 		r.ws, rec, r.brand).Scan(&brand); err != nil || brand == nil {
 		return "", err
 	}
@@ -499,6 +548,7 @@ func (r *paymentRun) transaction(ctx context.Context, tx pgx.Tx, rec string, t n
 		return err
 	}
 	t.RecordID, t.Status, t.Source = rec, "succeeded", r.provider
+	t.SourceID, t.RefundOf = r.transactionID(t.SourceID), r.transactionID(t.RefundOf)
 	t.Currency = strings.ToUpper(t.Currency)
 	if !currencyCode.MatchString(t.Currency) || t.AmountMinor < 0 || t.SourceID == "" {
 		metrics.TransactionSaved("connector", "invalid", 0)
@@ -688,8 +738,12 @@ func (r *paymentRun) subscription(ctx context.Context, tx pgx.Tx, rec string, s 
 			"mrr": map[string]any{"amount_minor": s.MonthlyMinor, "currency": s.Currency}}
 	}
 	ev := func(name, msg string, at time.Time, p map[string]any) error {
+		messageID := r.provider + ":subscription:" + s.ID + ":" + msg
+		if plugins.IsID(r.provider) {
+			messageID = r.provider + ":subscription:" + r.brand + ":" + r.transactionID(s.ID) + ":" + msg
+		}
 		_, err := customers.Record(ctx, tx, r.ws, customers.Event{RecordID: rec, Name: name, Source: r.provider, OccurredAt: at,
-			MessageID: r.provider + ":subscription:" + s.ID + ":" + msg, RequestID: RequestID(ctx), Properties: p,
+			MessageID: messageID, RequestID: RequestID(ctx), Properties: p,
 			Product: s.ProductID, ProductSource: customers.ProductFromBilling})
 		return err
 	}

@@ -5,6 +5,9 @@ import "encoding/json"
 
 const Version = 1
 
+// PaymentCursorExpired tells the host to rebuild a payment reader's cursor.
+const PaymentCursorExpired = "payment_cursor_expired"
+
 // Invocation names an interface method and gives its arguments in order.
 // Context and HTTP client arguments are provided by the host.
 type Invocation struct {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -75,6 +76,19 @@ func TestSyncedConnectorOutcomesAreScoped(t *testing.T) {
 			t.Fatalf("deal lost its provenance: %+v", d)
 		}
 	}
+	tx(t, pool, func(tx pgx.Tx) {
+		if _, err := tx.Exec(ctx, `UPDATE integrations SET brand_id=NULL WHERE workspace_id=$1 AND id=$2`, f.ws, ids[0]); err != nil {
+			t.Fatal(err)
+		}
+		ok, err := outcomes.UpsertSynced(ctx, tx, f.ws, outcomes.SourceAPI, ids[0],
+			outcomes.SyncedMeeting{ExternalID: "unassigned", LeadID: &f.lead, StartsAt: f.at}, nil)
+		if err != nil || ok {
+			t.Fatalf("brand connection without an owner adopted a lead: %t %v", ok, err)
+		}
+		if _, err := outcomes.UpdateDeal(ctx, tx, f.ws, deals[0].ID, outcomes.DealPatch{AmountCents: i64(999)}); err == nil {
+			t.Fatal("could overwrite a deal managed by a plugin")
+		}
+	})
 }
 
 type recordingReplyConnector struct{ pushed int }
@@ -128,7 +142,7 @@ func TestReplyPushChecksCurrentBrandAllocation(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT payload FROM jobs WHERE workspace_id=$1 AND kind=$2`, f.ws, outcomes.JobPushReply).Scan(&payload); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE integrations SET brand_id=$3 WHERE workspace_id=$1 AND id=$2`, f.ws, id, otherBrand); err != nil {
+	if _, err := pool.Exec(ctx, `UPDATE integrations SET brand_id=NULL WHERE workspace_id=$1 AND id=$2`, f.ws, id); err != nil {
 		t.Fatal(err)
 	}
 	if err := run.HandlePushReply(ctx, jobs.Job{WorkspaceID: &f.ws, Payload: payload}); err != nil || provider.pushed != 0 {
@@ -143,5 +157,61 @@ func TestReplyPushChecksCurrentBrandAllocation(t *testing.T) {
 	var queued bool
 	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE workspace_id=$1 AND kind=$2)`, f.ws, outcomes.JobPushReply).Scan(&queued); err != nil || queued {
 		t.Fatalf("queued a reply for a different brand: %t %v", queued, err)
+	}
+}
+
+type recordingMeetingConnector struct{ pushed []string }
+
+func (c *recordingMeetingConnector) Definition() connectors.Definition {
+	return connectors.Definition{ID: "plugin_example__calendar_writer", Name: "Example CRM", Capabilities: []string{outcomes.CapPushCRM}, Status: connectors.Available}
+}
+
+func (c *recordingMeetingConnector) Test(context.Context, *connectors.Client, connectors.Creds) (connectors.Account, error) {
+	return connectors.Account{}, nil
+}
+
+func (c *recordingMeetingConnector) PushMeeting(_ context.Context, _ *connectors.Client, _ connectors.Creds, meeting connectors.PushMeeting) (string, error) {
+	c.pushed = append(c.pushed, meeting.Title)
+	return meeting.ID, nil
+}
+
+func TestPluginCRMPushSkipsOnlyItsOwnMeetings(t *testing.T) {
+	ctx := t.Context()
+	pool := testPool(t)
+	f := setup(t, pool)
+	box, err := secrets.NewBox(base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := &recordingMeetingConnector{}
+	store := &connectors.Store{Box: box, Registry: connectors.NewRegistry([]connectors.Connector{writer}, nil), Client: &connectors.Client{}}
+	var writerID string
+	tx(t, pool, func(tx pgx.Tx) {
+		i, err := store.Insert(ctx, tx, f.ws, writer.Definition().ID, connectors.AuthAPIKey, "Example CRM", nil, connectors.Account{}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		writerID = i.ID
+		if _, err := tx.Exec(ctx, `UPDATE integrations SET brand_id=$3,brand_kind='brand',config='{"push_meetings":true}' WHERE id=$1 AND workspace_id=$2`, writerID, f.ws, f.brand); err != nil {
+			t.Fatal(err)
+		}
+		other, err := store.Insert(ctx, tx, f.ws, "plugin_example__calendar", connectors.AuthAPIKey, "Example calendar", nil, connectors.Account{}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for title, from := range map[string]*string{"Created by API": nil, "From another calendar": &other.ID, "Already in this CRM": &writerID} {
+			if _, err := tx.Exec(ctx, `INSERT INTO meetings(workspace_id,brand_id,source,integration_id,lead_id,starts_at,title,attribution)
+				VALUES($1,$2,'api',$3,$4,now(),$5,'lead')`, f.ws, f.brand, from, f.lead, title); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	run := &outcomes.Syncer{Pool: pool, Store: store, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	if _, err := run.SyncOnce(ctx, f.ws, writerID); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(writer.pushed)
+	if !slices.Equal(writer.pushed, []string{"Created by API", "From another calendar"}) {
+		t.Fatalf("pushed meetings %v", writer.pushed)
 	}
 }

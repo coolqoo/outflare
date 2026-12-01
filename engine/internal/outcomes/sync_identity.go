@@ -22,7 +22,7 @@ func syncedOutcome(ctx context.Context, tx pgx.Tx, table, ws, source, integratio
 	_, scoped := syncedExternalIDs(source, integration, external)
 	err = tx.QueryRow(ctx, `
 		SELECT x.id, x.brand_id, ($4='' OR x.brand_id IS NOT NULL AND EXISTS (
-			SELECT 1 FROM integrations i WHERE i.workspace_id=x.workspace_id AND i.id=NULLIF($4,'')::uuid AND integration_serves(i,x.brand_id)))
+			SELECT 1 FROM integrations i WHERE i.workspace_id=x.workspace_id AND i.id=NULLIF($4,'')::uuid AND integration_serves_assigned_brand(i,x.brand_id)))
 		FROM `+table+` x
 		WHERE x.workspace_id=$1 AND x.source=$2 AND (
 			($5::text IS NULL AND x.external_id=$3) OR

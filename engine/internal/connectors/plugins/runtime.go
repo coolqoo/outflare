@@ -307,6 +307,11 @@ func (w *wasmConnector) PluginInvoke(ctx context.Context, method string, args []
 			return connectors.Errf(connectors.ErrQuota, "the plugin's provider reached its limit")
 		case "invalid":
 			return connectors.Errf(connectors.ErrInvalid, "the plugin rejected the input")
+		case connectorplugin.PaymentCursorExpired:
+			if method == "PaymentReader.PaymentChanges" {
+				return connectors.ErrPaymentCursor
+			}
+			return connectors.Errf(connectors.ErrInvalid, "the plugin returned an unexpected payment cursor error")
 		default:
 			return connectors.Errf(connectors.ErrUnavailable, "the plugin's provider is unavailable")
 		}

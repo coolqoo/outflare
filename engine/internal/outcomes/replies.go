@@ -39,7 +39,7 @@ func QueueReplyPush(ctx context.Context, q jobs.Querier, ws, inboundID, category
 	var configs []string
 	if err := q.QueryRow(ctx, `SELECT COALESCE(array_agg(i.id::text ORDER BY i.created_at, i.id), '{}'), COALESCE(array_agg(i.config::text ORDER BY i.created_at, i.id), '{}')
 		FROM inbound_messages m JOIN integrations i ON i.workspace_id=m.workspace_id
-		WHERE m.workspace_id=$1 AND m.id=$2 AND m.brand_id IS NOT NULL AND integration_serves(i,m.brand_id)
+		WHERE m.workspace_id=$1 AND m.id=$2 AND m.brand_id IS NOT NULL AND integration_serves_assigned_brand(i,m.brand_id)
 		  AND i.status='connected' AND jsonb_array_length(COALESCE(i.config->'push_replies','[]')) > 0`, ws, inboundID).
 		Scan(&ids, &configs); err != nil {
 		return err
@@ -103,7 +103,7 @@ func (s *Syncer) HandlePushReply(ctx context.Context, job jobs.Job) error {
 		LEFT JOIN users ua ON ua.id = i.assigned_to
 		LEFT JOIN users us ON us.actor_id = sq.created_by
 		JOIN integrations c ON c.workspace_id=i.workspace_id AND c.id=$3
-		WHERE i.id=$1 AND i.workspace_id=$2 AND i.brand_id IS NOT NULL AND integration_serves(c,i.brand_id)`, p.Inbound, ws, p.Integration).
+		WHERE i.id=$1 AND i.workspace_id=$2 AND i.brand_id IS NOT NULL AND integration_serves_assigned_brand(c,i.brand_id)`, p.Inbound, ws, p.Integration).
 		Scan(&r.Email, &r.FirstName, &r.LastName, &r.Company, &r.Label, &r.Sequence, &r.Body, &r.ReceivedAt, &r.OwnerEmail, &slug, &brand)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil

@@ -62,7 +62,7 @@ func (s *Server) pluginConnection(ctx context.Context, q connectors.Querier, ws,
 	}
 	i := connectors.Integration{ID: id}
 	err := q.QueryRow(ctx, `SELECT connector, coalesce(brand_kind,'') FROM integrations i
-		WHERE workspace_id=$1 AND id=$2 AND integration_serves(i,$3) FOR SHARE`, ws, id, brand).Scan(&i.Connector, &i.BrandKind)
+		WHERE workspace_id=$1 AND id=$2 AND integration_serves_assigned_brand(i,$3) FOR SHARE`, ws, id, brand).Scan(&i.Connector, &i.BrandKind)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return i, plugins.ErrNotFound

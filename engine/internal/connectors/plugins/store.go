@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/outflareai/outflare/engine/internal/connectors"
+	"github.com/outflareai/outflare/engine/internal/secrets"
 )
 
 type Store struct {
@@ -32,7 +33,32 @@ type HookCleanup struct {
 	Digest      string
 	Integration string
 	RemoteIDs   []string
-	Retained    bool `json:",omitempty"`
+	Retained    bool   `json:",omitempty"`
+	Credentials []byte `json:"credentials,omitempty"`
+	Completed   bool   `json:"completed,omitempty"`
+}
+
+func (p *HookCleanup) SealCredentials(box *secrets.Box, workspace string, creds connectors.Creds) error {
+	b, err := json.Marshal(creds)
+	if err != nil {
+		return err
+	}
+	p.Credentials = box.Seal(b, p.credentialBinding(workspace))
+	return nil
+}
+
+func (p HookCleanup) OpenCredentials(box *secrets.Box, workspace string) (connectors.Creds, error) {
+	b, err := box.Open(p.Credentials, p.credentialBinding(workspace))
+	if err != nil {
+		return nil, err
+	}
+	var creds connectors.Creds
+	err = json.Unmarshal(b, &creds)
+	return creds, err
+}
+
+func (p HookCleanup) credentialBinding(workspace string) []byte {
+	return []byte(HookCleanupJob + ":" + workspace + ":" + p.Integration + ":" + p.Connector + ":" + p.Digest)
 }
 
 type PackageInfo struct {
@@ -233,7 +259,8 @@ func compatible(old, next Metadata) bool {
 		}
 	}
 	for _, i := range old.Interfaces {
-		if !slices.Contains(next.Interfaces, i) {
+		implementers := connectors.PluginImplementers(i)
+		if !slices.ContainsFunc(next.Interfaces, func(name string) bool { return slices.Contains(implementers, name) }) {
 			return false
 		}
 	}

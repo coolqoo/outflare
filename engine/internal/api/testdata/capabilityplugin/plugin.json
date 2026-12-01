@@ -1,7 +1,7 @@
 {
-  "abi": 1, "publisher": "example", "id": "capabilities", "version": "1.0.0",
+  "abi": 1, "publisher": "examplebillingandmediaextensions", "id": "paymenthistoryandcreativeexports", "version": "1.0.0",
   "name": "Example provider", "category": "custom", "summary": "Offline capability regression fixture.",
   "website": "https://acme.example", "docs_url": "https://acme.example/docs",
-  "capabilities": ["payments.read"], "interfaces": ["PaymentReader", "ChatModelProvider", "MediaGenerator"], "hosts": [],
+  "capabilities": ["payments.read", "media.image"], "interfaces": ["PaymentReader", "ChatModelProvider", "MediaGenerator"], "hosts": [],
   "fields": [{"name": "api_key", "label": "Example key", "secret": true, "optional": false}]
 }

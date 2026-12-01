@@ -460,9 +460,13 @@ func (s *Service) registerJob(ctx context.Context, job jobs.Job) error {
 			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer cancel()
 			remoteIDs, _ := json.Marshal(ids)
+			cleanup := plugins.HookCleanup{Connector: o.Integration.Connector, Digest: plugin.PluginVersion(), Integration: o.ID, RemoteIDs: ids}
+			if err := cleanup.SealCredentials(s.Box, ws, o.Creds); err != nil {
+				return err
+			}
 			_, err := jobs.Enqueue(cctx, s.Pool, jobs.NewJob{Kind: plugins.HookCleanupJob, WorkspaceID: &ws, MaxAttempts: 4,
 				IdempotencyKey: fmt.Sprintf("retired-register:%d:%x", job.ID, sha256.Sum256(remoteIDs)),
-				Payload:        plugins.HookCleanup{Connector: o.Integration.Connector, Digest: plugin.PluginVersion(), Integration: o.ID, RemoteIDs: ids},
+				Payload:        cleanup,
 			})
 			return err
 		}

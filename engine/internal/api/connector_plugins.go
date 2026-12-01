@@ -395,7 +395,7 @@ func (s *Server) changePlugin(w http.ResponseWriter, r *http.Request, id, digest
 			return err
 		}
 		if status == "removed" {
-			if err := queuePluginHookCleanup(ctx, tx, a.WorkspaceID, out); err != nil {
+			if err := s.queuePluginHookCleanup(ctx, tx, a.WorkspaceID, out); err != nil {
 				return err
 			}
 		}

@@ -78582,6 +78582,10 @@ components:
       properties:
         input_cents_per_million: { type: number, example: 400 }
         output_cents_per_million: { type: number, example: 2000 }
+    AIModelConnectorID:
+      anyOf:
+        - { type: string, enum: [claude, openai, gemini, mistral, xai, deepseek, openrouter, vercel_ai_gateway, requesty] }
+        - { type: string, pattern: "^plugin_[a-z][a-z0-9_]{1,31}__[a-z][a-z0-9_]{1,31}$" }
     AISettings:
       type: object
       required: [integration_id, model, input_cents_per_million, output_cents_per_million, monthly_limit_cents, task_models, tasks, spent_this_month_cents, domain_research, domain_research_limit_cents, domain_research_spent_this_month_cents, active, problem, providers, updated_at]
@@ -78598,7 +78602,7 @@ components:
             type: object
             required: [provider, model]
             properties:
-              provider: { type: string, enum: [claude, openai, gemini, mistral, xai, deepseek, openrouter, vercel_ai_gateway, requesty] }
+              provider: { $ref: "#/components/schemas/AIModelConnectorID" }
               model: { type: string }
               input_cents_per_million: { type: number }
               output_cents_per_million: { type: number }
@@ -78630,7 +78634,7 @@ components:
             - type: object
               required: [provider, provider_name, integration_id, model, price, price_source]
               properties:
-                provider: { type: string, enum: [claude, openai, gemini, mistral, xai, deepseek, openrouter, vercel_ai_gateway, requesty] }
+                provider: { $ref: "#/components/schemas/AIModelConnectorID" }
                 provider_name: { type: string }
                 integration_id: { type: string, format: uuid }
                 model: { type: string }

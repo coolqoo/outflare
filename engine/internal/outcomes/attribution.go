@@ -118,7 +118,7 @@ func attribute(ctx context.Context, q jobs.Querier, ws string, emails []string, 
 		LEFT JOIN LATERAL (SELECT max(sent_at) AS last FROM messages WHERE lead_id = l.id AND status = 'sent' AND sent_at <= $3) x ON true
 		WHERE l.workspace_id = $1 AND lower(l.email) = ANY($2)
 		  AND ($4 = '' OR l.brand_id IS NOT NULL AND EXISTS (
-			SELECT 1 FROM integrations i WHERE i.workspace_id=l.workspace_id AND i.id=NULLIF($4,'')::uuid AND integration_serves(i,l.brand_id)))
+			SELECT 1 FROM integrations i WHERE i.workspace_id=l.workspace_id AND i.id=NULLIF($4,'')::uuid AND integration_serves_assigned_brand(i,l.brand_id)))
 		ORDER BY x.last DESC NULLS LAST LIMIT 1`, ws, emails, at, integration).Scan(&lead)
 	if err == nil {
 		m.Attribution = AttrLead
@@ -141,7 +141,7 @@ func attribute(ctx context.Context, q jobs.Querier, ws string, emails []string, 
 			JOIN LATERAL (SELECT max(sent_at) AS last FROM messages WHERE lead_id = l.id AND status = 'sent' AND sent_at <= $3) x ON x.last IS NOT NULL
 			WHERE l.workspace_id = $1 AND l.domain = ANY($2)
 			  AND ($4 = '' OR l.brand_id IS NOT NULL AND EXISTS (
-				SELECT 1 FROM integrations i WHERE i.workspace_id=l.workspace_id AND i.id=NULLIF($4,'')::uuid AND integration_serves(i,l.brand_id)))
+				SELECT 1 FROM integrations i WHERE i.workspace_id=l.workspace_id AND i.id=NULLIF($4,'')::uuid AND integration_serves_assigned_brand(i,l.brand_id)))
 			ORDER BY x.last DESC LIMIT 1`, ws, domains, at, integration).Scan(&lead)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return m, nil
@@ -204,7 +204,7 @@ func syncedLead(ctx context.Context, tx pgx.Tx, ws, leadID, integration string, 
 	err = tx.QueryRow(ctx, `SELECT l.brand_id FROM leads l
 		WHERE l.workspace_id=$1 AND l.id=$2 AND l.brand_id IS NOT NULL
 		  AND ($3='' OR EXISTS (SELECT 1 FROM integrations i
-			WHERE i.workspace_id=l.workspace_id AND i.id=NULLIF($3,'')::uuid AND integration_serves(i,l.brand_id)))`, ws, id.String(), integration).Scan(&brand)
+			WHERE i.workspace_id=l.workspace_id AND i.id=NULLIF($3,'')::uuid AND integration_serves_assigned_brand(i,l.brand_id)))`, ws, id.String(), integration).Scan(&brand)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Match{Attribution: AttrNone}, nil
 	}

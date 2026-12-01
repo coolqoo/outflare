@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/outflareai/outflare/engine/internal/connectors/plugins"
 	"github.com/outflareai/outflare/engine/internal/customers"
 	"github.com/outflareai/outflare/engine/internal/fxrates"
 )
@@ -53,6 +54,12 @@ const refundLink = "outflare_refund"
 // connector's own, as its sync records it, or one per brand and source id.
 func paymentMessageID(brand, source, kind, sourceID string) string {
 	refund := kind == "refund" || kind == "chargeback"
+	if plugins.IsID(source) {
+		if refund {
+			return source + ":refund:" + brand + ":" + sourceID
+		}
+		return source + ":charge:" + brand + ":" + sourceID
+	}
 	if source != "api" && source != orderSource {
 		if refund {
 			return source + ":refund:" + sourceID

@@ -65914,6 +65914,7 @@ export interface components {
             /** @example 2000 */
             output_cents_per_million: number;
         };
+        AIModelConnectorID: ("claude" | "openai" | "gemini" | "mistral" | "xai" | "deepseek" | "openrouter" | "vercel_ai_gateway" | "requesty") | string;
         AISettings: {
             /**
              * Format: uuid
@@ -65929,8 +65930,7 @@ export interface components {
             /** @description The models the workspace chose per task, as saved. A choice made for another provider than the one in use is kept but ignored. */
             task_models: {
                 [key: string]: {
-                    /** @enum {string} */
-                    provider: "claude" | "openai" | "gemini" | "mistral" | "xai" | "deepseek" | "openrouter" | "vercel_ai_gateway" | "requesty";
+                    provider: components["schemas"]["AIModelConnectorID"];
                     model: string;
                     input_cents_per_million?: number;
                     output_cents_per_million?: number;
@@ -65958,8 +65958,7 @@ export interface components {
             domain_research_spent_this_month_cents: number;
             /** @description The model in use now; null when none can be. */
             active: null | {
-                /** @enum {string} */
-                provider: "claude" | "openai" | "gemini" | "mistral" | "xai" | "deepseek" | "openrouter" | "vercel_ai_gateway" | "requesty";
+                provider: components["schemas"]["AIModelConnectorID"];
                 provider_name: string;
                 /** Format: uuid */
                 integration_id: string;

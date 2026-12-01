@@ -20,6 +20,7 @@ import (
 	"github.com/outflareai/outflare/engine/internal/auth"
 	"github.com/outflareai/outflare/engine/internal/connectors"
 	"github.com/outflareai/outflare/engine/internal/connectors/media"
+	"github.com/outflareai/outflare/engine/internal/connectors/plugins"
 	"github.com/outflareai/outflare/engine/internal/jobs"
 	"github.com/outflareai/outflare/engine/internal/metrics"
 	"github.com/outflareai/outflare/engine/internal/track"
@@ -755,6 +756,16 @@ func (s *Server) RunGeneration(ctx context.Context, ws, id string) error {
 			return enqueueGeneration(ctx, s.pool, ws, g.ID, int(time.Now().Unix()), 10*time.Second)
 		}
 	} else {
+		if plugins.IsID(o.Connector.Definition().ID) && len(g.References) > 0 {
+			files, gone, err := s.generationFiles(ctx, g)
+			if err != nil {
+				return err
+			}
+			if gone != "" {
+				return s.failGeneration(ctx, g, "reference_missing", gone)
+			}
+			q.Files = files
+		}
 		run, err = gen.FetchMedia(ctx, o.Client, o.Creds, q, g.runID)
 		if err != nil {
 			var ce *connectors.Error
