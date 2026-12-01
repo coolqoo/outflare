@@ -208,7 +208,8 @@ func payload[T any](job jobs.Job) (T, string, error) {
 type registerPayload struct {
 	IntegrationID string `json:"integration_id"`
 	// Old are subscriptions to remove first (after a new address).
-	Old []string `json:"old,omitempty"`
+	Old       []string `json:"old,omitempty"`
+	OldDigest string   `json:"old_digest,omitempty"`
 }
 
 // Connected sets up live updates for a new connection that can send them.
@@ -304,13 +305,8 @@ func (s *Service) Rotate(ctx context.Context, tx pgx.Tx, ws, integrationID strin
 	if setup != "auto" {
 		return nil
 	}
-	if digest != "" && len(remote) > 0 {
-		if err := s.retirePluginHooks(ctx, tx, ws, integrationID, digest, remote); err != nil {
-			return err
-		}
-		remote = nil
-	}
-	_, err = jobs.Enqueue(ctx, tx, jobs.NewJob{Kind: JobRegister, WorkspaceID: &ws, Payload: registerPayload{IntegrationID: integrationID, Old: remote}, MaxAttempts: 4})
+	_, err = jobs.Enqueue(ctx, tx, jobs.NewJob{Kind: JobRegister, WorkspaceID: &ws,
+		Payload: registerPayload{IntegrationID: integrationID, Old: remote, OldDigest: digest}, MaxAttempts: 4})
 	return err
 }
 
@@ -436,7 +432,13 @@ func (s *Service) registerJob(ctx context.Context, job jobs.Job) error {
 	}
 	if len(p.Old) > 0 {
 		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		if err := r.DeleteHooks(cctx, o.Client, o.Creds, p.Old); err != nil {
+		store, plugin := s.Store.Plugins.(*plugins.Store)
+		if plugin && p.OldDigest != "" {
+			err = store.DeleteUninstalledHooks(cctx, ws, o.Integration.Connector, p.OldDigest, o.Client, o.Creds, p.Old)
+		} else {
+			err = r.DeleteHooks(cctx, o.Client, o.Creds, p.Old)
+		}
+		if err != nil {
 			s.log().Warn("could not remove the connector's old webhook", "integration", p.IntegrationID, "err", err)
 		}
 		cancel()
