@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -142,21 +143,23 @@ func TestReplyPushChecksCurrentBrandAllocation(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT payload FROM jobs WHERE workspace_id=$1 AND kind=$2`, f.ws, outcomes.JobPushReply).Scan(&payload); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE integrations SET brand_id=NULL WHERE workspace_id=$1 AND id=$2`, f.ws, id); err != nil {
-		t.Fatal(err)
-	}
-	if err := run.HandlePushReply(ctx, jobs.Job{WorkspaceID: &f.ws, Payload: payload}); err != nil || provider.pushed != 0 {
-		t.Fatalf("queued reply reached a different brand: %d %v", provider.pushed, err)
-	}
 	if _, err := pool.Exec(ctx, `DELETE FROM jobs WHERE workspace_id=$1 AND kind=$2`, f.ws, outcomes.JobPushReply); err != nil {
 		t.Fatal(err)
 	}
-	if err := outcomes.QueueReplyPush(ctx, pool, f.ws, inbound, "interested", expand); err != nil {
-		t.Fatal(err)
-	}
-	var queued bool
-	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE workspace_id=$1 AND kind=$2)`, f.ws, outcomes.JobPushReply).Scan(&queued); err != nil || queued {
-		t.Fatalf("queued a reply for a different brand: %t %v", queued, err)
+	for _, kind := range []any{"brand", "split", nil} {
+		if _, err := pool.Exec(ctx, `UPDATE integrations SET brand_id=NULL,brand_kind=$3 WHERE workspace_id=$1 AND id=$2`, f.ws, id, kind); err != nil {
+			t.Fatal(err)
+		}
+		if err := run.HandlePushReply(ctx, jobs.Job{WorkspaceID: &f.ws, Payload: payload}); err != nil || provider.pushed != 0 {
+			t.Fatalf("queued reply reached an unassigned %v connection: %d %v", kind, provider.pushed, err)
+		}
+		if err := outcomes.QueueReplyPush(ctx, pool, f.ws, inbound, "interested", expand); err != nil {
+			t.Fatal(err)
+		}
+		var queued bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE workspace_id=$1 AND kind=$2)`, f.ws, outcomes.JobPushReply).Scan(&queued); err != nil || queued {
+			t.Fatalf("queued a reply for an unassigned %v connection: %t %v", kind, queued, err)
+		}
 	}
 }
 
@@ -214,4 +217,21 @@ func TestPluginCRMPushSkipsOnlyItsOwnMeetings(t *testing.T) {
 	if !slices.Equal(writer.pushed, []string{"Created by API", "From another calendar"}) {
 		t.Fatalf("pushed meetings %v", writer.pushed)
 	}
+	tx(t, pool, func(tx pgx.Tx) {
+		var external string
+		if err := tx.QueryRow(ctx, `SELECT k.external_id FROM outcome_links k JOIN meetings m ON m.id=k.local_id AND m.workspace_id=k.workspace_id
+			WHERE k.workspace_id=$1 AND k.integration_id=$2 AND m.title='Created by API'`, f.ws, writerID).Scan(&external); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := outcomes.UpsertSynced(ctx, tx, f.ws, outcomes.SourceAPI, writerID, outcomes.SyncedMeeting{
+			ExternalID: external, Title: "CRM copy", StartsAt: time.Now(), LeadID: &f.lead, Status: outcomes.MeetingHeld,
+		}, nil); err != nil {
+			t.Fatal(err)
+		}
+		var rows, held int
+		if err := tx.QueryRow(ctx, `SELECT count(*),count(*) FILTER(WHERE title='Created by API' AND status='held')
+			FROM meetings WHERE workspace_id=$1 AND brand_id=$2`, f.ws, f.brand).Scan(&rows, &held); err != nil || rows != 3 || held != 1 {
+			t.Fatalf("reading the pushed meeting back produced %d meetings and %d held originals: %v", rows, held, err)
+		}
+	})
 }

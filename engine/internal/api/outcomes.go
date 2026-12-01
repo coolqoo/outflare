@@ -818,7 +818,7 @@ func (s *Server) runOutcomeSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	def, _ := s.integrations.ConnectorDefinitionIn(r.Context(), i.WorkspaceID, i.Connector)
-	if !def.Has(outcomes.CapMeetings) && !def.Has(outcomes.CapDeals) {
+	if !def.Has(outcomes.CapMeetings) && !def.Has(outcomes.CapDeals) && !def.Has(outcomes.CapPushCRM) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", def.Name+" does not sync meetings or deals")
 		return
 	}

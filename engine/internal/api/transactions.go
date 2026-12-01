@@ -205,7 +205,7 @@ func addTransaction(ctx context.Context, tx pgx.Tx, p *principal, ws, brand stri
 		}
 	}
 	if n.Kind == "payment" {
-		known, found, err := samePayment(ctx, tx, brand, n.Source, n.SourceID, n.RecordID, n.AmountMinor, n.Currency, n.OccurredAt)
+		known, found, err := samePayment(ctx, tx, ws, brand, n.Source, n.SourceID, "", n.RecordID, n.AmountMinor, n.Currency, n.OccurredAt)
 		if err != nil {
 			return v, false, false, err
 		}

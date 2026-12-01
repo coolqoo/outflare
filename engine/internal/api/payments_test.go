@@ -264,6 +264,24 @@ func TestStripePaymentsSync(t *testing.T) {
 	if err := e.srv.SchedulePayments(ctx); err != nil {
 		t.Fatal(err)
 	}
+
+	// The old event keys still belong to A. Reassignment backfills B, and
+	// must give B its own copies without deleting or doubling A's events.
+	first := i["brand_id"].(string)
+	if _, err := e.pool.Exec(ctx, `UPDATE customer_events SET message_id=replace(message_id,':' || $2::text || ':',':')
+		WHERE workspace_id=$1 AND brand_id=$2::uuid AND source='stripe'`, ws, first); err != nil {
+		t.Fatal(err)
+	}
+	other := owner.must(201, "POST", base+"/brands", map[string]string{"name": "Other Stripe brand", "website": "stripe-merchant.example"})["id"].(string)
+	owner.must(200, "PATCH", base+"/integrations/"+id, map[string]string{"brand_id": other})
+	if err := e.srv.SyncPayments(ctx, ws, id); err != nil {
+		t.Fatal(err)
+	}
+	var before, after int
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FILTER(WHERE brand_id=$2), count(*) FILTER(WHERE brand_id=$3)
+		FROM customer_events WHERE workspace_id=$1 AND source='stripe' AND name IN ('payment.succeeded','payment.refunded')`, ws, first, other).Scan(&before, &after); err != nil || before != 5 || after != 5 {
+		t.Fatalf("Stripe reassignment left %d payment events in the old brand and %d in the new one: %v", before, after, err)
+	}
 }
 
 func TestStripeRefusedKeyMarksTheConnection(t *testing.T) {

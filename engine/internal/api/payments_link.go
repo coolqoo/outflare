@@ -72,6 +72,23 @@ func paymentMessageID(brand, source, kind, sourceID string) string {
 	return "payment:" + brand + ":" + sourceID
 }
 
+// Billing event keys include the owning brand. Keep an existing key from
+// before brand-scoped billing events when it already belongs to this brand.
+func billingMessageID(ctx context.Context, tx pgx.Tx, ws, brand, source, slot, sourceID string) (string, error) {
+	scoped := source + ":" + slot + ":" + brand + ":" + sourceID
+	if plugins.IsID(source) {
+		return scoped, nil
+	}
+	legacy := source + ":" + slot + ":" + sourceID
+	var existing bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM customer_events WHERE workspace_id=$1 AND brand_id=$2 AND message_id=$3)`,
+		ws, brand, legacy).Scan(&existing)
+	if existing {
+		return legacy, err
+	}
+	return scoped, err
+}
+
 // lockTransaction makes the saves of one payment or refund id take turns until tx ends.
 func lockTransaction(ctx context.Context, tx pgx.Tx, brand, kind, sourceID string) error {
 	if brand == "" || sourceID == "" {
@@ -92,6 +109,7 @@ type knownPayment struct {
 	recordID                       *string
 	amountMinor                    int64
 	occurredAt                     time.Time
+	matchedByID                    bool
 }
 
 // samePayment finds the brand's payment transaction that is the payment
@@ -99,17 +117,31 @@ type knownPayment struct {
 // another source, the same person's of the same amount and currency within
 // paymentWindow that has no copy from source yet (copies), or has this one.
 // ok is false when there is none.
-func samePayment(ctx context.Context, tx pgx.Tx, brand, source, sourceID, recordID string, amountMinor int64, currency string, at time.Time) (knownPayment, bool, error) {
+func samePayment(ctx context.Context, tx pgx.Tx, ws, brand, source, sourceID, rawID, recordID string, amountMinor int64, currency string, at time.Time) (knownPayment, bool, error) {
 	var k knownPayment
 	err := tx.QueryRow(ctx, `
-		SELECT id::text, source, source_id, record_id::text, amount_minor, currency, occurred_at FROM transactions
-		WHERE brand_id = $1 AND kind = 'payment' AND (
-			($2 <> '' AND source_id = $2 AND source <> $3)
-			OR ($4 <> '' AND record_id = NULLIF($4, '')::uuid AND source <> $3 AND amount_minor = $5 AND currency = $6
-				AND occurred_at BETWEEN $7::timestamptz - $8::interval AND $7::timestamptz + $8::interval
-				AND ($3 || ':' || $2 = ANY(copies) OR NOT EXISTS (SELECT 1 FROM unnest(copies) c WHERE starts_with(c, $3 || ':')))))
-		ORDER BY source_id = $2 DESC, $3 || ':' || $2 = ANY(copies) DESC, abs(extract(epoch FROM occurred_at - $7::timestamptz)), id LIMIT 1`,
-		brand, sourceID, source, recordID, amountMinor, currency, at, paymentWindow.String()).Scan(&k.id, &k.source, &k.sourceID, &k.recordID, &k.amountMinor, &k.currency, &k.occurredAt)
+		WITH matches AS (
+			SELECT id,source,source_id,record_id,amount_minor,currency,occurred_at, CASE
+				WHEN $2 <> '' AND source_id=$2 THEN 4
+				WHEN $2 <> '' AND $3 || ':' || $2 = ANY(copies) THEN 3
+				WHEN $3 IN ('api','events') AND plugin_payment_reference(source,source_id,$2) THEN 2
+				WHEN $9<>'' AND source IN ('api','events') AND source_id=$9
+					AND NOT EXISTS (SELECT 1 FROM unnest(copies) c WHERE starts_with(c,$3 || ':')) THEN 2
+				WHEN $4<>'' AND record_id=NULLIF($4,'')::uuid AND amount_minor=$5 AND currency=$6
+					AND occurred_at BETWEEN $7::timestamptz-$8::interval AND $7::timestamptz+$8::interval
+					AND NOT EXISTS (SELECT 1 FROM unnest(copies) c WHERE starts_with(c,$3 || ':')) THEN 1
+			END AS priority
+			FROM transactions WHERE workspace_id=$10 AND brand_id=$1 AND kind='payment' AND source<>$3
+		), ranked AS (
+			SELECT *,count(*) FILTER (WHERE priority=2) OVER () AS raw_matches,
+				count(*) FILTER (WHERE priority=2 AND record_id=NULLIF($4,'')::uuid) OVER () AS record_matches
+			FROM matches WHERE priority IS NOT NULL
+		)
+		SELECT id::text,source,source_id,record_id::text,amount_minor,currency,occurred_at,priority>=2 FROM ranked
+		WHERE priority<>2 OR raw_matches=1 OR (record_matches=1 AND record_id=NULLIF($4,'')::uuid)
+		ORDER BY priority DESC,abs(extract(epoch FROM occurred_at-$7::timestamptz)),id LIMIT 1`,
+		brand, sourceID, source, recordID, amountMinor, currency, at, paymentWindow.String(), rawID, ws).
+		Scan(&k.id, &k.source, &k.sourceID, &k.recordID, &k.amountMinor, &k.currency, &k.occurredAt, &k.matchedByID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return k, false, nil
 	}
@@ -127,7 +159,7 @@ func paymentMerged(ctx context.Context, tx pgx.Tx, p *principal, ws, brand, sour
 		return err
 	}
 	matched := "id"
-	if sourceID == "" || sourceID != known.sourceID {
+	if !known.matchedByID {
 		matched = "guess"
 	} else if at.Sub(known.occurredAt).Abs() >= resentAfter {
 		return record(ctx, tx, p, ws, "transaction.resent", "transaction", known.id, map[string]any{"brand_id": brand, "kind": "payment",
@@ -198,6 +230,17 @@ func countPayment(ctx context.Context, tx pgx.Tx, ws string, t transactionView) 
 		props["payment_id"] = t.SourceID
 	}
 	mid := paymentMessageID(t.BrandID, t.Source, t.Kind, t.SourceID)
+	if t.Source != "api" && t.Source != orderSource {
+		slot := "charge"
+		if refund {
+			slot = "refund"
+		}
+		var err error
+		mid, err = billingMessageID(ctx, tx, ws, t.BrandID, t.Source, slot, t.SourceID)
+		if err != nil {
+			return "", err
+		}
+	}
 	ev := customers.Event{RecordID: *t.RecordID, Name: name, Source: "transactions", OccurredAt: t.OccurredAt,
 		MessageID: mid, RequestID: RequestID(ctx), Properties: props}
 	if t.ProductID != nil {
@@ -327,14 +370,19 @@ func findPayment(ctx context.Context, tx pgx.Tx, ws, brand, ref string) (paidRef
 		return p, false, nil
 	}
 	err := tx.QueryRow(ctx, `
-		SELECT t.id::text, t.source_id, t.currency, t.amount_minor FROM transactions t
-		WHERE t.brand_id = $2 AND t.kind = 'payment' AND (
-			t.source_id = $3 OR t.id::text = $3
-			OR t.source_id = regexp_replace($3, '^(order|payment|purchase|ord)[-_:]', '', 'i')
+		WITH matches AS (
+		SELECT t.id,t.source_id,t.currency,t.amount_minor,t.created_at,CASE
+			WHEN t.source_id=$3 OR t.id::text=$3 THEN 3
+			WHEN t.source_id=regexp_replace($3, '^(order|payment|purchase|ord)[-_:]', '', 'i')
 			OR EXISTS (SELECT 1 FROM customer_events e WHERE e.workspace_id = $1 AND e.message_id IN ($3, 'browser:' || $3)
 				AND e.brand_id = t.brand_id
-				AND e.properties->>'outflare_payment' IN ('payment:' || t.brand_id::text || ':' || t.source_id, t.source || ':charge:' || t.source_id)))
-		ORDER BY t.source_id = $3 DESC, t.id::text = $3 DESC, t.created_at LIMIT 1`, ws, brand, ref).
+				AND e.properties->>'outflare_payment' IN ('payment:' || t.brand_id::text || ':' || t.source_id,
+				    t.source || ':charge:' || t.source_id, t.source || ':charge:' || t.brand_id::text || ':' || t.source_id)) THEN 2
+			WHEN plugin_payment_reference(t.source,t.source_id,$3) THEN 1 END AS priority
+		FROM transactions t WHERE t.workspace_id=$1 AND t.brand_id=$2 AND t.kind='payment'
+		), ranked AS (SELECT *,count(*) FILTER (WHERE priority=1) OVER () AS raw_matches FROM matches WHERE priority IS NOT NULL)
+		SELECT id::text,source_id,currency,amount_minor FROM ranked WHERE priority<>1 OR raw_matches=1
+		ORDER BY priority DESC,created_at,id LIMIT 1`, ws, brand, ref).
 		Scan(&p.id, &p.sourceID, &p.currency, &p.amountMinor)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, false, nil
@@ -416,7 +464,7 @@ func orderPayment(ctx context.Context, tx pgx.Tx, ws, brand, rec string, product
 	if err := lockTransaction(ctx, tx, brand, "payment", key); err != nil {
 		return "", err
 	}
-	known, found, err := samePayment(ctx, tx, brand, orderSource, key, rec, amount, cur, at)
+	known, found, err := samePayment(ctx, tx, ws, brand, orderSource, key, "", rec, amount, cur, at)
 	if err != nil {
 		return "", err
 	}
@@ -431,6 +479,9 @@ func orderPayment(ctx context.Context, tx pgx.Tx, ws, brand, rec string, product
 			}
 		}
 		if known.recordID != nil {
+			if known.source != "api" && known.source != orderSource {
+				return billingMessageID(ctx, tx, ws, brand, known.source, "charge", known.sourceID)
+			}
 			return paymentMessageID(brand, known.source, "payment", known.sourceID), nil
 		}
 		// One sent to the API without its person learns it from the order,

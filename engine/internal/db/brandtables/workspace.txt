@@ -4,6 +4,8 @@
 # a brand's data.
 actors
 brands
+# Merchant-account namespaces used by the payment connector jobs.
+connector_payment_accounts
 # Facts about an address or a mail domain (deliverable, risky, its address
 # shape), the same for every brand, like a hard bounce: a verifier's answer
 # is known once for the workspace, and holds nothing about a brand's people.

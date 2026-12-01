@@ -317,6 +317,32 @@ type Attendee = connectors.Attendee
 // never copied. A meeting already stored keeps its pinned attribution and
 // any status a person set (held, no_show), unless the source canceled it.
 func UpsertSynced(ctx context.Context, tx pgx.Tx, ws, source, integrationID string, sm SyncedMeeting, ownDomains []string) (bool, error) {
+	if integrationID != "" && sm.ExternalID != "" {
+		var linked string
+		var allowed bool
+		err := tx.QueryRow(ctx, `SELECT m.id, COALESCE(integration_serves_assigned_brand(i,m.brand_id), false)
+			FROM outcome_links k JOIN integrations i ON i.workspace_id=k.workspace_id AND i.id=k.integration_id
+			JOIN meetings m ON m.workspace_id=k.workspace_id AND m.id=k.local_id
+			WHERE k.workspace_id=$1 AND k.integration_id=$2 AND k.kind='meeting' AND k.external_id=$3
+			LIMIT 1 FOR UPDATE OF m`, ws, integrationID, sm.ExternalID).Scan(&linked, &allowed)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return false, err
+		}
+		if linked != "" {
+			// Read back a meeting that Outflare already pushed. Preserve the
+			// authored meeting and accept the CRM's attendance outcome.
+			status := sm.Status
+			if sm.Canceled {
+				status = MeetingCanceled
+			}
+			if !allowed || (status != MeetingHeld && status != MeetingNoShow && status != MeetingCanceled) {
+				return false, nil
+			}
+			tag, err := tx.Exec(ctx, `UPDATE meetings SET status=$3,updated_at=now()
+				WHERE workspace_id=$1 AND id=$2 AND status='booked'`, ws, linked, status)
+			return tag.RowsAffected() != 0, err
+		}
+	}
 	emails := make([]string, 0, len(sm.Attendees))
 	names := map[string]string{}
 	for _, a := range sm.Attendees {

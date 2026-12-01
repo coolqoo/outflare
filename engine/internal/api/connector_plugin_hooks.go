@@ -27,14 +27,14 @@ func (s *Server) queuePluginHookCleanup(ctx context.Context, tx pgx.Tx, ws strin
 		AND j.id=h.cleanup_job_id AND j.kind=$3 AND j.status='dead'`, ws, plugin.Connector, cleanupPluginHooksJob); err != nil {
 		return err
 	}
-	rows, err := tx.Query(ctx, `SELECT integration_id,remote_ids FROM connection_hooks WHERE workspace_id=$1 AND connector=$2
-		AND cleanup_job_id IS NULL FOR UPDATE`, ws, plugin.Connector)
+	rows, err := tx.Query(ctx, `SELECT integration_id,remote_ids,COALESCE(plugin_digest,$3) FROM connection_hooks WHERE workspace_id=$1 AND connector=$2
+		AND cleanup_job_id IS NULL FOR UPDATE`, ws, plugin.Connector, plugin.Digest)
 	if err != nil {
 		return err
 	}
 	hooks, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (plugins.HookCleanup, error) {
-		p := plugins.HookCleanup{Connector: plugin.Connector, Digest: plugin.Digest, Retained: true}
-		err := r.Scan(&p.Integration, &p.RemoteIDs)
+		p := plugins.HookCleanup{Connector: plugin.Connector, Retained: true}
+		err := r.Scan(&p.Integration, &p.RemoteIDs, &p.Digest)
 		return p, err
 	})
 	if err != nil {

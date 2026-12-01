@@ -173,6 +173,8 @@ type paymentState struct {
 	BackfillCursor *string
 	ChangesCursor  *string
 	Totals         paymentTotals
+	LedgerFrom     time.Time
+	Recovering     bool
 }
 
 // syncPayments runs one sync of a payment connection. A failure from the
@@ -192,18 +194,30 @@ func (s *Server) syncPayments(ctx context.Context, ws, id string) error {
 	}
 	var st paymentState
 	var brand string
+	provider := o.Connector.Definition().ID
+	namespaceID := o.ID
+	if plugins.IsID(provider) && o.Account.ID != "" {
+		key := sha256.Sum256([]byte(o.Account.ID))
+		if err := s.pool.QueryRow(ctx, `INSERT INTO connector_payment_accounts (workspace_id,connector,account_key,namespace_id)
+			VALUES ($1,$2,$3,$4) ON CONFLICT (workspace_id,connector,account_key) DO UPDATE SET account_key=EXCLUDED.account_key
+			RETURNING namespace_id`, ws, provider, key[:], o.ID).Scan(&namespaceID); err != nil {
+			return err
+		}
+	}
 	// Resolve allocation again when a queued job starts. A new owner gets
 	// its own backfill, including when an older job defaulted to another brand.
 	err = s.pool.QueryRow(ctx, `
 		WITH connection AS (
-			SELECT i.id, i.workspace_id, payment_connection_brand(i) AS brand_id
+			SELECT i.id, i.workspace_id, i.created_at, payment_connection_brand(i) AS brand_id
 			FROM integrations i WHERE i.workspace_id=$2 AND i.id=$1
 		)
-		INSERT INTO payment_syncs (integration_id,workspace_id,brand_id,last_run_at)
-		SELECT id,workspace_id,brand_id,now() FROM connection WHERE brand_id IS NOT NULL
+		INSERT INTO payment_syncs (integration_id,workspace_id,brand_id,last_run_at,ledger_from)
+		SELECT id,workspace_id,brand_id,now(),created_at FROM connection WHERE brand_id IS NOT NULL
 		ON CONFLICT (integration_id) DO UPDATE SET
 			brand_id=EXCLUDED.brand_id,last_run_at=now(),updated_at=now(),
 			phase=CASE WHEN payment_syncs.brand_id=EXCLUDED.brand_id THEN payment_syncs.phase ELSE 'backfill' END,
+			ledger_from=CASE WHEN payment_syncs.brand_id=EXCLUDED.brand_id THEN COALESCE(payment_syncs.ledger_from,EXCLUDED.ledger_from) ELSE now() END,
+			recovering=payment_syncs.brand_id=EXCLUDED.brand_id AND payment_syncs.recovering,
 			backfill_kind=CASE WHEN payment_syncs.brand_id=EXCLUDED.brand_id THEN payment_syncs.backfill_kind END,
 			backfill_cursor=CASE WHEN payment_syncs.brand_id=EXCLUDED.brand_id THEN payment_syncs.backfill_cursor END,
 			changes_cursor=CASE WHEN payment_syncs.brand_id=EXCLUDED.brand_id THEN payment_syncs.changes_cursor END,
@@ -211,15 +225,15 @@ func (s *Server) syncPayments(ctx context.Context, ws, id string) error {
 			last_error=CASE WHEN payment_syncs.brand_id=EXCLUDED.brand_id THEN payment_syncs.last_error END,
 			last_success_at=CASE WHEN payment_syncs.brand_id=EXCLUDED.brand_id THEN payment_syncs.last_success_at END,
 			totals=CASE WHEN payment_syncs.brand_id=EXCLUDED.brand_id THEN payment_syncs.totals ELSE '{}'::jsonb END
-		RETURNING phase,backfill_kind,backfill_cursor,changes_cursor,totals,brand_id`, id, ws).
-		Scan(&st.Phase, &st.BackfillKind, &st.BackfillCursor, &st.ChangesCursor, &st.Totals, &brand)
+		RETURNING phase,backfill_kind,backfill_cursor,changes_cursor,totals,ledger_from,recovering,brand_id`, id, ws).
+		Scan(&st.Phase, &st.BackfillKind, &st.BackfillCursor, &st.ChangesCursor, &st.Totals, &st.LedgerFrom, &st.Recovering, &brand)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	run := &paymentRun{s: s, ws: ws, brand: brand, o: o, reader: reader, provider: o.Connector.Definition().ID, st: st,
+	run := &paymentRun{s: s, ws: ws, brand: brand, o: o, reader: reader, provider: provider, namespaceID: namespaceID, st: st,
 		a: &access{principal: principal{ActorType: "system"}, WorkspaceID: ws}}
 	runErr := run.run(ctx)
 	if runErr != nil && !isProviderError(runErr) {
@@ -261,14 +275,15 @@ func isProviderError(err error) bool {
 }
 
 type paymentRun struct {
-	s        *Server
-	ws       string
-	brand    string
-	o        *connectors.Opened
-	reader   connectors.PaymentReader
-	provider string
-	a        *access
-	st       paymentState
+	s           *Server
+	ws          string
+	brand       string
+	o           *connectors.Opened
+	reader      connectors.PaymentReader
+	provider    string
+	namespaceID string
+	a           *access
+	st          paymentState
 	// What this run wrote, for its one audit event.
 	ran paymentTotals
 }
@@ -303,7 +318,7 @@ func (r *paymentRun) run(ctx context.Context) error {
 			} else {
 				r.st.Phase, r.st.BackfillKind, r.st.BackfillCursor = "changes", nil, nil
 			}
-			if err := r.apply(ctx, page); err != nil {
+			if err := r.apply(ctx, page, true); err != nil {
 				return err
 			}
 			if r.st.Phase == "changes" {
@@ -316,14 +331,14 @@ func (r *paymentRun) run(ctx context.Context) error {
 		if errors.Is(err, connectors.ErrPaymentCursor) {
 			// The provider forgot where we were: read everything again.
 			// Events and records are matched by id, so nothing doubles.
-			r.st = paymentState{Phase: "backfill", Totals: r.st.Totals}
+			r.st = paymentState{Phase: "backfill", Totals: r.st.Totals, LedgerFrom: r.st.LedgerFrom, Recovering: true}
 			return r.save(ctx, r.s.pool)
 		}
 		if err != nil {
 			return err
 		}
 		r.st.ChangesCursor = &page.Cursor
-		if err := r.apply(ctx, page); err != nil {
+		if err := r.apply(ctx, page, false); err != nil {
 			return err
 		}
 		if !page.More {
@@ -335,15 +350,16 @@ func (r *paymentRun) run(ctx context.Context) error {
 
 func (r *paymentRun) save(ctx context.Context, q customers.Querier) error {
 	_, err := q.Exec(ctx, `UPDATE payment_syncs SET phase = $3, backfill_kind = $4, backfill_cursor = $5, changes_cursor = $6, totals = $7,
-		backfilled_at = CASE WHEN $3 = 'changes' THEN COALESCE(backfilled_at, now()) ELSE NULL END, updated_at = now()
+		backfilled_at = CASE WHEN $3 = 'changes' THEN COALESCE(backfilled_at, now()) ELSE NULL END,
+		recovering = $9 AND $3 = 'backfill', updated_at = now()
 		WHERE integration_id = $1 AND workspace_id = $2 AND brand_id=$8`,
-		r.o.ID, r.ws, r.st.Phase, r.st.BackfillKind, r.st.BackfillCursor, r.st.ChangesCursor, r.st.Totals, r.brand)
+		r.o.ID, r.ws, r.st.Phase, r.st.BackfillKind, r.st.BackfillCursor, r.st.ChangesCursor, r.st.Totals, r.brand, r.st.Recovering)
 	return err
 }
 
 // apply writes a page into customer records and saves where the sync got
 // to, in one transaction.
-func (r *paymentRun) apply(ctx context.Context, page connectors.PaymentPage) error {
+func (r *paymentRun) apply(ctx context.Context, page connectors.PaymentPage, backfill bool) error {
 	if err := r.fetchMissing(ctx, &page); err != nil {
 		return err
 	}
@@ -406,14 +422,18 @@ func (r *paymentRun) apply(ctx context.Context, page connectors.PaymentPage) err
 			} else if dup {
 				continue
 			}
+			mid, err := billingMessageID(ctx, tx, r.ws, r.brand, r.provider, "charge", r.transactionID(ch.ID))
+			if err != nil {
+				return err
+			}
 			added, err := customers.Record(ctx, tx, r.ws, customers.Event{RecordID: rec, Name: evPaymentSucceeded, Source: r.provider,
-				OccurredAt: ch.Created, MessageID: paymentMessageID(r.brand, r.provider, "payment", r.transactionID(ch.ID)), RequestID: RequestID(ctx),
+				OccurredAt: ch.Created, MessageID: mid, RequestID: RequestID(ctx),
 				Properties: map[string]any{"amount_minor": ch.AmountMinor, "currency": ch.Currency, "provider": r.provider,
 					"payment_id": ch.ID, "invoice_id": ch.InvoiceID, "customer_id": ch.CustomerID}})
 			if err != nil {
 				return err
 			}
-			if err := r.transaction(ctx, tx, rec, newTransaction{Kind: "payment", AmountMinor: ch.AmountMinor, Currency: ch.Currency,
+			if err := r.transaction(ctx, tx, rec, backfill, newTransaction{Kind: "payment", AmountMinor: ch.AmountMinor, Currency: ch.Currency,
 				SourceID: ch.ID, OccurredAt: ch.Created}); err != nil {
 				return err
 			}
@@ -436,14 +456,18 @@ func (r *paymentRun) apply(ctx context.Context, page connectors.PaymentPage) err
 			if rec == "" {
 				continue
 			}
+			mid, err := billingMessageID(ctx, tx, r.ws, r.brand, r.provider, "refund", r.transactionID(rf.ID))
+			if err != nil {
+				return err
+			}
 			added, err := customers.Record(ctx, tx, r.ws, customers.Event{RecordID: rec, Name: evPaymentRefunded, Source: r.provider,
-				OccurredAt: rf.Created, MessageID: paymentMessageID(r.brand, r.provider, "refund", r.transactionID(rf.ID)), RequestID: RequestID(ctx),
+				OccurredAt: rf.Created, MessageID: mid, RequestID: RequestID(ctx),
 				Properties: map[string]any{"amount_minor": rf.AmountMinor, "currency": rf.Currency, "provider": r.provider,
 					"refund_id": rf.ID, "payment_id": rf.ChargeID, "customer_id": rf.CustomerID}})
 			if err != nil {
 				return err
 			}
-			if err := r.transaction(ctx, tx, rec, newTransaction{Kind: "refund", AmountMinor: rf.AmountMinor, Currency: rf.Currency,
+			if err := r.transaction(ctx, tx, rec, backfill, newTransaction{Kind: "refund", AmountMinor: rf.AmountMinor, Currency: rf.Currency,
 				SourceID: rf.ID, RefundOf: rf.ChargeID, OccurredAt: rf.Created}); err != nil {
 				return err
 			}
@@ -484,7 +508,7 @@ var errPaymentAllocationChanged = errors.New("payment connection brand changed d
 
 func (r *paymentRun) namespace() string {
 	if plugins.IsID(r.provider) {
-		return "payment." + strings.ReplaceAll(r.o.ID, "-", "") + ".customer"
+		return "payment." + strings.ReplaceAll(r.namespaceID, "-", "") + ".customer"
 	}
 	return r.provider + ".customer"
 }
@@ -493,11 +517,11 @@ func (r *paymentRun) transactionID(id string) string {
 	if id == "" || !plugins.IsID(r.provider) {
 		return id
 	}
-	scoped := r.o.ID + ":id:" + id
+	scoped := r.namespaceID + ":id:" + id
 	if len(scoped) <= 200 {
 		return scoped
 	}
-	return fmt.Sprintf("%s:sha256:%x", r.o.ID, sha256.Sum256([]byte(id)))
+	return fmt.Sprintf("%s:sha256:%x", r.namespaceID, sha256.Sum256([]byte(id)))
 }
 
 // counted reports whether a charge is a payment the payer's brand already
@@ -509,15 +533,24 @@ func (r *paymentRun) counted(ctx context.Context, tx pgx.Tx, rec string, ch conn
 		return false, err
 	}
 	sourceID := r.transactionID(ch.ID)
-	if err := lockTransaction(ctx, tx, brand, "payment", sourceID); err != nil {
+	if err := lockTransaction(ctx, tx, brand, "payment", ch.ID); err != nil {
 		return false, err
 	}
-	known, found, err := samePayment(ctx, tx, brand, r.provider, sourceID, rec, ch.AmountMinor, strings.ToUpper(ch.Currency), ch.Created)
+	var rawID string
+	if plugins.IsID(r.provider) {
+		rawID = ch.ID
+	}
+	known, found, err := samePayment(ctx, tx, r.ws, brand, r.provider, sourceID, rawID, rec, ch.AmountMinor, strings.ToUpper(ch.Currency), ch.Created)
 	if err != nil || !found {
 		return false, err
 	}
 	if known.source != "api" && known.source != orderSource {
 		return false, nil
+	}
+	if rawID != "" {
+		if err := addCopy(ctx, tx, known.id, r.provider, sourceID); err != nil {
+			return false, err
+		}
 	}
 	metrics.TransactionSaved("connector", "merged", 0)
 	return true, nil
@@ -534,13 +567,11 @@ func (r *paymentRun) payerBrand(ctx context.Context, tx pgx.Tx, rec string) (str
 	return *brand, nil
 }
 
-// transaction saves a payment or refund the billing account reported as a
-// transaction of the payer's brand (docs/transactions.md). Only from the
-// changes after the first full read: transactions start when the brand
-// connects, with no history (the owner's decision of 2026-11-02). The same
-// charge read again is the same transaction.
-func (r *paymentRun) transaction(ctx context.Context, tx pgx.Tx, rec string, t newTransaction) error {
-	if r.st.Phase != "changes" {
+// transaction saves incremental payments and refunds. When a cursor expires,
+// recovery also saves transactions since the start of this brand's ledger.
+// Initial backfill only populates the customer timeline (docs/transactions.md).
+func (r *paymentRun) transaction(ctx context.Context, tx pgx.Tx, rec string, backfill bool, t newTransaction) error {
+	if backfill && (!r.st.Recovering || t.OccurredAt.Before(r.st.LedgerFrom)) {
 		return nil
 	}
 	brand, err := r.payerBrand(ctx, tx, rec)
@@ -549,6 +580,17 @@ func (r *paymentRun) transaction(ctx context.Context, tx pgx.Tx, rec string, t n
 	}
 	t.RecordID, t.Status, t.Source = rec, "succeeded", r.provider
 	t.SourceID, t.RefundOf = r.transactionID(t.SourceID), r.transactionID(t.RefundOf)
+	if t.RefundOf != "" && plugins.IsID(r.provider) {
+		var linked string
+		err := tx.QueryRow(ctx, `SELECT source_id FROM transactions WHERE workspace_id=$1 AND brand_id=$2
+			AND kind='payment' AND source IN ('api','events') AND $3=ANY(copies) LIMIT 1`, r.ws, brand, r.provider+":"+t.RefundOf).Scan(&linked)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if linked != "" {
+			t.RefundOf = linked
+		}
+	}
 	t.Currency = strings.ToUpper(t.Currency)
 	if !currencyCode.MatchString(t.Currency) || t.AmountMinor < 0 || t.SourceID == "" {
 		metrics.TransactionSaved("connector", "invalid", 0)
@@ -738,11 +780,11 @@ func (r *paymentRun) subscription(ctx context.Context, tx pgx.Tx, rec string, s 
 			"mrr": map[string]any{"amount_minor": s.MonthlyMinor, "currency": s.Currency}}
 	}
 	ev := func(name, msg string, at time.Time, p map[string]any) error {
-		messageID := r.provider + ":subscription:" + s.ID + ":" + msg
-		if plugins.IsID(r.provider) {
-			messageID = r.provider + ":subscription:" + r.brand + ":" + r.transactionID(s.ID) + ":" + msg
+		messageID, err := billingMessageID(ctx, tx, r.ws, r.brand, r.provider, "subscription", r.transactionID(s.ID)+":"+msg)
+		if err != nil {
+			return err
 		}
-		_, err := customers.Record(ctx, tx, r.ws, customers.Event{RecordID: rec, Name: name, Source: r.provider, OccurredAt: at,
+		_, err = customers.Record(ctx, tx, r.ws, customers.Event{RecordID: rec, Name: name, Source: r.provider, OccurredAt: at,
 			MessageID: messageID, RequestID: RequestID(ctx), Properties: p,
 			Product: s.ProductID, ProductSource: customers.ProductFromBilling})
 		return err

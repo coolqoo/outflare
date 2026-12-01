@@ -22,6 +22,7 @@ import (
 	"github.com/outflareai/outflare/engine/internal/inbound"
 	"github.com/outflareai/outflare/engine/internal/jobs"
 	"github.com/outflareai/outflare/engine/internal/journeys"
+	"github.com/outflareai/outflare/engine/internal/outcomes"
 	"github.com/outflareai/outflare/engine/internal/track"
 	"github.com/outflareai/outflare/sdk/connectorplugin"
 )
@@ -277,7 +278,12 @@ func TestConnectorPluginHookCleanup(t *testing.T) {
 	}
 	waitFor(t, owner, hookPath, func(view map[string]any) bool { return view["status"] == "waiting" })
 	stopCleanup()
-	owner.must(200, "DELETE", pluginPath+"?generation=3", nil)
+	v2 := owner.must(201, "POST", base+"/plugins/packages", map[string]string{"upload": base64.StdEncoding.EncodeToString(testPlugin(t, "engine/internal/api/testdata/hookplugin", "1.0.1"))})
+	owner.must(200, "PATCH", pluginPath, map[string]any{"generation": 3, "status": "enabled", "digest": v2["digest"]})
+	owner.must(200, "DELETE", pluginPath+"?generation=4", nil)
+	waitForCleanup(`SELECT EXISTS(SELECT 1 FROM connection_hooks h JOIN jobs j ON j.id=h.cleanup_job_id
+		JOIN connector_plugin_packages p ON p.workspace_id=h.workspace_id AND p.digest=j.payload->>'Digest'
+		WHERE h.workspace_id=$1 AND h.integration_id=$2 AND p.metadata->>'version'='1.0.0')`)
 	owner.must(204, "DELETE", base+"/integrations/"+id, nil)
 	startWorker("connector_plugin.cleanup_hooks")
 	waitForCleanup(`SELECT count(*)=2 FROM audit_events WHERE workspace_id=$1 AND target_id=$2 AND action='connector_plugin.hooks_removed'`)
@@ -372,9 +378,12 @@ func TestConnectorPluginPaymentsBudgetAndMedia(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = rt.Close(context.Background()) })
+	var crm *outcomes.Syncer
 	e := freshEnvWith(t, func(opts *api.Options) {
 		opts.Files = &memBlobs{m: map[string][]byte{}}
 		opts.Integrations.Plugins = &plugins.Store{Pool: opts.Integrations.Pool, Runtime: rt}
+		crm = &outcomes.Syncer{Pool: opts.Integrations.Pool, Store: opts.Integrations, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+		opts.Outcomes = crm
 	})
 	owner, ws := setupOwner(t, e.h)
 	base := "/v1/workspaces/" + ws
@@ -384,6 +393,32 @@ func TestConnectorPluginPaymentsBudgetAndMedia(t *testing.T) {
 	connection := owner.must(201, "POST", base+"/integrations", map[string]any{
 		"connector": plugin, "credentials": map[string]string{"api_key": "test_not_a_real_provider_key"},
 	})["id"].(string)
+	owner.must(200, "PATCH", base+"/integrations/"+connection, map[string]any{"config": map[string]bool{"push_meetings": true}})
+	crmPath := base + "/outcomes/syncs"
+	status := owner.must(200, "GET", crmPath, nil)
+	if !slices.ContainsFunc(status["data"].([]any), func(row any) bool { return row.(map[string]any)["integration_id"] == connection }) {
+		t.Fatalf("CRM plugin with only the push interface is missing from sync status: %v", status)
+	}
+	crmCtx, stopCRM := context.WithCancel(ctx)
+	crmDone := make(chan struct{})
+	go func() { defer close(crmDone); crm.Run(crmCtx) }()
+	defer func() { stopCRM(); <-crmDone }()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var queued bool
+		if err := e.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE workspace_id=$1 AND kind=$2 AND payload->>'integration_id'=$3)`,
+			ws, outcomes.JobSync, connection).Scan(&queued); err != nil {
+			t.Fatal(err)
+		}
+		if queued {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("scheduler omitted the CRM plugin with only the push interface")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	owner.must(202, "POST", crmPath+"/"+connection+"/run", nil)
 
 	o, err := e.integrations.Open(ctx, e.pool, ws, connection)
 	if err != nil {
@@ -424,14 +459,32 @@ func TestConnectorPluginPaymentsBudgetAndMedia(t *testing.T) {
 	brandPath := "/v1/brands/" + firstBrand
 	asset := owner.must(201, "POST", brandPath+"/assets", map[string]any{"kind": "other", "filename": "reference.png", "data": testPNG(t, 20, 20, 92)})["id"]
 	generations := brandPath + "/generations"
-	genID := owner.must(201, "POST", generations, map[string]any{"provider": plugin, "kind": "image", "model": "example-model", "prompt": "Use the reference", "references": []any{map[string]any{"asset_id": asset, "as": "image_url"}}})["id"].(string)
-	for range 2 {
-		if err := e.srv.RunGeneration(ctx, ws, genID); err != nil {
+	newGeneration := func(asset any) string {
+		t.Helper()
+		return owner.must(201, "POST", generations, map[string]any{"provider": plugin, "kind": "image", "model": "example-model", "prompt": "Use the reference", "references": []any{map[string]any{"asset_id": asset, "as": "image_url"}}})["id"].(string)
+	}
+	runGeneration := func(id string) map[string]any {
+		t.Helper()
+		if err := e.srv.RunGeneration(ctx, ws, id); err != nil {
 			t.Fatal(err)
 		}
+		return owner.must(200, "GET", generations+"/"+id, nil)
+	}
+	genID := newGeneration(asset)
+	for range 2 {
+		runGeneration(genID)
 	}
 	if g := owner.must(200, "GET", generations+"/"+genID, nil); g["status"] != "done" || g["asset_id"] == nil {
 		t.Fatalf("async media could not use its reference while polling: %v", g)
+	}
+	person := owner.must(201, "POST", brandPath+"/assets", map[string]any{
+		"kind": "person", "filename": "reference.png", "data": testPNG(t, 20, 20, 55), "consent": map[string]bool{"confirmed": true},
+	})["id"].(string)
+	genID = newGeneration(person)
+	runGeneration(genID)
+	owner.must(200, "PATCH", brandPath+"/assets/"+person, map[string]any{"consent": map[string]bool{"confirmed": false}})
+	if g := runGeneration(genID); g["status"] != "failed" || g["error_code"] != "reference_missing" {
+		t.Fatalf("polling exposed a reference after consent was withdrawn: %v", g)
 	}
 
 	paymentPath := base + "/integrations/" + connection + "/payment-sync"
@@ -440,7 +493,7 @@ func TestConnectorPluginPaymentsBudgetAndMedia(t *testing.T) {
 	scheduleDone := make(chan struct{})
 	go func() { defer close(scheduleDone); e.srv.RunPayments(polls) }()
 	defer func() { stopPolls(); <-scheduleDone }()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline = time.Now().Add(10 * time.Second)
 	for {
 		var queued bool
 		if err := e.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE workspace_id=$1 AND kind='payments.sync'
@@ -467,6 +520,12 @@ func TestConnectorPluginPaymentsBudgetAndMedia(t *testing.T) {
 	waitFor(t, owner, paymentPath, func(view map[string]any) bool { return view["last_success_at"] != nil })
 
 	other := owner.must(201, "POST", base+"/brands", map[string]any{"name": "Other billing brand", "website": "merchant.example"})["id"].(string)
+	genID = newGeneration(asset)
+	runGeneration(genID)
+	owner.must(200, "PATCH", base+"/integrations/"+connection, map[string]any{"brand_id": other})
+	if g := runGeneration(genID); g["status"] != "failed" || g["error_code"] != "connector_needed" {
+		t.Fatalf("polling used a connection reassigned to another brand: %v", g)
+	}
 	ambiguous := owner.must(201, "POST", base+"/integrations", map[string]any{
 		"name": "Shared billing", "connector": plugin, "brand_kind": "shared", "brand_ids": []string{firstBrand, other},
 		"credentials": map[string]string{"api_key": "test_not_a_real_shared_key"},
@@ -510,13 +569,50 @@ func TestConnectorPluginPaymentsBudgetAndMedia(t *testing.T) {
 		t.Fatalf("payments and refunds linked to %d of 4 customer events", linkedEvents)
 	}
 	merchant := merchantIDs[0]
-	if _, err := e.pool.Exec(ctx, `UPDATE payment_syncs SET changes_cursor='expired',last_success_at=NULL WHERE workspace_id=$1 AND integration_id=$2`, ws, merchant); err != nil {
+	owner.must(200, "PATCH", base+"/integrations/"+merchant, map[string]any{"credentials": map[string]string{"api_key": "test_merchant_one_recovery"}})
+	if _, err := e.pool.Exec(ctx, `UPDATE payment_syncs SET changes_cursor='expired',last_success_at=NULL,ledger_from='2026-11-30T00:00:00Z'
+		WHERE workspace_id=$1 AND integration_id=$2`, ws, merchant); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := jobs.Enqueue(ctx, e.pool, jobs.NewJob{Kind: "payments.sync", WorkspaceID: &ws, Payload: map[string]string{"integration_id": merchant}}); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, owner, base+"/integrations/"+merchant+"/payment-sync", func(view map[string]any) bool { return view["phase"] == "backfill" && view["last_success_at"] != nil })
+	if err := e.srv.SyncPayments(ctx, ws, merchant); err != nil {
+		t.Fatal(err)
+	}
+	var paymentID, recordID string
+	if err := e.pool.QueryRow(ctx, `SELECT source_id,record_id FROM transactions WHERE workspace_id=$1 AND brand_id=$2 AND source=$3
+		AND source_id LIKE '%:id:outage-payment'`, ws, other, plugin).Scan(&paymentID, &recordID); err != nil {
+		t.Fatalf("cursor recovery lost the outage payment: %v", err)
+	}
+	var old int
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM transactions WHERE workspace_id=$1 AND brand_id=$2 AND source=$3
+		AND source_id LIKE '%:id:historical-payment'`, ws, other, plugin).Scan(&old); err != nil || old != 0 {
+		t.Fatalf("cursor recovery booked %d payments before the ledger started: %v", old, err)
+	}
+	transactions := "/v1/brands/" + other + "/transactions"
+	duplicate := owner.must(200, "POST", transactions, map[string]any{"kind": "payment", "record_id": recordID,
+		"source_id": "outage-payment", "amount_minor": 900, "currency": "USD", "occurred_at": "2026-12-01T13:00:00Z"})
+	if duplicate["source_id"] != paymentID {
+		t.Fatalf("API did not match the plugin's raw payment reference: %v", duplicate)
+	}
+	refund := owner.must(201, "POST", transactions, map[string]any{"kind": "refund", "record_id": recordID,
+		"source_id": "outage-partial-refund", "refund_of": "outage-payment", "amount_minor": 300, "currency": "USD"})
+	if refund["refund_of"] != paymentID {
+		t.Fatalf("API refund did not point to the plugin's charge: %v", refund)
+	}
+	owner.must(204, "DELETE", base+"/integrations/"+merchant, nil)
+	reconnected := owner.must(201, "POST", base+"/integrations", map[string]any{"connector": plugin, "brand_kind": "shared", "brand_ids": []string{other},
+		"credentials": map[string]string{"api_key": "test_merchant_one"}})["id"].(string)
+	if err := e.srv.SyncPayments(ctx, ws, reconnected); err != nil {
+		t.Fatal(err)
+	}
+	var repeat int
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM customer_events WHERE workspace_id=$1 AND brand_id=$2 AND source=$3
+		AND name='payment.succeeded' AND properties->>'payment_id'='123'`, ws, other, plugin).Scan(&repeat); err != nil || repeat != 2 {
+		t.Fatalf("reconnecting the same merchant produced %d same-ID events: %v", repeat, err)
+	}
 }
 
 func testPlugin(t *testing.T, dir, version string) []byte {

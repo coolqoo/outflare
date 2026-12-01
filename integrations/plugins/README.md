@@ -58,7 +58,9 @@ The invocation is `{"method":"Interface.Method","args":[...]}`. Arguments match 
 Interfaces include the ones they embed. A package that declares `HookRegistrar` implements `Hooked` and must include fixtures for those methods.
 
 If a billing provider no longer recognizes a change cursor, return `{"error":"payment_cursor_expired"}` from `PaymentReader.PaymentChanges`. Outflare rebuilds the cursor and resumes scanning the account.
-Each payment connection needs one brand. In a multi-brand workspace, assign it to a brand or share it with exactly one brand. Customer, subscription, charge and refund IDs can be local to the connected billing account.
+Each payment connection needs one brand. In a multi-brand workspace, assign it to a brand or share it with exactly one brand. Customer, subscription, charge and refund IDs can be local to the connected billing account. Return the billing provider's stable merchant ID as `id` from `Connector.Test` so disconnecting and reconnecting the same merchant preserves its identity. This value must be a public account identifier, never a credential.
+
+CRM meeting and reply methods work on the connected account. In a workspace with multiple brands, assign the connection to a brand or explicitly share it with the brands it serves.
 
 A media request with references includes a `files` array. Each entry has `as`, `name`, `content_type`, and `size` in bytes. During `MediaGenerator.StartMedia` and `MediaGenerator.FetchMedia`, use `connectorplugin.ReadMediaFile(index, offset, length)` to read a chunk of up to 4 MiB. For other languages, call the `media_file` host callback with those three integers and decode its Base64 result. Stream files in chunks to stay within guest memory limits.
 

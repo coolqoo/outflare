@@ -20,6 +20,9 @@ func handle(in connectorplugin.Invocation) connectorplugin.Result {
 	switch in.Method {
 	case "Connector.Test":
 		value = `{"id":"example-provider"}`
+		if account := merchant(in); account != "" {
+			value = `{"id":"example-merchant-` + account + `"}`
+		}
 	case "ChatModelProvider.ListChatModels":
 		value = `[{"id":"example-model"}]`
 	case "ChatModelProvider.ChatModel":
@@ -27,6 +30,8 @@ func handle(in connectorplugin.Invocation) connectorplugin.Result {
 	case "PaymentReader.PaymentList", "PaymentReader.PaymentChanges":
 		return paymentPage(in)
 	case "PaymentReader.PaymentCustomer":
+	case "CRMWriter.PushMeeting":
+		value = `"example-meeting"`
 	case "MediaGenerator.MediaKinds":
 		value = `["image"]`
 	case "MediaGenerator.FetchMedia", "MediaGenerator.StartMedia":
@@ -62,19 +67,37 @@ func handle(in connectorplugin.Invocation) connectorplugin.Result {
 	return connectorplugin.Result{Values: []json.RawMessage{json.RawMessage(value)}}
 }
 
+func credential(in connectorplugin.Invocation) string {
+	var creds map[string]string
+	if len(in.Args) > 0 {
+		_ = json.Unmarshal(in.Args[0], &creds)
+	}
+	return creds["api_key"]
+}
+
+func merchant(in connectorplugin.Invocation) string {
+	switch credential(in) {
+	case "test_merchant_one", "test_merchant_one_recovery":
+		return "one"
+	case "test_merchant_two":
+		return "two"
+	}
+	return ""
+}
+
 func paymentPage(in connectorplugin.Invocation) connectorplugin.Result {
 	if len(in.Args) < 2 {
 		return connectorplugin.Result{Error: "invalid"}
 	}
-	var credential map[string]string
 	var arg string
-	_ = json.Unmarshal(in.Args[0], &credential)
 	_ = json.Unmarshal(in.Args[1], &arg)
-	account := map[string]string{"test_merchant_one": "one", "test_merchant_two": "two"}[credential["api_key"]]
+	account := merchant(in)
 	var value = "{}"
 	switch {
 	case in.Method == "PaymentReader.PaymentList" && account != "" && arg == "customers":
 		value = `{"Customers":[{"ID":"123","Name":"Merchant ` + account + ` buyer","Email":"buyer-` + account + `@acme.example","Created":"2026-11-30T12:00:00Z"}]}`
+	case in.Method == "PaymentReader.PaymentList" && credential(in) == "test_merchant_one_recovery" && arg == "charges":
+		value = `{"Charges":[{"ID":"outage-payment","CustomerID":"123","AmountMinor":900,"Currency":"USD","Created":"2026-12-01T12:00:00Z"},{"ID":"historical-payment","CustomerID":"123","AmountMinor":800,"Currency":"USD","Created":"2026-01-01T12:00:00Z"}]}`
 	case in.Method == "PaymentReader.PaymentChanges" && arg == "expired":
 		return connectorplugin.Result{Error: connectorplugin.PaymentCursorExpired}
 	case in.Method == "PaymentReader.PaymentChanges" && account != "" && arg == "example-cursor":

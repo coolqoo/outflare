@@ -91,7 +91,7 @@ func (s *Syncer) Run(ctx context.Context) {
 func (s *Syncer) outcomeConnectors() []string {
 	var ids []string
 	for _, d := range s.Store.Registry.All() {
-		if d.Status == connectors.Available && (d.Has(CapMeetings) || d.Has(CapDeals)) {
+		if d.Status == connectors.Available && (d.Has(CapMeetings) || d.Has(CapDeals) || d.Has(CapPushCRM)) {
 			ids = append(ids, d.ID)
 		}
 	}
@@ -106,7 +106,9 @@ func (s *Syncer) tick(ctx context.Context) error {
 			SELECT 1 FROM connector_plugins pi JOIN connector_plugin_packages pp
 			  ON pp.workspace_id=pi.workspace_id AND pp.digest=pi.digest
 			WHERE pi.workspace_id=i.workspace_id AND pi.connector=i.connector AND pi.status='enabled'
-			  AND pp.metadata->'interfaces' ?| ARRAY['MeetingSource','DealSource']
+			  AND (pp.metadata->'interfaces' ?| ARRAY['MeetingSource','DealSource'] OR
+			       (pp.metadata->'interfaces' ? 'CRMWriter' AND pp.metadata->'capabilities' ? 'crm.push'
+			        AND COALESCE((i.config->>'push_meetings')::boolean, false)))
 		  )) AND i.status = 'connected' AND NOT COALESCE((i.config->>'paused')::boolean, false)
 		  AND NOT EXISTS (SELECT 1 FROM outcome_syncs o WHERE o.integration_id = i.id AND o.last_run_at > now() - $2::interval)`,
 		ids, fmt.Sprintf("%d seconds", int(syncInterval.Seconds())))
@@ -399,8 +401,13 @@ func ListSyncs(ctx context.Context, q Querier, ws string, connectorIDs []string)
 	rows, err := q.Query(ctx, `
 		SELECT i.id, i.connector, i.name, COALESCE(o.stream, ''), o.last_run_at, o.last_ok_at, o.last_error, COALESCE(o.last_changes, 0),
 			COALESCE((i.config->>'paused')::boolean, false)
-		FROM integrations i LEFT JOIN outcome_syncs o ON o.integration_id = i.id
-		WHERE i.workspace_id = $1 AND i.connector = ANY($2)
+		FROM integrations i LEFT JOIN outcome_syncs o ON o.workspace_id=i.workspace_id AND o.integration_id=i.id
+		WHERE i.workspace_id = $1 AND (i.connector = ANY($2) OR EXISTS (
+			SELECT 1 FROM connector_plugins pi JOIN connector_plugin_packages pp
+			  ON pp.workspace_id=pi.workspace_id AND pp.digest=pi.digest
+			WHERE pi.workspace_id=i.workspace_id AND pi.connector=i.connector AND pi.status='enabled'
+			  AND pp.metadata->'interfaces' ?| ARRAY['MeetingSource','DealSource','CRMWriter']
+		))
 		ORDER BY i.created_at, o.stream`, ws, connectorIDs)
 	if err != nil {
 		return nil, err
