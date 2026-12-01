@@ -21,6 +21,7 @@ import (
 	"github.com/outflareai/outflare/engine/internal/inbound"
 	"github.com/outflareai/outflare/engine/internal/jobs"
 	"github.com/outflareai/outflare/engine/internal/track"
+	"github.com/outflareai/outflare/sdk/connectorplugin"
 )
 
 func TestConnectorPluginLifecycle(t *testing.T) {
@@ -347,6 +348,84 @@ func TestConnectorPluginAdsSync(t *testing.T) {
 	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE workspace_id=$1 AND kind IN ($2,$3)`, other, adsync.JobSync, adsync.JobChangeEvents).Scan(&otherJobs); err != nil || otherJobs != 0 {
 		t.Fatalf("jobs for disabled plugin: %d, %v", otherJobs, err)
 	}
+}
+
+func TestConnectorPluginPaymentsBudgetAndMedia(t *testing.T) {
+	ctx := t.Context()
+	rt, err := plugins.NewRuntime(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rt.Close(context.Background()) })
+	e := freshEnvWith(t, func(opts *api.Options) {
+		opts.Integrations.Plugins = &plugins.Store{Pool: opts.Integrations.Pool, Runtime: rt}
+	})
+	owner, ws := setupOwner(t, e.h)
+	base := "/v1/workspaces/" + ws
+	upload := base64.StdEncoding.EncodeToString(testPlugin(t, "engine/internal/api/testdata/capabilityplugin", "1.0.0"))
+	p := owner.must(201, "POST", base+"/plugins/packages", map[string]string{"upload": upload})
+	plugin := owner.must(201, "POST", base+"/plugins", map[string]any{"digest": p["digest"]})["connector"].(string)
+	connection := owner.must(201, "POST", base+"/integrations", map[string]any{
+		"connector": plugin, "credentials": map[string]string{"api_key": "test_not_a_real_provider_key"},
+	})["id"].(string)
+
+	o, err := e.integrations.Open(ctx, e.pool, ws, connection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	media, ok := connectors.As[connectors.MediaGenerator](o.Connector)
+	if !ok {
+		t.Fatal("media interface missing")
+	}
+	ref := make([]byte, connectorplugin.MediaChunkMax+3)
+	copy(ref[connectorplugin.MediaChunkMax:], []byte{1, 2, 3})
+	run, err := media.StartMedia(ctx, o.Client, o.Creds, connectors.MediaRequest{Files: []connectors.MediaFile{
+		{As: "image_url", Name: "reference.png", ContentType: "image/png", Data: ref},
+	}})
+	if err != nil || run.RunID != "reference-read" {
+		t.Fatalf("WASM media request lost its reference: %+v %v", run, err)
+	}
+
+	// The workspace limit and the usage view both use this ledger.
+	if _, err := e.pool.Exec(ctx, `INSERT INTO spend_entries(workspace_id,category,source,provider,amount_cents,ref)
+		VALUES($1,'software','auto',$2,450,'fixture-ai')`, ws, plugin); err != nil {
+		t.Fatal(err)
+	}
+	if view := owner.must(200, "GET", base+"/ai-usage", nil); view["spent_cents"] != float64(450) {
+		t.Fatalf("model plugin with category custom was omitted from the budget ledger: %v", view["spent_cents"])
+	}
+
+	paymentPath := base + "/integrations/" + connection + "/payment-sync"
+	owner.must(200, "GET", paymentPath, nil)
+	polls, stopPolls := context.WithCancel(ctx)
+	scheduleDone := make(chan struct{})
+	go func() { defer close(scheduleDone); e.srv.RunPayments(polls) }()
+	defer func() { stopPolls(); <-scheduleDone }()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var queued bool
+		if err := e.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE workspace_id=$1 AND kind='payments.sync'
+			AND payload->>'integration_id'=$2 AND idempotency_key NOT LIKE '%:now:%')`, ws, connection).Scan(&queued); err != nil {
+			t.Fatal(err)
+		}
+		if queued {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("scheduled payment sync omitted the plugin")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	owner.must(202, "POST", paymentPath, nil)
+	q := jobs.New(e.pool, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	q.Only = []string{"payments.sync"}
+	q.PollInterval = 25 * time.Millisecond
+	e.srv.RegisterJobs(q)
+	worker, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); _ = q.Run(worker, 1) }()
+	defer func() { cancel(); <-done }()
+	waitFor(t, owner, paymentPath, func(view map[string]any) bool { return view["last_success_at"] != nil })
 }
 
 func testPlugin(t *testing.T, dir, version string) []byte {

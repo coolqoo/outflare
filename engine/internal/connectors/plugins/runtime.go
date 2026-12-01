@@ -249,7 +249,8 @@ func (w *wasmConnector) AllowsSignInURL(raw string) bool {
 
 func (w *wasmConnector) Definition() connectors.Definition { return w.p.Definition() }
 func (w *wasmConnector) PluginSupports(name string) bool {
-	return slices.Contains(w.p.Interfaces, name)
+	implementers := connectors.PluginImplementers(name)
+	return slices.ContainsFunc(w.p.Interfaces, func(i string) bool { return slices.Contains(implementers, i) })
 }
 
 func (w *wasmConnector) Test(ctx context.Context, _ *connectors.Client, creds connectors.Creds) (out connectors.Account, err error) {
@@ -481,7 +482,7 @@ func (d *declarative) Test(ctx context.Context, _ *connectors.Client, creds conn
 	}
 	account, err := d.Connector.Test(ctx, d.c, creds)
 	if err != nil {
-		return connectors.Account{}, err
+		return connectors.Account{}, declarativeProviderError(err)
 	}
 	return CheckedAccount(account, d.p.Fields, creds)
 }
@@ -490,13 +491,34 @@ func (d *declarative) Verify(ctx context.Context, _ *connectors.Client, creds co
 	if err := d.admit(ctx); err != nil {
 		return connectors.Verification{}, err
 	}
-	return d.Connector.Verify(ctx, d.c, creds, email)
+	result, err := d.Connector.Verify(ctx, d.c, creds, email)
+	return result, declarativeProviderError(err)
 }
 func (d *declarative) ScoreIP(ctx context.Context, _ *connectors.Client, creds connectors.Creds, ip, userAgent string) (connectors.IPScore, error) {
 	if err := d.admit(ctx); err != nil {
 		return connectors.IPScore{}, err
 	}
-	return d.Connector.ScoreIP(ctx, d.c, creds, ip, userAgent)
+	result, err := d.Connector.ScoreIP(ctx, d.c, creds, ip, userAgent)
+	return result, declarativeProviderError(err)
+}
+
+// Declarative error messages can come straight from provider responses.
+// Return the classification without exposing the body or request URL.
+func declarativeProviderError(err error) error {
+	if err == nil {
+		return nil
+	}
+	kind := connectors.KindOf(err)
+	switch kind {
+	case connectors.ErrAuth:
+		return connectors.Errf(kind, "the plugin's provider rejected the credentials")
+	case connectors.ErrQuota:
+		return connectors.Errf(kind, "the plugin's provider reached its limit")
+	case connectors.ErrInvalid:
+		return connectors.Errf(kind, "the plugin's provider rejected the request")
+	default:
+		return connectors.Errf(kind, "the plugin's provider is unavailable")
+	}
 }
 
 func (r *Runtime) connector(p *Package, admit func(context.Context) error) (connectors.Connector, error) {

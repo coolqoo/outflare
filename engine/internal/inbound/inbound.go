@@ -26,6 +26,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/outflareai/outflare/engine/internal/connectors"
+	"github.com/outflareai/outflare/engine/internal/connectors/plugins"
 	"github.com/outflareai/outflare/engine/internal/jobs"
 	"github.com/outflareai/outflare/engine/internal/metrics"
 	"github.com/outflareai/outflare/engine/internal/secrets"
@@ -453,6 +454,18 @@ func (s *Service) registerJob(ctx context.Context, job jobs.Job) error {
 	}
 	if tag.RowsAffected() == 0 {
 		// Turned off or given a new address meanwhile: undo this one.
+		if plugin, ok := o.Connector.(interface{ PluginVersion() string }); ok && len(ids) > 0 {
+			// The registration started while the package was enabled. Its
+			// live adapter may no longer run, so retain the IDs for teardown.
+			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			remoteIDs, _ := json.Marshal(ids)
+			_, err := jobs.Enqueue(cctx, s.Pool, jobs.NewJob{Kind: plugins.HookCleanupJob, WorkspaceID: &ws, MaxAttempts: 4,
+				IdempotencyKey: fmt.Sprintf("retired-register:%d:%x", job.ID, sha256.Sum256(remoteIDs)),
+				Payload:        plugins.HookCleanup{Connector: o.Integration.Connector, Digest: plugin.PluginVersion(), Integration: o.ID, RemoteIDs: ids},
+			})
+			return err
+		}
 		_ = r.DeleteHooks(ctx, o.Client, o.Creds, ids)
 		return nil
 	}

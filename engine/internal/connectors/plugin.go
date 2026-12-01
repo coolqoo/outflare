@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/outflareai/outflare/engine/internal/track"
+	"github.com/outflareai/outflare/sdk/connectorplugin"
 )
 
 // PluginSource resolves connectors installed in a single workspace.
@@ -59,6 +60,30 @@ type pluginRequest struct {
 
 func pluginHTTPRequest(r *http.Request) pluginRequest {
 	return pluginRequest{r.Method, r.URL.String(), r.Header}
+}
+
+func pluginMediaRequest(r MediaRequest) any {
+	files := make([]connectorplugin.MediaFile, 0, len(r.Files))
+	for _, f := range r.Files {
+		files = append(files, connectorplugin.MediaFile{As: f.As, Name: f.Name, ContentType: f.ContentType, Size: len(f.Data)})
+	}
+	return struct {
+		MediaRequest
+		Files []connectorplugin.MediaFile `json:"files,omitempty"`
+	}{r, files}
+}
+
+func pluginMediaFileReader(files []MediaFile) func(int, int, int) ([]byte, error) {
+	return func(index, offset, length int) ([]byte, error) {
+		if index < 0 || index >= len(files) || offset < 0 || length < 1 || length > connectorplugin.MediaChunkMax {
+			return nil, errors.New("invalid media file read")
+		}
+		data := files[index].Data
+		if offset > len(data) || length > len(data)-offset {
+			return nil, errors.New("media file read exceeds the file size")
+		}
+		return data[offset : offset+length], nil
+	}
 }
 
 // DecodePluginResult decodes each value into a distinct typed destination.

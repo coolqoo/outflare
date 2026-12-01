@@ -222,8 +222,8 @@ func (s *Syncer) QueueDue(ctx context.Context) error {
 	rows, err := s.Pool.Query(ctx, `
 		SELECT i.id, i.workspace_id, i.connector, i.created_at, COALESCE(a.failures, 0), a.last_run_at, a.last_ok_at FROM integrations i
 		LEFT JOIN ad_syncs a ON a.integration_id = i.id AND a.workspace_id = i.workspace_id`+EnabledPluginJoin+`
-		WHERE (i.connector = ANY($1) OR pp.metadata->'interfaces' ? 'AdsReader') AND i.status = 'connected'
-		  AND NOT COALESCE((i.config->>'sync_paused')::boolean, false)`, ids)
+		WHERE (i.connector = ANY($1) OR pp.metadata->'interfaces' ?| $2) AND i.status = 'connected'
+		  AND NOT COALESCE((i.config->>'sync_paused')::boolean, false)`, ids, connectors.PluginImplementers("AdsReader"))
 	if err != nil {
 		return err
 	}

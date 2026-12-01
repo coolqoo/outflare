@@ -18,6 +18,19 @@ type Result struct {
 	Error  string            `json:"error,omitempty"`
 }
 
+// MediaFile describes a reference available during StartMedia and FetchMedia.
+type MediaFile struct {
+	As          string `json:"as"`
+	Name        string `json:"name"`
+	ContentType string `json:"content_type"`
+	Size        int    `json:"size"`
+}
+
+const (
+	MediaFileCallback = "media_file"
+	MediaChunkMax     = 4 << 20
+)
+
 // HostRequest performs one approved HTTP request or calls a typed callback.
 type HostRequest struct {
 	Method   string              `json:"method,omitempty"`

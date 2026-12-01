@@ -86,6 +86,36 @@ func TestSignInAccountChecksAppAndIssuedCredentials(t *testing.T) {
 	}
 }
 
+func TestDeclarativeErrorsDoNotExposeProviderBodies(t *testing.T) {
+	items, err := Catalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key = "test_not_a_real_key"
+	for _, item := range items {
+		if item.ID != "reoon" {
+			continue
+		}
+		p, err := Validate(item.Artifact())
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt := &Runtime{http: &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+			body := `{"status":"error","reason":"Invalid API key ` + key + `"}`
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})}}
+		c, err := rt.connector(p, func(context.Context) error { return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Test(t.Context(), nil, connectors.Creds{"api_key": key}); connectors.KindOf(err) != connectors.ErrAuth || strings.Contains(err.Error(), key) {
+			t.Fatal("declarative authentication error exposed the provider's response or lost its classification")
+		}
+		return
+	}
+	t.Fatal("Reoon fixture is missing")
+}
+
 type roundTrip func(*http.Request) (*http.Response, error)
 
 func (fn roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }

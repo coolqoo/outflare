@@ -356,15 +356,20 @@ func (s *Server) aiMonthSpend(ctx context.Context, q connectors.Querier, ws stri
 }
 
 func aiMonthSpend(ctx context.Context, q rowQuerier, ws string) (int64, error) {
+	return aiLedgerSpend(ctx, q, ws, nil, nil)
+}
+
+func aiLedgerSpend(ctx context.Context, q rowQuerier, ws string, from, to *time.Time) (int64, error) {
 	var cents int64
 	err := q.QueryRow(ctx, `SELECT COALESCE(sum(amount_cents), 0) FROM spend_entries
 		WHERE workspace_id = $1 AND source = 'auto' AND category = 'software' AND (provider = ANY($2) OR EXISTS (
 			SELECT 1 FROM connector_plugins i JOIN connector_plugin_packages p
 			  ON p.workspace_id = i.workspace_id AND p.digest = i.digest
 			WHERE i.workspace_id = $1 AND i.connector = spend_entries.provider
-			  AND p.metadata->>'category' = 'model'
+			  AND p.metadata->'interfaces' ?| $3
 		))
-		  AND occurred_at >= date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`, ws, llm.Vendors()).Scan(&cents)
+		  AND occurred_at >= COALESCE($4::timestamptz, date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')
+		  AND ($5::timestamptz IS NULL OR occurred_at < $5)`, ws, llm.Vendors(), connectors.PluginImplementers("ChatModelProvider"), from, to).Scan(&cents)
 	return cents, err
 }
 

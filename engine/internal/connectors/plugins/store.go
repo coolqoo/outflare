@@ -23,6 +23,18 @@ type Store struct {
 	Runtime *Runtime
 }
 
+// HookCleanupJob deletes remote subscriptions with the package that owns
+// them, even when that package no longer serves live calls.
+const HookCleanupJob = "connector_plugin.cleanup_hooks"
+
+type HookCleanup struct {
+	Connector   string
+	Digest      string
+	Integration string
+	RemoteIDs   []string
+	Retained    bool `json:",omitempty"`
+}
+
 type PackageInfo struct {
 	Metadata
 	Digest  string `json:"digest"`

@@ -55,6 +55,10 @@ Keep the returned memory alive until the host reads it. A fresh anonymous instan
 
 The invocation is `{"method":"Interface.Method","args":[...]}`. Arguments match the method signature in order. The engine supplies context and HTTP transport, so `context.Context` and `*Client` are omitted. A callback argument is omitted from `args` and addressable through its original zero-based argument index. An HTTP request argument becomes an object with `method`, `url` and `headers`.
 
+Interfaces include the ones they embed. A package that declares `HookRegistrar` implements `Hooked` and must include fixtures for those methods.
+
+A media request with references includes a `files` array. Each entry has `as`, `name`, `content_type`, and `size` in bytes. During `MediaGenerator.StartMedia` and `MediaGenerator.FetchMedia`, use `connectorplugin.ReadMediaFile(index, offset, length)` to read a chunk of up to 4 MiB. For other languages, call the `media_file` host callback with those three integers and decode its Base64 result. Stream files in chunks to stay within guest memory limits.
+
 Return `{"values":[...]}` with every non-error return value in order. Return `{"error":"auth"}`, `quota`, `unavailable` or `invalid` for failures. The host maps these codes to its own messages. Return typed provider data as documented for the connector interface, and strip credentials from all display fields.
 
 Every plugin implements `Connector.Test`, which receives the connection's own credential map and returns an account. The test performs a read without spending credits. A custom operation uses `Operation.<id>` with arguments `[credentials,input]` and returns one object matching the declared output schema. Custom operations run on brand and shared connections. A split connection assigns individual provider accounts to brands, so the host disables custom operations on it.

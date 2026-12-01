@@ -11,6 +11,7 @@ import (
 
 	"github.com/outflareai/outflare/engine/internal/auth"
 	"github.com/outflareai/outflare/engine/internal/connectors"
+	"github.com/outflareai/outflare/engine/internal/connectors/plugins"
 )
 
 func (s *Server) routesPayments(mux *http.ServeMux) {
@@ -38,12 +39,30 @@ func (s *Server) paymentIntegration(w http.ResponseWriter, r *http.Request) (con
 		return connectors.Integration{}, false
 	}
 	i, err := s.integrations.Get(r.Context(), s.pool, a.WorkspaceID, id)
-	if errors.Is(err, connectors.ErrNotFound) || (err == nil && !slices.Contains(s.paymentConnectors(), i.Connector)) {
+	if errors.Is(err, connectors.ErrNotFound) {
 		writeError(w, r, http.StatusNotFound, "not_found", "payment connection not found: this integration does not read payments")
 		return i, false
 	}
 	if err != nil {
 		s.internal(w, r, err)
+		return i, false
+	}
+	payment := slices.Contains(s.paymentConnectors(), i.Connector)
+	if plugins.IsID(i.Connector) {
+		p, err := plugins.Get(r.Context(), s.pool, a.WorkspaceID, i.Connector)
+		if err != nil && !errors.Is(err, plugins.ErrNotFound) {
+			s.internal(w, r, err)
+			return i, false
+		}
+		implementers := connectors.PluginImplementers("PaymentReader")
+		payment = slices.ContainsFunc(p.Interfaces, func(name string) bool { return slices.Contains(implementers, name) })
+		if payment && r.Method == http.MethodPost && p.Status != "enabled" {
+			connectorError(w, r, connectors.PluginPaused(i.Connector))
+			return i, false
+		}
+	}
+	if !payment {
+		writeError(w, r, http.StatusNotFound, "not_found", "payment connection not found: this integration does not read payments")
 		return i, false
 	}
 	return i, true

@@ -13,15 +13,7 @@ import (
 	"github.com/outflareai/outflare/engine/internal/jobs"
 )
 
-const cleanupPluginHooksJob = "connector_plugin.cleanup_hooks"
-
-type cleanupPluginHooks struct {
-	Connector   string
-	Digest      string
-	Integration string
-	RemoteIDs   []string
-	Retained    bool `json:",omitempty"`
-}
+const cleanupPluginHooksJob = plugins.HookCleanupJob
 
 func queuePluginHookCleanup(ctx context.Context, tx pgx.Tx, ws string, plugin plugins.Installation) error {
 	// An address with no remote subscriptions can be retired immediately.
@@ -40,8 +32,8 @@ func queuePluginHookCleanup(ctx context.Context, tx pgx.Tx, ws string, plugin pl
 	if err != nil {
 		return err
 	}
-	hooks, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (cleanupPluginHooks, error) {
-		p := cleanupPluginHooks{Connector: plugin.Connector, Digest: plugin.Digest, Retained: true}
+	hooks, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (plugins.HookCleanup, error) {
+		p := plugins.HookCleanup{Connector: plugin.Connector, Digest: plugin.Digest, Retained: true}
 		err := r.Scan(&p.Integration, &p.RemoteIDs)
 		return p, err
 	})
@@ -62,7 +54,7 @@ func queuePluginHookCleanup(ctx context.Context, tx pgx.Tx, ws string, plugin pl
 }
 
 func (s *Server) cleanupPluginHooksJob(ctx context.Context, j jobs.Job) error {
-	var p cleanupPluginHooks
+	var p plugins.HookCleanup
 	if j.WorkspaceID == nil || json.Unmarshal(j.Payload, &p) != nil || !validUUID(p.Integration) || len(p.RemoteIDs) == 0 {
 		return jobs.ErrPermanent
 	}

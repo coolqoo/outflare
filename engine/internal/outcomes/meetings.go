@@ -34,14 +34,14 @@ type Meeting = connectors.Meeting
 // ErrNotFound means no such row in the workspace.
 var ErrNotFound = errors.New("not found")
 
-const meetingCols = `m.id, m.sequence_id, m.mission_id, m.lead_id, m.inbound_id, m.source, m.integration_id, m.external_id,
+const meetingCols = `m.id, m.sequence_id, m.mission_id, m.lead_id, m.inbound_id, m.source, m.integration_id, COALESCE(m.connection_external_id,m.external_id),
 	m.title, m.starts_at, m.ends_at, m.booked_at, m.status, m.attendee_email, m.attendee_name, m.organizer_email,
 	m.attribution, m.attribution_pinned, m.qualified, m.notes, m.created_by, m.created_at, m.updated_at,
 	l.email, s.name, m.brand_id`
 
 const meetingFrom = ` FROM meetings m
-	LEFT JOIN leads l ON l.id = m.lead_id
-	LEFT JOIN sequences s ON s.id = m.sequence_id`
+	LEFT JOIN leads l ON l.id=m.lead_id AND l.workspace_id=m.workspace_id AND l.brand_id IS NOT DISTINCT FROM m.brand_id
+	LEFT JOIN sequences s ON s.id=m.sequence_id AND s.workspace_id=m.workspace_id AND s.brand_id IS NOT DISTINCT FROM m.brand_id`
 
 func scanMeeting(row pgx.Row) (Meeting, error) {
 	var m Meeting
@@ -331,35 +331,42 @@ func UpsertSynced(ctx context.Context, tx pgx.Tx, ws, source, integrationID stri
 	if sm.BookedAt != nil {
 		booked = *sm.BookedAt
 	}
-	var m Match
-	if sm.LeadID != nil {
-		m, err = AttributeLead(ctx, tx, ws, *sm.LeadID, booked)
-	} else {
-		m, err = Attribute(ctx, tx, ws, ext, booked)
-	}
-	if err != nil {
+	existing, brand, allowed, err := syncedOutcome(ctx, tx, "meetings", ws, source, integrationID, sm.ExternalID)
+	if err != nil || !allowed {
 		return false, err
 	}
-	var existing string
-	err = tx.QueryRow(ctx, `SELECT id FROM meetings WHERE workspace_id = $1 AND source = $2 AND external_id = $3`,
-		ws, source, sm.ExternalID).Scan(&existing)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return false, err
-	}
+	legacyID, connectionID := syncedExternalIDs(source, integrationID, sm.ExternalID)
 	if sm.StartsAt.IsZero() {
 		// A deletion notice without the event: cancel a stored meeting.
 		if existing == "" || !sm.Canceled {
 			return false, nil
 		}
-		_, err = tx.Exec(ctx, `UPDATE meetings SET status = 'canceled', updated_at = now() WHERE id = $1`, existing)
+		_, err = tx.Exec(ctx, `UPDATE meetings SET status='canceled', external_id=$3, connection_external_id=$4, updated_at=now()
+			WHERE workspace_id=$1 AND id=$2`, ws, existing, legacyID, connectionID)
 		return err == nil, err
+	}
+	m := Match{Attribution: AttrNone}
+	if sm.LeadID != nil {
+		m, err = syncedLead(ctx, tx, ws, *sm.LeadID, integrationID, booked)
+	}
+	if err == nil && m.Attribution == AttrNone {
+		m, err = attribute(ctx, tx, ws, ext, booked, integrationID)
+	}
+	if err == nil && brand != nil {
+		err = inBrand(ctx, tx, *brand, &m)
+	}
+	if err != nil {
+		return false, err
 	}
 	if m.Attribution == AttrNone && existing == "" {
 		return false, nil
 	}
 	attendee := ""
 	if m.LeadID != nil {
-		_ = tx.QueryRow(ctx, `SELECT lower(email) FROM leads WHERE id = $1`, *m.LeadID).Scan(&attendee)
+		err := tx.QueryRow(ctx, `SELECT lower(email) FROM leads WHERE workspace_id=$1 AND id=$2`, ws, *m.LeadID).Scan(&attendee)
+		if err != nil {
+			return false, err
+		}
 	}
 	if attendee == "" && len(ext) > 0 {
 		attendee = ext[0]
@@ -384,7 +391,7 @@ func UpsertSynced(ctx context.Context, tx pgx.Tx, ws, source, integrationID stri
 		}
 		if dup != "" {
 			if status == MeetingHeld || status == MeetingNoShow {
-				_, err = tx.Exec(ctx, `UPDATE meetings SET status = $2, updated_at = now() WHERE id = $1 AND status = 'booked'`, dup, status)
+				_, err = tx.Exec(ctx, `UPDATE meetings SET status = $2, updated_at = now() WHERE workspace_id=$3 AND id = $1 AND status = 'booked'`, dup, status, ws)
 			}
 			return false, err
 		}
@@ -392,11 +399,11 @@ func UpsertSynced(ctx context.Context, tx pgx.Tx, ws, source, integrationID stri
 	if existing == "" {
 		_, err = tx.Exec(ctx, `
 			INSERT INTO meetings (workspace_id, sequence_id, lead_id, inbound_id, source, integration_id, external_id,
-				title, starts_at, ends_at, booked_at, status, attendee_email, attendee_name, organizer_email, attribution)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
-			ws, m.SequenceID, m.LeadID, m.InboundID, source, ptr(integrationID), sm.ExternalID,
+				title, starts_at, ends_at, booked_at, status, attendee_email, attendee_name, organizer_email, attribution, connection_external_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
+			ws, m.SequenceID, m.LeadID, m.InboundID, source, ptr(integrationID), legacyID,
 			truncate(sm.Title, 500), sm.StartsAt, sm.EndsAt, booked, status, attendee, truncate(names[attendee], 200),
-			strings.ToLower(sm.OrganizerEmail), m.Attribution)
+			strings.ToLower(sm.OrganizerEmail), m.Attribution, connectionID)
 		return err == nil, err
 	}
 	reported := "" // a status the source knows better than booked
@@ -413,10 +420,10 @@ func UpsertSynced(ctx context.Context, tx pgx.Tx, ws, source, integrationID stri
 			sequence_id = CASE WHEN attribution_pinned THEN sequence_id ELSE COALESCE($9, sequence_id) END,
 			inbound_id = COALESCE(inbound_id, $10),
 			attribution = CASE WHEN attribution_pinned OR $11 = 'none' THEN attribution ELSE $11 END,
-			updated_at = now()
+			external_id=$13, connection_external_id=$14, updated_at=now()
 		WHERE workspace_id = $1 AND id = $2`,
 		ws, existing, truncate(sm.Title, 500), sm.StartsAt, sm.EndsAt, sm.Canceled, strings.ToLower(sm.OrganizerEmail),
-		m.LeadID, m.SequenceID, m.InboundID, m.Attribution, reported)
+		m.LeadID, m.SequenceID, m.InboundID, m.Attribution, reported, legacyID, connectionID)
 	return err == nil, err
 }
 

@@ -139,6 +139,7 @@ func (s *Server) PruneJobs(ctx context.Context) (int64, error) {
 // PruneJobs still deletes once finished; see PruneJobs. Add a kind only
 // when nothing could queue the same key again after it finished.
 var prunableKeyedJobs = []string{
+	cleanupPluginHooksJob,       // one compensation per registration job and set of subscription IDs
 	jobEventsProcess,            // "batch:<new id>", "more:<brand>:<now>", "stale:<brand>:<5-minute slot>", "replay:<new id>"
 	jobEventNameCheck,           // "event_names.check:<brand>:<minute slot>", "event_names.check:<brand>:after:<job id>"
 	customers.JobMetricEvent,    // "metric-event:<event id>", queued where the event is stored

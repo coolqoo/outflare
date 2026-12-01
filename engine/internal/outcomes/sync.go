@@ -319,6 +319,8 @@ func (s *Syncer) push(ctx context.Context, o *connectors.Opened, w CRMWriter) er
 	rows, err := s.Pool.Query(ctx, `
 		SELECT `+meetingCols+`, COALESCE(l.first_name, ''), COALESCE(l.last_name, ''), COALESCE(l.company, '')`+meetingFrom+`
 		WHERE m.workspace_id = $1 AND m.source <> $2 AND m.attribution <> 'none' AND m.status <> 'canceled'
+		  AND m.brand_id IS NOT NULL AND EXISTS (
+			SELECT 1 FROM integrations i WHERE i.workspace_id=m.workspace_id AND i.id=$3 AND integration_serves(i,m.brand_id))
 		  AND m.created_at >= $4
 		  AND NOT EXISTS (SELECT 1 FROM outcome_links k WHERE k.integration_id = $3 AND k.kind = 'meeting' AND k.local_id = m.id)
 		ORDER BY m.created_at LIMIT 50`, o.WorkspaceID, source, o.ID, o.CreatedAt)
@@ -331,7 +333,7 @@ func (s *Syncer) push(ctx context.Context, o *connectors.Opened, w CRMWriter) er
 		err := rows.Scan(&p.ID, &p.SequenceID, &p.MissionID, &p.LeadID, &p.InboundID, &p.Source, &p.IntegrationID,
 			&p.ExternalID, &p.Title, &p.StartsAt, &p.EndsAt, &p.BookedAt, &p.Status, &p.AttendeeEmail, &p.AttendeeName,
 			&p.OrganizerEmail, &p.Attribution, &p.AttributionPinned, &p.Qualified, &p.Notes, &p.CreatedBy, &p.CreatedAt,
-			&p.UpdatedAt, &p.LeadEmail, &p.SequenceName, &p.LeadFirstName, &p.LeadLastName, &p.LeadCompany)
+			&p.UpdatedAt, &p.LeadEmail, &p.SequenceName, &p.BrandID, &p.LeadFirstName, &p.LeadLastName, &p.LeadCompany)
 		if err != nil {
 			rows.Close()
 			return err

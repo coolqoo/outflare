@@ -115,20 +115,24 @@ func (s *Server) RunPayments(ctx context.Context) {
 // that has not run for paymentsEvery.
 func (s *Server) schedulePayments(ctx context.Context) error {
 	ids := s.paymentConnectors()
-	if len(ids) == 0 {
-		return nil
-	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT i.id::text, i.workspace_id::text FROM integrations i LEFT JOIN payment_syncs p ON p.integration_id = i.id
-		WHERE i.connector = ANY($1) AND i.status = 'connected'
-		  AND COALESCE(p.last_run_at, '-infinity') < now() - make_interval(secs => $2)`, ids, paymentsEvery.Seconds())
+		SELECT i.id::text, i.workspace_id::text FROM integrations i
+		LEFT JOIN payment_syncs p ON p.workspace_id = i.workspace_id AND p.integration_id = i.id
+		WHERE (i.connector = ANY($1) OR EXISTS (
+			SELECT 1 FROM connector_plugins pi JOIN connector_plugin_packages pp
+			  ON pp.workspace_id=pi.workspace_id AND pp.digest=pi.digest
+			WHERE pi.workspace_id=i.workspace_id AND pi.connector=i.connector AND pi.status='enabled'
+			  AND pp.metadata->'interfaces' ?| $3
+		)) AND i.status = 'connected'
+		  AND COALESCE(p.last_run_at, '-infinity') < now() - make_interval(secs => $2)`, ids, paymentsEvery.Seconds(), connectors.PluginImplementers("PaymentReader"))
 	if err != nil {
 		return err
 	}
 	type due struct{ id, ws string }
 	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (due, error) {
 		var d due
-		return d, r.Scan(&d.id, &d.ws)
+		err := r.Scan(&d.id, &d.ws)
+		return d, err
 	})
 	if err != nil {
 		return err

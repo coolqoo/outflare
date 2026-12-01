@@ -5,6 +5,7 @@ package connectors
 import (
 	"context"
 	"github.com/outflareai/outflare/engine/internal/llm"
+	"github.com/outflareai/outflare/sdk/connectorplugin"
 	"net/http"
 	"reflect"
 	"time"
@@ -1315,11 +1316,11 @@ func (p pluginMediaGenerator) MediaKinds() (r0 []string) {
 	return
 }
 func (p pluginMediaGenerator) StartMedia(a0 context.Context, a1 *Client, a2 Creds, a3 MediaRequest) (r0 MediaRun, r1 error) {
-	r1 = p.PluginInvoke(a0, "MediaGenerator.StartMedia", []any{a2, a3}, nil, []any{&r0})
+	r1 = p.PluginInvoke(a0, "MediaGenerator.StartMedia", []any{a2, pluginMediaRequest(a3)}, map[string]any{connectorplugin.MediaFileCallback: pluginMediaFileReader(a3.Files)}, []any{&r0})
 	return
 }
 func (p pluginMediaGenerator) FetchMedia(a0 context.Context, a1 *Client, a2 Creds, a3 MediaRequest, a4 string) (r0 MediaRun, r1 error) {
-	r1 = p.PluginInvoke(a0, "MediaGenerator.FetchMedia", []any{a2, a3, a4}, nil, []any{&r0})
+	r1 = p.PluginInvoke(a0, "MediaGenerator.FetchMedia", []any{a2, pluginMediaRequest(a3), a4}, map[string]any{connectorplugin.MediaFileCallback: pluginMediaFileReader(a3.Files)}, []any{&r0})
 	return
 }
 
@@ -2609,6 +2610,39 @@ func pluginInterface(p PluginInvoker, t reflect.Type) any {
 		}
 	}
 	return nil
+}
+
+// PluginImplementers lists the declarations that satisfy an interface, including through embedding.
+func PluginImplementers(name string) []string {
+	switch name {
+	case "AdsReader":
+		return []string{"AdCampaignAdsReader", "AdItemsReader", "AdKeywordsReader", "AdsReader"}
+	case "AnalyticsReader":
+		return []string{"AnalyticsReader", "LandingOutcomeReader", "OrganicConversionReader", "PageConversionReader", "SearchConsoleReader"}
+	case "AudienceFeeder":
+		return []string{"AudienceCreator", "AudienceFeeder"}
+	case "AudienceSyncer":
+		return []string{"AudienceCreator", "AudienceFeeder", "AudienceSyncer"}
+	case "Blocklist":
+		return []string{"Blocklist", "BlocklistReader"}
+	case "ContactGuard":
+		return []string{"ContactGuard", "GuardLister"}
+	case "ConversionSender":
+		return []string{"ConversionAdjuster", "ConversionSender", "FeedSender", "MatchQualityReader"}
+	case "Hooked":
+		return []string{"HookRegistrar", "Hooked"}
+	case "LeadPusher":
+		return []string{"LeadPusher", "LeadsPusher"}
+	case "MailboxVendor":
+		return []string{"AppPasswordVendor", "MailboxVendor", "PushVendor", "WebhookVendor"}
+	case "Observer":
+		return []string{"Controller", "Observer", "WarmupController"}
+	case "PageFetcher":
+		return []string{"PageFetcher", "PageJobs"}
+	case "ReplySource":
+		return []string{"ReplySource", "ReplyThreadSource"}
+	}
+	return []string{name}
 }
 
 // PluginMethods lists the versioned wire methods required by an interface.

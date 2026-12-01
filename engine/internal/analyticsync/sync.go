@@ -135,11 +135,11 @@ func (s *Syncer) QueueDue(ctx context.Context) error {
 					SELECT 1 FROM connector_plugins pi JOIN connector_plugin_packages pp
 					  ON pp.workspace_id=pi.workspace_id AND pp.digest=pi.digest
 					WHERE pi.workspace_id=i.workspace_id AND pi.connector=i.connector AND pi.status='enabled'
-					  AND pp.metadata->'interfaces' ? 'AnalyticsReader'
+					  AND pp.metadata->'interfaces' ?| $4
 				  )) AND i.status = 'connected'
 				  AND NOT COALESCE((i.config->>'sync_paused')::boolean, false)) d
 			WHERE d.last_run < now() - $2::interval OR (d.failures > 0 AND d.last_run < now() - `+retry.SQL("d.failures")+`)`,
-			group.ids, fmt.Sprintf("%d seconds", int(group.every.Seconds())), group.every == interval)
+			group.ids, fmt.Sprintf("%d seconds", int(group.every.Seconds())), group.every == interval, connectors.PluginImplementers("AnalyticsReader"))
 		if err != nil {
 			return err
 		}

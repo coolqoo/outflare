@@ -2,6 +2,7 @@ package connectorplugin
 
 import (
 	"encoding/json"
+	"errors"
 	"unsafe"
 )
 
@@ -52,4 +53,19 @@ func Host(in HostRequest) HostResponse {
 		result.Error = "invalid"
 	}
 	return result
+}
+
+// ReadMediaFile reads one chunk from a reference in the current generation.
+func ReadMediaFile(index, offset, length int) ([]byte, error) {
+	args := make([]json.RawMessage, 3)
+	for i, n := range []int{index, offset, length} {
+		args[i], _ = json.Marshal(n)
+	}
+	reply := Host(HostRequest{Callback: MediaFileCallback, Args: args})
+	if reply.Error != "" || len(reply.Values) != 1 {
+		return nil, errors.New("could not read media reference")
+	}
+	var data []byte
+	err := json.Unmarshal(reply.Values[0], &data)
+	return data, err
 }

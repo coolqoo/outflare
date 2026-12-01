@@ -1,0 +1,147 @@
+package outcomes_test
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/outflareai/outflare/engine/internal/connectors"
+	"github.com/outflareai/outflare/engine/internal/jobs"
+	"github.com/outflareai/outflare/engine/internal/outcomes"
+	"github.com/outflareai/outflare/engine/internal/secrets"
+)
+
+func TestSyncedConnectorOutcomesAreScoped(t *testing.T) {
+	ctx := t.Context()
+	pool := testPool(t)
+	f, outside := setup(t, pool), setup(t, pool)
+	var otherBrand, otherLead string
+	if err := pool.QueryRow(ctx, `INSERT INTO brands(workspace_id,name,handle) VALUES($1,'Other','other') RETURNING id`, f.ws).Scan(&otherBrand); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO leads(workspace_id,brand_id,email) VALUES($1,$2,'lee@other.example') RETURNING id`, f.ws, otherBrand).Scan(&otherLead); err != nil {
+		t.Fatal(err)
+	}
+	var ids [2]string
+	for i, connector := range []string{"plugin_example__crm", "plugin_example__crm_two"} {
+		if err := pool.QueryRow(ctx, `INSERT INTO integrations(workspace_id,brand_id,brand_kind,connector,auth_method,name,credentials)
+			VALUES($1,$2,'brand',$3,'api_key',$3,'\x00') RETURNING id`, f.ws, f.brand, connector).Scan(&ids[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx(t, pool, func(tx pgx.Tx) {
+		for _, lead := range []string{outside.lead, otherLead} {
+			ok, err := outcomes.UpsertSynced(ctx, tx, f.ws, outcomes.SourceAPI, ids[0], outcomes.SyncedMeeting{ExternalID: "foreign", LeadID: &lead, StartsAt: f.at}, nil)
+			if err != nil || ok {
+				t.Fatalf("accepted out-of-scope lead: %t %v", ok, err)
+			}
+		}
+		// A previous release stored this connection's provider ID directly.
+		if _, err := tx.Exec(ctx, `INSERT INTO meetings(workspace_id,brand_id,source,integration_id,external_id,lead_id,starts_at,attribution)
+			VALUES($1,$2,'api',$3,'123',$4,$5,'lead')`, f.ws, f.brand, ids[0], f.lead, f.at); err != nil {
+			t.Fatal(err)
+		}
+		for i, id := range ids {
+			meeting := outcomes.SyncedMeeting{ExternalID: "123", Title: id, LeadID: &f.lead, StartsAt: f.at}
+			if ok, err := outcomes.UpsertSynced(ctx, tx, f.ws, outcomes.SourceAPI, id, meeting, nil); err != nil || !ok {
+				t.Fatalf("sync meeting %d: %t %v", i, ok, err)
+			}
+			deal := outcomes.SyncedDeal{ExternalID: "123", ContactEmails: []string{"sam@acme.test"}, Name: id, OpenedAt: f.at, AmountCents: i64(int64(i + 1))}
+			if ok, err := outcomes.UpsertSyncedDeal(ctx, tx, f.ws, outcomes.SourceAPI, id, deal); err != nil || !ok {
+				t.Fatalf("sync deal %d: %t %v", i, ok, err)
+			}
+		}
+	})
+	meetings, err := outcomes.ListMeetings(ctx, pool, f.ws, outcomes.MeetingFilter{})
+	if err != nil || len(meetings) != 2 {
+		t.Fatalf("meetings should keep separate provider records: %d %v", len(meetings), err)
+	}
+	for _, m := range meetings {
+		if m.ExternalID == nil || *m.ExternalID != "123" || m.IntegrationID == nil || *m.IntegrationID != m.Title || m.BrandID == nil || *m.BrandID != f.brand {
+			t.Fatalf("meeting lost its provenance: %+v", m)
+		}
+	}
+	deals, err := outcomes.ListDeals(ctx, pool, f.ws, outcomes.DealFilter{})
+	if err != nil || len(deals) != 2 {
+		t.Fatalf("deals should keep separate provider records: %d %v", len(deals), err)
+	}
+	for _, d := range deals {
+		if d.ExternalID == nil || *d.ExternalID != "123" || d.IntegrationID == nil || *d.IntegrationID != d.Name {
+			t.Fatalf("deal lost its provenance: %+v", d)
+		}
+	}
+}
+
+type recordingReplyConnector struct{ pushed int }
+
+func (c *recordingReplyConnector) Definition() connectors.Definition {
+	return connectors.Definition{ID: "fixture_crm", Name: "Example CRM", Capabilities: []string{outcomes.CapPushReplies}, Status: connectors.Available}
+}
+
+func (c *recordingReplyConnector) Test(context.Context, *connectors.Client, connectors.Creds) (connectors.Account, error) {
+	return connectors.Account{}, nil
+}
+
+func (c *recordingReplyConnector) PushReply(context.Context, *connectors.Client, connectors.Creds, connectors.PushReply) (connectors.PushedReply, error) {
+	c.pushed++
+	return connectors.PushedReply{}, nil
+}
+
+func TestReplyPushChecksCurrentBrandAllocation(t *testing.T) {
+	ctx := t.Context()
+	pool := testPool(t)
+	f := setup(t, pool)
+	box, err := secrets.NewBox(base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := &recordingReplyConnector{}
+	store := &connectors.Store{Box: box, Registry: connectors.NewRegistry([]connectors.Connector{provider}, nil), Client: &connectors.Client{}}
+	var id, otherBrand, inbound string
+	tx(t, pool, func(tx pgx.Tx) {
+		i, err := store.Insert(ctx, tx, f.ws, provider.Definition().ID, connectors.AuthAPIKey, "Example CRM", nil, connectors.Account{}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		id = i.ID
+		if err := tx.QueryRow(ctx, `INSERT INTO brands(workspace_id,name,handle) VALUES($1,'Other','other') RETURNING id`, f.ws).Scan(&otherBrand); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE integrations SET brand_id=$3,brand_kind='brand',config='{"push_replies":["interested"]}' WHERE workspace_id=$1 AND id=$2`, f.ws, id, f.brand); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.QueryRow(ctx, `UPDATE inbound_messages SET category='interested' WHERE workspace_id=$1 AND mailbox_id=$2 RETURNING id`, f.ws, f.mailbox).Scan(&inbound); err != nil {
+			t.Fatal(err)
+		}
+	})
+	expand := func(labels []string) []string { return labels }
+	if err := outcomes.QueueReplyPush(ctx, pool, f.ws, inbound, "interested", expand); err != nil {
+		t.Fatal(err)
+	}
+	run := &outcomes.Syncer{Pool: pool, Store: store, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	var payload json.RawMessage
+	if err := pool.QueryRow(ctx, `SELECT payload FROM jobs WHERE workspace_id=$1 AND kind=$2`, f.ws, outcomes.JobPushReply).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE integrations SET brand_id=$3 WHERE workspace_id=$1 AND id=$2`, f.ws, id, otherBrand); err != nil {
+		t.Fatal(err)
+	}
+	if err := run.HandlePushReply(ctx, jobs.Job{WorkspaceID: &f.ws, Payload: payload}); err != nil || provider.pushed != 0 {
+		t.Fatalf("queued reply reached a different brand: %d %v", provider.pushed, err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM jobs WHERE workspace_id=$1 AND kind=$2`, f.ws, outcomes.JobPushReply); err != nil {
+		t.Fatal(err)
+	}
+	if err := outcomes.QueueReplyPush(ctx, pool, f.ws, inbound, "interested", expand); err != nil {
+		t.Fatal(err)
+	}
+	var queued bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE workspace_id=$1 AND kind=$2)`, f.ws, outcomes.JobPushReply).Scan(&queued); err != nil || queued {
+		t.Fatalf("queued a reply for a different brand: %t %v", queued, err)
+	}
+}
