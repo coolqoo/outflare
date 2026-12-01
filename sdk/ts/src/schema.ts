@@ -5474,7 +5474,10 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** List a connection’s custom operations */
+        /**
+         * List a connection’s custom operations
+         * @description Split connections return an empty list because their provider accounts are assigned to brands individually.
+         */
         get: operations["listConnectorPluginOperations"];
         put?: never;
         post?: never;
@@ -5497,7 +5500,10 @@ export interface paths {
         /** List recent custom connector operations */
         get: operations["listConnectorPluginRuns"];
         put?: never;
-        /** Queue a custom connector operation */
+        /**
+         * Queue a custom connector operation
+         * @description Requires a brand or shared connection. Split connections cannot run custom operations.
+         */
         post: operations["runConnectorPluginOperation"];
         delete?: never;
         options?: never;
@@ -87899,6 +87905,7 @@ export interface operations {
                     "application/json": components["schemas"]["ConnectorPluginRun"] | components["schemas"]["MissionHeld"];
                 };
             };
+            409: components["responses"]["Error"];
             default: components["responses"]["Error"];
         };
     };

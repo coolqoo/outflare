@@ -321,24 +321,16 @@ func (s *Store) loadVersion(ctx context.Context, ws, id, digest string, admit fu
 	return s.Runtime.connector(p, admit)
 }
 
-// ResolveRemovedForCleanup is only used by the uninstall job. The job can
-// remove subscriptions while the exact plugin remains uninstalled.
-func (s *Store) ResolveRemovedForCleanup(ctx context.Context, ws, id, digest string) (connectors.Connector, error) {
-	admit := func(ctx context.Context) error {
-		var removed bool
-		err := s.Pool.QueryRow(ctx, `SELECT EXISTS(
-			SELECT 1 FROM connector_plugins
-			WHERE workspace_id=$1 AND connector=$2 AND status='removed' AND digest=$3)`, ws, id, digest).Scan(&removed)
-		if err != nil {
-			return err
-		}
-		if !removed {
-			return ErrNotFound
-		}
-		return nil
+// DeleteUninstalledHooks runs only the teardown method of the version that
+// owned the subscriptions. Re-enabling a plugin does not cancel its teardown.
+func (s *Store) DeleteUninstalledHooks(ctx context.Context, ws, id, digest string, client *connectors.Client, creds connectors.Creds, ids []string) error {
+	c, err := s.loadVersion(ctx, ws, id, digest, nil)
+	if err != nil {
+		return err
 	}
-	if err := admit(ctx); err != nil {
-		return nil, err
+	h, ok := connectors.As[connectors.HookRegistrar](c)
+	if !ok {
+		return invalid("the plugin does not implement webhook cleanup")
 	}
-	return s.loadVersion(ctx, ws, id, digest, admit)
+	return h.DeleteHooks(ctx, client, creds, ids)
 }

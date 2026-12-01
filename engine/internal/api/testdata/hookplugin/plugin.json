@@ -1,0 +1,8 @@
+{
+  "abi": 1, "publisher": "example", "id": "hooks", "version": "1.0.0",
+  "name": "Example webhook", "category": "custom", "summary": "Offline cleanup test.",
+  "website": "https://acme.example", "docs_url": "https://acme.example/docs",
+  "brand_kind": "shared", "capabilities": ["hooks.receive"],
+  "interfaces": ["Hooked", "HookRegistrar"], "hosts": [],
+  "fields": [{"name": "api_key", "label": "Example key", "secret": true, "optional": false}]
+}

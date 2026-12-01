@@ -27,6 +27,26 @@ function PackageTitle({ item }: { item: Package }) {
   </span>;
 }
 
+function PackagePermissions({ item, current }: { item: Package; current?: Installation }) {
+  function row(label: string, next: string[], previous: string[] = []) {
+    const added = current ? next.filter((v) => !previous.includes(v)) : [];
+    const removed = previous.filter((v) => !next.includes(v));
+    return <div>
+      <dt className="font-medium">{label}</dt>
+      <dd>{next.join(", ") || "None"}</dd>
+      {added.length > 0 && <dd>Added: {added.join(", ")}</dd>}
+      {removed.length > 0 && <dd>Removed: {removed.join(", ")}</dd>}
+    </div>;
+  }
+
+  return <dl className="space-y-2 break-words text-sm">
+    {row("Outbound hosts", item.hosts, current?.hosts)}
+    {row("Capabilities", item.capabilities, current?.capabilities)}
+    {row("Connector interfaces", item.interfaces, current?.interfaces)}
+    {row("Custom operations", item.operations?.map((op) => op.id) ?? [], current?.operations?.map((op) => op.id))}
+  </dl>;
+}
+
 export function ConnectorPluginStore({ ws, canManage, onChanged, onConnect }: {
   ws: string;
   canManage: boolean;
@@ -103,17 +123,12 @@ export function ConnectorPluginStore({ ws, canManage, onChanged, onConnect }: {
   async function apply(p: Package) {
     const old = installed?.find((i) => i.publisher === p.publisher && i.id === p.id);
     const action = old ? (old.digest === p.digest ? "Enable" : "Switch version") : "Install";
-    const added = old ? p.capabilities.filter((c) => !old.capabilities.includes(c)) : [];
-    const removed = old ? old.capabilities.filter((c) => !p.capabilities.includes(c)) : [];
     const confirmed = await confirmAction(
       `${action} ${p.name} ${p.version}?`,
-      <p>Requests for this connector may go to {p.hosts.join(", ") || "no external hosts"}.
-        {old && old.hosts.join(",") !== p.hosts.join(",") && <> The current version uses {old.hosts.join(", ") || "no external hosts"}.</>}
-        {" "}Capabilities: {p.capabilities.join(", ")}.
-        {added.length > 0 && <> Added: {added.join(", ")}.</>}
-        {removed.length > 0 && <> Removed: {removed.join(", ")}.</>}
-        {old?.trusted && !p.trusted && <> This version comes from a community package.</>}
-      </p>,
+      <div className="max-h-[60vh] space-y-2 overflow-y-auto">
+        <PackagePermissions item={p} current={old} />
+        {old?.trusted && !p.trusted && <p>This version comes from a community package.</p>}
+      </div>,
       action, false,
     );
     if (!confirmed) return;
@@ -187,7 +202,7 @@ export function ConnectorPluginStore({ ws, canManage, onChanged, onConnect }: {
       {selected && <article className="space-y-2 rounded-lg border p-4">
         <h3 className="font-semibold">{selected.name} {selected.version}</h3>
         <p className="text-sm">{selected.trusted ? "Reviewed for the store" : "Community package"} · Publisher: {selected.publisher}</p>
-        <p className="text-sm">Hosts: {selected.hosts.join(", ") || "None"} · Capabilities: {selected.capabilities.join(", ")}</p>
+        <PackagePermissions item={selected} current={installed?.find((i) => i.publisher === selected.publisher && i.id === selected.id)} />
         <p className="break-all font-mono text-xs text-muted-foreground">{selected.digest}</p>
         <div className="flex gap-2">
           {canManage && <Button disabled={busy} onClick={() => void apply(selected)}>Apply package</Button>}

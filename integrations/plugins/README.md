@@ -1,6 +1,6 @@
 # Build an Outflare connector plugin
 
-Install a package under **Connectors → Plugin store**. An installation belongs to one workspace. After enabling it, connect an account with that workspace's own credentials and choose how the account is shared with brands. The store shows the package version, SHA-256 digest, declared capabilities and outbound hosts before you approve it.
+Install a package under **Connectors → Plugin store**. An installation belongs to one workspace. After enabling it, connect an account with that workspace's own credentials and choose how the account is shared with brands. The store shows the package version, SHA-256 digest, declared capabilities, connector interfaces, custom operations and outbound hosts before you approve it.
 
 ## Build and test the example
 
@@ -56,7 +56,7 @@ The invocation is `{"method":"Interface.Method","args":[...]}`. Arguments match 
 
 Return `{"values":[...]}` with every non-error return value in order. Return `{"error":"auth"}`, `quota`, `unavailable` or `invalid` for failures. The host maps these codes to its own messages. Return typed provider data as documented for the connector interface, and strip credentials from all display fields.
 
-Every plugin implements `Connector.Test`, which receives the connection's own credential map and returns an account. The test performs a read without spending credits. A custom operation uses `Operation.<id>` with arguments `[credentials,input]` and returns one object matching the declared output schema.
+Every plugin implements `Connector.Test`, which receives the connection's own credential map and returns an account. The test performs a read without spending credits. A custom operation uses `Operation.<id>` with arguments `[credentials,input]` and returns one object matching the declared output schema. Custom operations run on brand and shared connections. A split connection assigns individual provider accounts to brands, so the host disables custom operations on it.
 
 The guest can import these functions from `outflare_v1`:
 
@@ -74,7 +74,7 @@ The runtime limits each invocation to 30 seconds, 64 MiB of guest memory, 16 MiB
 
 - API keys and OAuth app credentials come from the workspace's own account. The engine seals the connection and gives only that connection's credential values to the invocation. Send them to the declared provider they belong to.
 - For OAuth, implement `AccountSignIn` or `AccountSignInOAuth1`. The workspace adds its app's fields and uses **Sign in** on the connected account. Use `AccountSignInPKCE` and `CredsRefresher` where the provider supports them. The consent URL must be on a declared HTTPS host.
-- A provider can implement the webhook, import, send or write interfaces for its category. Outflare invokes them from its existing features and tasks. Honor their retry and idempotency contracts and verify webhook signatures before parsing deliveries.
+- A provider can implement the webhook, import, send or write interfaces for its category. Outflare invokes them from its existing features and tasks. Honor their retry and idempotency contracts and verify webhook signatures before parsing deliveries. Make `HookRegistrar.DeleteHooks` idempotent. On uninstall, the old address stops accepting events immediately. The engine retains the subscription IDs and retries cleanup with the package that was uninstalled, even if another version has since been enabled. The connection can register a new address after cleanup succeeds.
 - A disabled or removed plugin keeps its connections and historical data. New calls stop and jobs that need the plugin wait. Enabling a compatible package resumes work. An operation already queued against a specific version waits for that version.
 - Preserve existing credential fields, connector capabilities and brand kind across version switches. Review the destination hosts when upgrading or rolling back. Active calls finish within their invocation deadlines.
 

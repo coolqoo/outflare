@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/outflareai/outflare/engine/internal/connectors"
 	"github.com/outflareai/outflare/sdk/connectorplugin"
 )
 
@@ -32,6 +33,56 @@ func TestPackageRejectsUnexpectedZIPEntries(t *testing.T) {
 				t.Fatalf("result: %v", err)
 			}
 		})
+	}
+}
+
+func TestDeclarativeAccountRejectsEchoedKey(t *testing.T) {
+	catalog, err := Catalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p *Package
+	for _, item := range catalog {
+		if item.ID == "reoon" {
+			p, err = Validate(item.Artifact())
+		}
+	}
+	if err != nil || p == nil {
+		t.Fatalf("load declarative package: %v", err)
+	}
+	creds := connectors.Creds{"api_key": "test_not_a_real_key"}
+	for _, status := range []string{"active", creds["api_key"]} {
+		rt := &Runtime{http: &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+			body := `{"status":"success","api_status":"` + status + `"}`
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})}}
+		c, err := rt.connector(p, func(context.Context) error { return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		account, err := c.Test(t.Context(), nil, creds)
+		if status == "active" {
+			if err != nil || account.Details["api_status"] != status {
+				t.Fatalf("public account status missing: %v", err)
+			}
+		} else if connectors.KindOf(err) != connectors.ErrInvalid || account.Details != nil || strings.Contains(err.Error(), creds["api_key"]) {
+			t.Fatal("account metadata containing the test credential was not safely rejected")
+		}
+	}
+}
+
+func TestSignInAccountChecksAppAndIssuedCredentials(t *testing.T) {
+	fields := []connectors.Field{{Name: "region"}, {Name: "app_secret", Secret: true}}
+	app := connectors.Creds{"region": "north", "app_secret": "test_example_app_secret"}
+	issued := connectors.Creds{"access_token": "test_example_access_token"}
+	for _, name := range []string{app["app_secret"], issued["access_token"]} {
+		account, err := CheckedAccount(connectors.Account{Name: name}, fields, app, issued)
+		if connectors.KindOf(err) != connectors.ErrInvalid || account.Name != "" {
+			t.Fatal("sign-in returned a credential in the account name")
+		}
+	}
+	if _, err := CheckedAccount(connectors.Account{Name: "north"}, fields, app, issued); err != nil {
+		t.Fatalf("public region was rejected: %v", err)
 	}
 }
 

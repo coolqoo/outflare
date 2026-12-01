@@ -254,19 +254,16 @@ func (w *wasmConnector) PluginSupports(name string) bool {
 
 func (w *wasmConnector) Test(ctx context.Context, _ *connectors.Client, creds connectors.Creds) (out connectors.Account, err error) {
 	err = w.PluginInvoke(ctx, "Connector.Test", []any{creds}, nil, []any{&out})
-	if err == nil {
-		encoded, _ := json.Marshal(out)
-		if containsCredential(encoded, creds) {
-			return connectors.Account{}, connectors.Errf(connectors.ErrInvalid, "the plugin returned credentials in its account details")
-		}
+	if err != nil {
+		return connectors.Account{}, err
 	}
-	if err == nil && (w.PluginSupports("AccountSignIn") || w.PluginSupports("AccountSignInOAuth1")) {
+	if w.PluginSupports("AccountSignIn") || w.PluginSupports("AccountSignInOAuth1") {
 		if out.Details == nil {
 			out.Details = map[string]string{}
 		}
 		out.Details["signer"] = "sign_in_required"
 	}
-	return
+	return CheckedAccount(out, w.p.Fields, creds)
 }
 
 func (w *wasmConnector) PluginInvoke(ctx context.Context, method string, args []any, callbacks map[string]any, values []any) error {
@@ -482,8 +479,13 @@ func (d *declarative) Test(ctx context.Context, _ *connectors.Client, creds conn
 	if err := d.admit(ctx); err != nil {
 		return connectors.Account{}, err
 	}
-	return d.Connector.Test(ctx, d.c, creds)
+	account, err := d.Connector.Test(ctx, d.c, creds)
+	if err != nil {
+		return connectors.Account{}, err
+	}
+	return CheckedAccount(account, d.p.Fields, creds)
 }
+
 func (d *declarative) Verify(ctx context.Context, _ *connectors.Client, creds connectors.Creds, email string) (connectors.Verification, error) {
 	if err := d.admit(ctx); err != nil {
 		return connectors.Verification{}, err
@@ -510,6 +512,31 @@ func (r *Runtime) connector(p *Package, admit func(context.Context) error) (conn
 		return nil, err
 	}
 	return &declarative{Connector: x, p: p, c: &connectors.Client{HTTP: r.http}, admit: admit}, nil
+}
+
+// CheckedAccount rejects credentials in public metadata before connect, re-test
+// or OAuth sign-in can expose the provider's response as a connection name or account.
+func CheckedAccount(account connectors.Account, fields []connectors.Field, credentials ...connectors.Creds) (connectors.Account, error) {
+	values := []string{account.ID, account.Name, account.Email}
+	if account.Credits != nil {
+		values = append(values, strconv.FormatFloat(*account.Credits, 'f', -1, 64))
+	}
+	for k, v := range account.Details {
+		values = append(values, k, v)
+	}
+	for _, creds := range credentials {
+		for key, secret := range creds {
+			if secret == "" || slices.ContainsFunc(fields, func(f connectors.Field) bool { return f.Name == key && !f.Secret }) {
+				continue
+			}
+			for _, value := range values {
+				if value == secret || len(secret) >= 6 && strings.Contains(value, secret) {
+					return connectors.Account{}, connectors.Errf(connectors.ErrInvalid, "the plugin returned credentials in its account details")
+				}
+			}
+		}
+	}
+	return account, nil
 }
 
 func containsCredential(data []byte, creds connectors.Creds) bool {

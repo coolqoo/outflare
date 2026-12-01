@@ -10,12 +10,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/outflareai/outflare/engine/internal/api"
 	"github.com/outflareai/outflare/engine/internal/connectors"
 	"github.com/outflareai/outflare/engine/internal/connectors/plugins"
+	"github.com/outflareai/outflare/engine/internal/inbound"
 	"github.com/outflareai/outflare/engine/internal/jobs"
 	"github.com/outflareai/outflare/engine/internal/track"
 )
@@ -52,7 +54,7 @@ func TestConnectorPluginLifecycle(t *testing.T) {
 	queued := owner.must(202, "POST", packagePath, map[string]string{"url": "https://acme.example/plugin.zip"})
 	owner.must(200, "GET", base+"/plugins/downloads/"+queued["id"].(string), nil)
 
-	b := examplePlugin(t, "1.0.0")
+	b := testPlugin(t, "integrations/plugins/example", "1.0.0")
 	staged := owner.must(201, "POST", packagePath, map[string]string{"upload": base64.StdEncoding.EncodeToString(b)})
 	digest := staged["digest"].(string)
 	owner.must(200, "GET", packagePath+"/"+digest, nil)
@@ -81,8 +83,11 @@ func TestConnectorPluginLifecycle(t *testing.T) {
 	}
 	acct := owner.must(201, "POST", base+"/integrations", map[string]any{"connector": id, "credentials": map[string]string{"api_key": "test_not_a_real_plugin_key"}})
 	intID := acct["id"].(string)
-	if acct["connector_name"] != "Example verifier" {
+	if acct["connector_name"] != "Example verifier" || acct["brand_kind"] != connectors.KindShared || acct["brand_id"] != nil {
 		t.Fatalf("connection view: %v", acct)
+	}
+	if saved := owner.must(200, "GET", base+"/integrations/"+intID, nil); saved["brand_kind"] != connectors.KindShared {
+		t.Fatalf("stored connection kind: %v", saved["brand_kind"])
 	}
 	o, err := e.integrations.Open(ctx, e.pool, ws, intID)
 	if err != nil {
@@ -102,6 +107,21 @@ func TestConnectorPluginLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	brandPath := "/v1/brands/" + brand
+	// An account allocation can change between queuing and executing a run.
+	otherConnection := owner.must(201, "POST", base+"/integrations", map[string]any{
+		"connector": id, "name": "Allocated accounts", "credentials": map[string]string{"api_key": "test_not_a_real_plugin_key"},
+	})
+	otherID := otherConnection["id"].(string)
+	request := map[string]any{"integration_id": otherID, "operation": "status", "input": map[string]any{}}
+	queuedBeforeSplit := owner.must(202, "POST", brandPath+"/plugin-runs", request)
+	owner.must(200, "PATCH", base+"/integrations/"+otherID, map[string]string{"brand_kind": connectors.KindSplit})
+	if ops := owner.must(200, "GET", brandPath+"/integrations/"+otherID+"/operations", nil)["data"].([]any); len(ops) != 0 {
+		t.Fatal("split connection advertised custom operations")
+	}
+	refused := owner.must(409, "POST", brandPath+"/plugin-runs", request)
+	if refused["error"].(map[string]any)["code"] != "not_available" {
+		t.Fatalf("split connection refusal: %v", refused)
+	}
 	owner.must(200, "GET", brandPath+"/integrations/"+intID+"/operations", nil)
 	run := owner.must(202, "POST", brandPath+"/plugin-runs", map[string]any{"integration_id": intID, "operation": "status", "input": map[string]any{}})
 	runPath := brandPath + "/plugin-runs/" + run["id"].(string)
@@ -150,13 +170,17 @@ func TestConnectorPluginLifecycle(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	owner.must(200, "GET", brandPath+"/plugin-runs", nil)
+	blocked := owner.must(200, "GET", brandPath+"/plugin-runs/"+queuedBeforeSplit["id"].(string), nil)
+	if blocked["status"] != "failed" || blocked["error_code"] != "not_available" || blocked["result"] != nil {
+		t.Fatalf("run queued before allocation changed: %v", blocked)
+	}
 	owner.must(200, "DELETE", p+"?generation=3", nil)
 	owner.must(200, "GET", base+"/integrations/"+intID, nil)
 	owner.must(200, "PATCH", p, map[string]any{"generation": 4, "status": "enabled"})
 	if _, err := e.integrations.Open(ctx, e.pool, ws, intID); err != nil {
 		t.Fatalf("recovered connection: %v", err)
 	}
-	upgrade := owner.must(201, "POST", packagePath, map[string]string{"upload": base64.StdEncoding.EncodeToString(examplePlugin(t, "1.0.1"))})
+	upgrade := owner.must(201, "POST", packagePath, map[string]string{"upload": base64.StdEncoding.EncodeToString(testPlugin(t, "integrations/plugins/example", "1.0.1"))})
 	next := owner.must(200, "PATCH", p, map[string]any{"generation": 5, "status": "enabled", "digest": upgrade["digest"]})
 	if next["version"] != "1.0.1" {
 		t.Fatalf("upgrade: %v", next)
@@ -171,19 +195,95 @@ func TestConnectorPluginLifecycle(t *testing.T) {
 	}
 }
 
-func examplePlugin(t *testing.T, version string) []byte {
+func TestConnectorPluginHookCleanup(t *testing.T) {
+	ctx := t.Context()
+	rt, err := plugins.NewRuntime(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rt.Close(context.Background()) })
+	var live *inbound.Service
+	e := freshEnvWith(t, func(opts *api.Options) {
+		opts.Integrations.Plugins = &plugins.Store{Pool: opts.Integrations.Pool, Runtime: rt}
+		live = &inbound.Service{Pool: opts.Integrations.Pool, Store: opts.Integrations, Box: opts.Box, PublicURL: "https://hooks.example"}
+		opts.Inbound = live
+	})
+	owner, ws := setupOwner(t, e.h)
+	base := "/v1/workspaces/" + ws
+	b := testPlugin(t, "engine/internal/api/testdata/hookplugin", "1.0.0")
+	p := owner.must(201, "POST", base+"/plugins/packages", map[string]string{"upload": base64.StdEncoding.EncodeToString(b)})
+	plugin := owner.must(201, "POST", base+"/plugins", map[string]any{"digest": p["digest"]})["connector"].(string)
+	pluginPath := base + "/plugins/" + plugin
+	account := owner.must(201, "POST", base+"/integrations", map[string]any{"connector": plugin, "credentials": map[string]string{"api_key": "test_cleanup_unavailable"}})
+	id := account["id"].(string)
+	hookPath := base + "/integrations/" + id + "/hook"
+	view := owner.must(200, "POST", hookPath, nil)
+	oldURL := view["url"].(string)
+	startWorker := func(kind string) {
+		q := jobs.New(e.pool, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		q.Only = []string{kind}
+		q.PollInterval = 25 * time.Millisecond
+		live.Register(q)
+		e.srv.RegisterJobs(q)
+		worker, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); _ = q.Run(worker, 1) }()
+		t.Cleanup(func() { cancel(); <-done })
+	}
+	startWorker(inbound.JobRegister)
+	waitFor(t, owner, hookPath, func(view map[string]any) bool { return view["status"] == "waiting" })
+	owner.must(200, "DELETE", pluginPath+"?generation=1", nil)
+	owner.must(200, "PATCH", pluginPath, map[string]any{"generation": 2, "status": "enabled"})
+	owner.must(409, "POST", hookPath, nil)
+	if v := owner.must(200, "GET", hookPath, nil); v["status"] != "off" || v["url"] != nil {
+		t.Fatalf("retiring webhook was available: %v", v)
+	}
+	owner.must(404, "POST", strings.TrimPrefix(oldURL, "https://hooks.example"), map[string]string{})
+	startWorker("connector_plugin.cleanup_hooks")
+	waitForCleanup := func(query string) {
+		t.Helper()
+		deadline := time.Now().Add(15 * time.Second)
+		for {
+			var ok bool
+			if err := e.pool.QueryRow(ctx, query, ws, id).Scan(&ok); err != nil {
+				t.Fatal(err)
+			}
+			if ok {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("timed out waiting for webhook cleanup: " + query)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	waitForCleanup(`SELECT EXISTS(SELECT 1 FROM connection_hooks h JOIN jobs j ON j.id=h.cleanup_job_id
+		WHERE h.workspace_id=$1 AND h.integration_id=$2 AND h.remote_ids=ARRAY['example-subscription'] AND j.last_error IS NOT NULL)`)
+	if err := e.integrations.UpdateCreds(ctx, e.pool, ws, id, connectors.Creds{"api_key": "test_cleanup_ready"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.pool.Exec(ctx, `UPDATE jobs j SET run_at=now() FROM connection_hooks h WHERE h.workspace_id=$1 AND h.integration_id=$2 AND j.id=h.cleanup_job_id`, ws, id); err != nil {
+		t.Fatal(err)
+	}
+	waitForCleanup(`SELECT EXISTS(SELECT 1 FROM audit_events WHERE workspace_id=$1 AND target_id=$2 AND action='connector_plugin.hooks_removed')`)
+	if v := owner.must(200, "POST", hookPath, nil); v["url"] == nil || v["url"] == oldURL {
+		t.Fatalf("new hook: %v", v)
+	}
+}
+
+func testPlugin(t *testing.T, dir, version string) []byte {
 	t.Helper()
 	root := filepath.Join("..", "..", "..")
-	source := filepath.Join(root, "integrations", "plugins", "example")
+	source := filepath.Join(root, dir)
 	binary := filepath.Join(t.TempDir(), "connector.wasm")
-	cmd := exec.Command("go", "build", "-buildmode=c-shared", "-o", binary, "./integrations/plugins/example")
+	cmd := exec.Command("go", "build", "-buildmode=c-shared", "-o", binary, "./"+dir)
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "GOOS=wasip1", "GOARCH=wasm", "CGO_ENABLED=0")
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build plugin: %v %s", err, b)
 	}
 	files := map[string][]byte{}
-	for name, path := range map[string]string{"connector.wasm": binary, "plugin.json": filepath.Join(source, "plugin.json"), "tests.json": filepath.Join(source, "tests.json"), "LICENSE": filepath.Join(source, "LICENSE")} {
+	for name, path := range map[string]string{"connector.wasm": binary, "plugin.json": filepath.Join(source, "plugin.json"), "tests.json": filepath.Join(source, "tests.json"), "LICENSE": filepath.Join(root, "integrations", "LICENSE")} {
 		b, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)

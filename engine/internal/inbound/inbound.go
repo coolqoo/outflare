@@ -69,11 +69,12 @@ const (
 
 // Errors.
 var (
-	ErrNotFound     = errors.New("no such webhook address")
-	ErrBadSignature = errors.New("the webhook signature does not match")
-	ErrNotHooked    = errors.New("this connection can't send webhooks")
-	ErrUnreachable  = errors.New("this server can't be reached from the internet")
-	ErrNotSetUp     = errors.New("live updates are not set up for this connection")
+	ErrNotFound       = errors.New("no such webhook address")
+	ErrBadSignature   = errors.New("the webhook signature does not match")
+	ErrNotHooked      = errors.New("this connection can't send webhooks")
+	ErrUnreachable    = errors.New("this server can't be reached from the internet")
+	ErrCleanupPending = errors.New("the previous webhook is being removed; try setting up live updates again after cleanup")
+	ErrNotSetUp       = errors.New("live updates are not set up for this connection")
 )
 
 // Event is one webhook event handed to what uses it.
@@ -243,7 +244,8 @@ func (s *Service) setUp(ctx context.Context, tx pgx.Tx, ws, integrationID, conne
 	}
 	auto := h.HookSetup().Auto
 	var status string
-	err := tx.QueryRow(ctx, `SELECT status FROM connection_hooks WHERE integration_id = $1 AND workspace_id = $2 FOR UPDATE`, integrationID, ws).Scan(&status)
+	var cleanupPending bool
+	err := tx.QueryRow(ctx, `SELECT status, cleanup_job_id IS NOT NULL FROM connection_hooks WHERE integration_id = $1 AND workspace_id = $2 FOR UPDATE`, integrationID, ws).Scan(&status, &cleanupPending)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		token := newToken()
@@ -258,6 +260,8 @@ func (s *Service) setUp(ctx context.Context, tx pgx.Tx, ws, integrationID, conne
 		}
 	case err != nil:
 		return err
+	case cleanupPending:
+		return ErrCleanupPending
 	case status != StatusFailed || !auto:
 		return nil
 	default:
@@ -277,7 +281,7 @@ func (s *Service) setUp(ctx context.Context, tx pgx.Tx, ws, integrationID, conne
 func (s *Service) Rotate(ctx context.Context, tx pgx.Tx, ws, integrationID string) error {
 	var setup string
 	var remote []string
-	err := tx.QueryRow(ctx, `SELECT setup, remote_ids FROM connection_hooks WHERE integration_id = $1 AND workspace_id = $2 FOR UPDATE`, integrationID, ws).Scan(&setup, &remote)
+	err := tx.QueryRow(ctx, `SELECT setup, remote_ids FROM connection_hooks WHERE integration_id = $1 AND workspace_id = $2 AND cleanup_job_id IS NULL FOR UPDATE`, integrationID, ws).Scan(&setup, &remote)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotSetUp
 	}
@@ -312,7 +316,7 @@ func (s *Service) SetSecret(ctx context.Context, tx pgx.Tx, ws, integrationID, s
 		b, _ := json.Marshal([]string{secret})
 		sealed = s.Box.Seal(b, []byte(integrationID))
 	}
-	tag, err := tx.Exec(ctx, `UPDATE connection_hooks SET signing_secrets = $3, updated_at = now() WHERE integration_id = $1 AND workspace_id = $2`, integrationID, ws, sealed)
+	tag, err := tx.Exec(ctx, `UPDATE connection_hooks SET signing_secrets = $3, updated_at = now() WHERE integration_id = $1 AND workspace_id = $2 AND cleanup_job_id IS NULL`, integrationID, ws, sealed)
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrNotSetUp
 	}
@@ -324,7 +328,7 @@ func (s *Service) SetSecret(ctx context.Context, tx pgx.Tx, ws, integrationID, s
 // The event log stays.
 func (s *Service) Remove(ctx context.Context, tx pgx.Tx, ws, integrationID string) error {
 	var remote []string
-	err := tx.QueryRow(ctx, `DELETE FROM connection_hooks WHERE integration_id = $1 AND workspace_id = $2 RETURNING remote_ids`, integrationID, ws).Scan(&remote)
+	err := tx.QueryRow(ctx, `DELETE FROM connection_hooks WHERE integration_id = $1 AND workspace_id = $2 AND cleanup_job_id IS NULL RETURNING remote_ids`, integrationID, ws).Scan(&remote)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotSetUp
 	}
@@ -410,7 +414,7 @@ func (s *Service) registerJob(ctx context.Context, job jobs.Job) error {
 	}
 	var sealed []byte
 	var status string
-	err = s.Pool.QueryRow(ctx, `SELECT token, status FROM connection_hooks WHERE integration_id = $1 AND workspace_id = $2`, p.IntegrationID, ws).Scan(&sealed, &status)
+	err = s.Pool.QueryRow(ctx, `SELECT token, status FROM connection_hooks WHERE integration_id = $1 AND workspace_id = $2 AND cleanup_job_id IS NULL`, p.IntegrationID, ws).Scan(&sealed, &status)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && status != StatusSettingUp) {
 		return nil
 	}
@@ -442,7 +446,7 @@ func (s *Service) registerJob(ctx context.Context, job jobs.Job) error {
 	b, _ := json.Marshal(keys)
 	tag, err := s.Pool.Exec(ctx, `UPDATE connection_hooks SET remote_ids = $3, signing_secrets = $4,
 		status = CASE WHEN last_event_at IS NULL THEN 'waiting' ELSE 'receiving' END, last_error = NULL, updated_at = now()
-		WHERE integration_id = $1 AND workspace_id = $2 AND token_hash = $5 AND status = 'setting_up'`,
+		WHERE integration_id = $1 AND workspace_id = $2 AND token_hash = $5 AND status = 'setting_up' AND cleanup_job_id IS NULL`,
 		p.IntegrationID, ws, ids, s.Box.Seal(b, []byte(p.IntegrationID)), hashToken(string(token)))
 	if err != nil {
 		return err
@@ -488,7 +492,7 @@ func (s *Service) Receive(ctx context.Context, token string, h http.Header, body
 	}
 	var ws, integrationID, connector string
 	var sealedSecrets []byte
-	err := s.Pool.QueryRow(ctx, `SELECT workspace_id, integration_id, connector, signing_secrets FROM connection_hooks WHERE token_hash = $1`,
+	err := s.Pool.QueryRow(ctx, `SELECT workspace_id, integration_id, connector, signing_secrets FROM connection_hooks WHERE token_hash = $1 AND cleanup_job_id IS NULL`,
 		hashToken(token)).Scan(&ws, &integrationID, &connector, &sealedSecrets)
 	if errors.Is(err, pgx.ErrNoRows) {
 		metrics.HookDelivery(out.Connector, "not_found")
@@ -694,7 +698,7 @@ func (s *Service) Get(ctx context.Context, q connectors.Querier, ws string, i co
 	var sealed []byte
 	var setup string
 	err := q.QueryRow(ctx, `SELECT token, setup, status, signing_secrets IS NOT NULL, last_error, last_event_at, rotated_at, created_at
-		FROM connection_hooks WHERE integration_id = $1 AND workspace_id = $2`, i.ID, ws).
+		FROM connection_hooks WHERE integration_id = $1 AND workspace_id = $2 AND cleanup_job_id IS NULL`, i.ID, ws).
 		Scan(&sealed, &setup, &v.Status, &v.Signed, &v.LastError, &v.LastEventAt, &v.RotatedAt, &v.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return v, nil

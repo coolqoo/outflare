@@ -114,14 +114,16 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 // prunableKeyedJobs: one runs per event or per batch of events, so they
 // grow with traffic, and their keys name an id made in the same
 // transaction (an event, a batch) or a time slot long past, so nothing
-// asks for them again after a day, let alone 14.
+// asks for them again after a day, let alone 14. Keep a webhook cleanup job
+// while a connection still needs its pinned package to remove subscriptions.
 func (s *Server) PruneJobs(ctx context.Context) (int64, error) {
 	var total int64
 	for range 100 {
 		tag, err := s.pool.Exec(ctx, `DELETE FROM jobs WHERE id IN (
 			SELECT id FROM jobs WHERE status IN ('succeeded', 'dead') AND updated_at < now() - interval '14 days'
 				AND (idempotency_key IS NULL OR kind = ANY($1))
-			LIMIT 5000)`, prunableKeyedJobs)
+				AND (kind <> $2 OR NOT EXISTS (SELECT 1 FROM connection_hooks h WHERE h.cleanup_job_id=jobs.id))
+			LIMIT 5000)`, prunableKeyedJobs, cleanupPluginHooksJob)
 		if err != nil {
 			return total, err
 		}

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/outflareai/outflare/engine/internal/connectors"
+	"github.com/outflareai/outflare/engine/internal/connectors/plugins"
 )
 
 // Signing a connection in to an account through the workspace's own app
@@ -166,6 +167,9 @@ func (s *Server) finishAccountSignIn(w http.ResponseWriter, r *http.Request, st 
 		creds, account, err = pk.SignInPKCE(ctx, o.Client, o.Creds, r.URL.Query().Get("code"), s.integrationRedirectURI(), st.Verifier)
 	} else {
 		creds, account, err = signer.SignIn(ctx, o.Client, o.Creds, r.URL.Query().Get("code"), s.integrationRedirectURI())
+	}
+	if err == nil && plugins.IsID(st.Connector) {
+		account, err = plugins.CheckedAccount(account, o.Connector.Definition().Fields, o.Creds, creds)
 	}
 	if err != nil {
 		fail(truncate(err.Error(), 300))

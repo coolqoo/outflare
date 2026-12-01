@@ -20,6 +20,8 @@ import (
 
 const runConnectorPluginJob = "connector_plugin.run"
 
+var errSplitPluginOperation = errors.New("custom operations are unavailable on split connections because provider accounts are assigned to brands individually")
+
 type connectorPluginRun struct {
 	ID          string          `json:"id"`
 	Brand       string          `json:"brand_id"`
@@ -54,25 +56,33 @@ func (s *Server) routesConnectorPluginRuns(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/brands/{brand}/plugin-runs/{id}", s.onBrand(read, s.getPluginRun))
 }
 
-func (s *Server) pluginConnection(ctx context.Context, ws, brand, id string) (connectors.Integration, error) {
+func (s *Server) pluginConnection(ctx context.Context, q connectors.Querier, ws, brand, id string) (connectors.Integration, error) {
 	if s.pluginStore() == nil || !validUUID(id) {
 		return connectors.Integration{}, plugins.ErrNotFound
 	}
-	all, err := s.integrations.List(ctx, s.pool, ws, "")
-	if err != nil {
-		return connectors.Integration{}, err
+	i := connectors.Integration{ID: id}
+	err := q.QueryRow(ctx, `SELECT connector, coalesce(brand_kind,'') FROM integrations i
+		WHERE workspace_id=$1 AND id=$2 AND integration_serves(i,$3) FOR SHARE`, ws, id, brand).Scan(&i.Connector, &i.BrandKind)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return i, plugins.ErrNotFound
+	case err != nil:
+		return i, err
+	case !plugins.IsID(i.Connector):
+		return i, plugins.ErrNotFound
+	case i.BrandKind != connectors.KindBrand && i.BrandKind != connectors.KindShared:
+		return i, errSplitPluginOperation
 	}
-	for _, i := range all {
-		if i.ID == id && plugins.IsID(i.Connector) && i.Serves(brand, all) {
-			return i, nil
-		}
-	}
-	return connectors.Integration{}, plugins.ErrNotFound
+	return i, nil
 }
 
 func (s *Server) listPluginOperations(w http.ResponseWriter, r *http.Request) {
 	ctx, a := r.Context(), accessFrom(r.Context())
-	i, err := s.pluginConnection(ctx, a.WorkspaceID, a.Brand, r.PathValue("id"))
+	i, err := s.pluginConnection(ctx, s.pool, a.WorkspaceID, a.Brand, r.PathValue("id"))
+	if errors.Is(err, errSplitPluginOperation) {
+		writeJSON(w, http.StatusOK, map[string]any{"data": []plugins.Operation{}})
+		return
+	}
 	if err != nil {
 		s.pluginError(w, r, err)
 		return
@@ -99,7 +109,11 @@ func (s *Server) startPluginRun(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	i, err := s.pluginConnection(ctx, a.WorkspaceID, a.Brand, req.Integration)
+	i, err := s.pluginConnection(ctx, s.pool, a.WorkspaceID, a.Brand, req.Integration)
+	if errors.Is(err, errSplitPluginOperation) {
+		writeError(w, r, http.StatusConflict, "not_available", err.Error())
+		return
+	}
 	if err != nil {
 		s.pluginError(w, r, err)
 		return
@@ -214,19 +228,28 @@ func (s *Server) runPluginJob(ctx context.Context, j jobs.Job) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	code, status := "", "succeeded"
-	if err != nil {
-		status = "failed"
-		code = "unavailable"
-		if kind := connectors.KindOf(err); kind != "" {
-			code = "connector_" + kind
-		}
-		if errors.Is(err, plugins.ErrNotFound) {
-			code = "not_found"
-		}
-		track.Fail(ctx, s.log, track.Event{Name: "connector_plugin.run_failed", WorkspaceID: ws, ActorType: "system", Surface: "job"}, code, err)
-	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err == nil {
+			// Allocation can change while the provider request is in flight.
+			// Hold the connection row until the result is committed.
+			_, err = s.pluginConnection(ctx, tx, ws, run.Brand, *run.Integration)
+			if err != nil && !errors.Is(err, plugins.ErrNotFound) && !errors.Is(err, errSplitPluginOperation) {
+				return err
+			}
+		}
+		code, status := "", "succeeded"
+		if err != nil {
+			status, result = "failed", nil
+			switch {
+			case errors.Is(err, plugins.ErrNotFound):
+				code = "not_found"
+			case errors.Is(err, errSplitPluginOperation):
+				code = "not_available"
+			default:
+				code = "connector_" + connectors.KindOf(err)
+			}
+			track.Fail(ctx, s.log, track.Event{Name: "connector_plugin.run_failed", WorkspaceID: ws, ActorType: "system", Surface: "job"}, code, err)
+		}
 		tag, err := tx.Exec(ctx, `UPDATE connector_plugin_runs SET status=$4,result=$5,error_code=NULLIF($6,''),finished_at=now()
 			WHERE workspace_id=$1 AND brand_id=$2 AND id=$3 AND status='queued'`, ws, run.Brand, run.ID, status, result, code)
 		if err != nil || tag.RowsAffected() == 0 {
@@ -240,7 +263,7 @@ func (s *Server) runPluginJob(ctx context.Context, j jobs.Job) error {
 }
 
 func (s *Server) invokePluginRun(ctx context.Context, ws string, run connectorPluginRun) (json.RawMessage, error) {
-	i, err := s.pluginConnection(ctx, ws, run.Brand, *run.Integration)
+	i, err := s.pluginConnection(ctx, s.pool, ws, run.Brand, *run.Integration)
 	if err != nil {
 		return nil, err
 	}

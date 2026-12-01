@@ -7604,6 +7604,7 @@ paths:
       operationId: listConnectorPluginOperations
       tags: [connectors]
       summary: List a connection’s custom operations
+      description: Split connections return an empty list because their provider accounts are assigned to brands individually.
       x-outflare-access: { scope: integrations.read, brand: true }
       responses:
         "200":
@@ -7619,6 +7620,7 @@ paths:
       operationId: runConnectorPluginOperation
       tags: [connectors]
       summary: Queue a custom connector operation
+      description: Requires a brand or shared connection. Split connections cannot run custom operations.
       x-outflare-access: { scope: integrations.manage, brand: true }
       requestBody:
         required: true
@@ -7631,6 +7633,7 @@ paths:
           content:
             application/json:
               schema: { oneOf: [{ $ref: "#/components/schemas/ConnectorPluginRun" }, { $ref: "#/components/schemas/MissionHeld" }] }
+        "409": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
     get:
       operationId: listConnectorPluginRuns

@@ -1168,7 +1168,7 @@ func (s *Server) saveIntegration(ctx context.Context, p *principal, ws string, d
 		case len(share.BrandIDs) > 0:
 			share.Kind = connectors.KindShared
 		default:
-			share.Kind = out.BrandKind
+			share.Kind = def.BrandKind
 		}
 		if share.Kind == connectors.KindBrand && share.BrandID == nil && len(share.BrandIDs) == 0 {
 			if share.BrandID, err = s.onlyBrand(ctx, tx, ws); err != nil {
