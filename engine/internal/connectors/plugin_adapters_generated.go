@@ -172,11 +172,11 @@ func (p pluginAdCreator) DraftKinds() (r0 []string) {
 	return
 }
 func (p pluginAdCreator) CheckDraft(a0 AdDraft) (r0 error) {
-	r0 = p.PluginInvoke(context.Background(), "AdCreator.CheckDraft", []any{a0}, nil, []any{})
+	r0 = p.PluginInvoke(context.Background(), "AdCreator.CheckDraft", []any{pluginAdDraft(a0)}, nil, []any{})
 	return
 }
 func (p pluginAdCreator) CreateAds(a0 context.Context, a1 *Client, a2 Creds, a3 AdAccount, a4 AdDraft) (r0 AdMade, r1 error) {
-	r1 = p.PluginInvoke(a0, "AdCreator.CreateAds", []any{a2, a3, a4}, nil, []any{&r0})
+	r1 = p.PluginInvoke(a0, "AdCreator.CreateAds", []any{a2, a3, pluginAdDraft(a4)}, nil, []any{&r0})
 	return
 }
 func (p pluginAdCreator) GoLive(a0 context.Context, a1 *Client, a2 Creds, a3 AdAccount, a4 AdMade) (r0 error) {

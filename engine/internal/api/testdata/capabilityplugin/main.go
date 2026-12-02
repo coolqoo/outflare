@@ -81,6 +81,8 @@ func merchant(in connectorplugin.Invocation) string {
 		return "one"
 	case "test_merchant_two":
 		return "two"
+	case "test_merchant_three":
+		return "three"
 	}
 	return ""
 }
@@ -100,8 +102,12 @@ func paymentPage(in connectorplugin.Invocation) connectorplugin.Result {
 		value = `{"Charges":[{"ID":"outage-payment","CustomerID":"123","AmountMinor":900,"Currency":"USD","Created":"2026-12-01T12:00:00Z"},{"ID":"historical-payment","CustomerID":"123","AmountMinor":800,"Currency":"USD","Created":"2026-01-01T12:00:00Z"}]}`
 	case in.Method == "PaymentReader.PaymentChanges" && arg == "expired":
 		return connectorplugin.Result{Error: connectorplugin.PaymentCursorExpired}
-	case in.Method == "PaymentReader.PaymentChanges" && account != "" && arg == "example-cursor":
-		value = `{"Cursor":"example-cursor","Charges":[{"ID":"123","CustomerID":"123","AmountMinor":1200,"Currency":"USD","Created":"2026-11-30T12:00:00Z"}],"Refunds":[{"ID":"refund-123","CustomerID":"123","ChargeID":"123","AmountMinor":200,"Currency":"USD","Created":"2026-11-30T13:00:00Z"}]}`
+	case in.Method == "PaymentReader.PaymentChanges" && account == "three" && arg != "" && arg != "example-cursor-three":
+		return connectorplugin.Result{Error: "invalid"}
+	case in.Method == "PaymentReader.PaymentChanges" && account == "three" && arg == "":
+		value = `{"Cursor":"example-cursor-three"}`
+	case in.Method == "PaymentReader.PaymentChanges" && account != "" && (arg == "example-cursor" || arg == "example-cursor-three"):
+		value = `{"Cursor":"` + arg + `","Charges":[{"ID":"123","CustomerID":"123","AmountMinor":1200,"Currency":"USD","Created":"2026-11-30T12:00:00Z"}],"Refunds":[{"ID":"refund-123","CustomerID":"123","ChargeID":"123","AmountMinor":200,"Currency":"USD","Created":"2026-11-30T13:00:00Z"}]}`
 	case in.Method == "PaymentReader.PaymentChanges":
 		value = `{"Cursor":"example-cursor"}`
 	}

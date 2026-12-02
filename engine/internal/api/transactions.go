@@ -185,7 +185,7 @@ func addTransaction(ctx context.Context, tx pgx.Tx, p *principal, ws, brand stri
 	// (findPayment); it is kept as that payment's source_id, so it comes
 	// off the right payment.
 	if n.RefundOf != "" {
-		paid, found, err := findPayment(ctx, tx, ws, brand, n.RefundOf)
+		paid, found, err := findPayment(ctx, tx, ws, brand, n.RefundOf, n.RecordID)
 		if err != nil {
 			return v, false, false, err
 		}
@@ -195,7 +195,7 @@ func addTransaction(ctx context.Context, tx pgx.Tx, p *principal, ws, brand stri
 	}
 	// The same refund already in from an Order Refunded event is that one.
 	if n.Kind == "refund" || n.Kind == "chargeback" {
-		known, err := sameRefund(ctx, tx, brand, n.Source, n.SourceID, n.RefundOf, n.AmountMinor, n.Currency, n.OccurredAt)
+		known, err := sameRefund(ctx, tx, ws, brand, n.Source, n.SourceID, n.RefundOf, n.AmountMinor, n.Currency, n.OccurredAt)
 		if err != nil {
 			return v, false, false, err
 		}

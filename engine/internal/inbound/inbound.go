@@ -283,7 +283,9 @@ func (s *Service) setUp(ctx context.Context, tx pgx.Tx, ws, integrationID, conne
 func (s *Service) Rotate(ctx context.Context, tx pgx.Tx, ws, integrationID string) error {
 	var setup, digest string
 	var remote []string
-	err := tx.QueryRow(ctx, `SELECT setup, remote_ids, COALESCE(plugin_digest,'') FROM connection_hooks WHERE integration_id = $1 AND workspace_id = $2 AND cleanup_job_id IS NULL FOR UPDATE`, integrationID, ws).Scan(&setup, &remote, &digest)
+	err := tx.QueryRow(ctx, `SELECT h.setup,h.remote_ids,COALESCE(h.plugin_digest,(SELECT p.digest FROM connector_plugins p
+		WHERE p.workspace_id=h.workspace_id AND p.connector=h.connector),'') FROM connection_hooks h
+		WHERE h.integration_id=$1 AND h.workspace_id=$2 AND h.cleanup_job_id IS NULL FOR UPDATE`, integrationID, ws).Scan(&setup, &remote, &digest)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotSetUp
 	}
@@ -296,17 +298,23 @@ func (s *Service) Rotate(ctx context.Context, tx pgx.Tx, ws, integrationID strin
 		status = StatusSettingUp
 	}
 	if _, err := tx.Exec(ctx, `UPDATE connection_hooks SET token = $2, token_hash = $3, status = $4, last_error = NULL,
-		remote_ids = CASE WHEN setup = 'auto' THEN '{}' ELSE remote_ids END,
+		remote_ids = CASE WHEN setup = 'auto' AND $5='' THEN '{}' ELSE remote_ids END,
+		plugin_digest = NULLIF($5,''),
 		signing_secrets = CASE WHEN setup = 'auto' THEN NULL ELSE signing_secrets END,
-		rotated_at = now(), updated_at = now() WHERE integration_id = $1`,
-		integrationID, s.Box.Seal([]byte(token), []byte(integrationID)), hashToken(token), status); err != nil {
+		rotated_at = now(), updated_at = now() WHERE integration_id = $1 AND workspace_id=$6`,
+		integrationID, s.Box.Seal([]byte(token), []byte(integrationID)), hashToken(token), status, digest, ws); err != nil {
 		return err
 	}
 	if setup != "auto" {
 		return nil
 	}
+	if digest != "" {
+		// Keep plugin subscriptions on the hook until the provider confirms
+		// deletion so uninstall or disconnect can also retire them.
+		remote = nil
+	}
 	_, err = jobs.Enqueue(ctx, tx, jobs.NewJob{Kind: JobRegister, WorkspaceID: &ws,
-		Payload: registerPayload{IntegrationID: integrationID, Old: remote, OldDigest: digest}, MaxAttempts: 4})
+		Payload: registerPayload{IntegrationID: integrationID, Old: remote}, MaxAttempts: 4})
 	return err
 }
 
@@ -430,22 +438,18 @@ func (s *Service) registerJob(ctx context.Context, job jobs.Job) error {
 	if !ok {
 		return nil
 	}
-	if len(p.Old) > 0 {
+	if len(p.Old) > 0 && p.OldDigest == "" {
 		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		store, plugin := s.Store.Plugins.(*plugins.Store)
-		if plugin && p.OldDigest != "" {
-			err = store.DeleteUninstalledHooks(cctx, ws, o.Integration.Connector, p.OldDigest, o.Client, o.Creds, p.Old)
-		} else {
-			err = r.DeleteHooks(cctx, o.Client, o.Creds, p.Old)
-		}
-		if err != nil {
+		if err := r.DeleteHooks(cctx, o.Client, o.Creds, p.Old); err != nil {
 			s.log().Warn("could not remove the connector's old webhook", "integration", p.IntegrationID, "err", err)
 		}
 		cancel()
 	}
 	var sealed []byte
-	var status string
-	err = s.Pool.QueryRow(ctx, `SELECT token, status FROM connection_hooks WHERE integration_id = $1 AND workspace_id = $2 AND cleanup_job_id IS NULL`, p.IntegrationID, ws).Scan(&sealed, &status)
+	var status, digest string
+	var remote []string
+	err = s.Pool.QueryRow(ctx, `SELECT token,status,COALESCE(plugin_digest,''),remote_ids FROM connection_hooks
+		WHERE integration_id=$1 AND workspace_id=$2 AND cleanup_job_id IS NULL`, p.IntegrationID, ws).Scan(&sealed, &status, &digest, &remote)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && status != StatusSettingUp) {
 		return nil
 	}
@@ -455,6 +459,31 @@ func (s *Service) registerJob(ctx context.Context, job jobs.Job) error {
 	token, err := s.Box.Open(sealed, []byte(p.IntegrationID))
 	if err != nil {
 		return err
+	}
+	if len(remote) == 0 && p.OldDigest != "" {
+		remote, digest = p.Old, p.OldDigest
+	}
+	if digest != "" && len(remote) > 0 {
+		store, ok := s.Store.Plugins.(*plugins.Store)
+		if !ok {
+			return errors.New("connector plugins are unavailable")
+		}
+		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		err := store.DeleteUninstalledHooks(cctx, ws, o.Integration.Connector, digest, o.Client, o.Creds, remote)
+		cancel()
+		if err != nil {
+			if job.Attempt < job.MaxAttempts {
+				return err
+			}
+			return s.registerFailed(ctx, ws, p.IntegrationID, ev, "connector_"+connectors.KindOf(err), err)
+		}
+		// Do not register on an address that changed or was retired during deletion.
+		tag, err := s.Pool.Exec(ctx, `UPDATE connection_hooks SET remote_ids='{}',plugin_digest=NULL
+			WHERE workspace_id=$1 AND integration_id=$2 AND token_hash=$3 AND status='setting_up' AND cleanup_job_id IS NULL`,
+			ws, p.IntegrationID, hashToken(string(token)))
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
 	}
 	hookURL := s.URL(string(token))
 	if hookURL == "" {
@@ -475,7 +504,7 @@ func (s *Service) registerJob(ctx context.Context, job jobs.Job) error {
 		ids[i], keys[i] = h.ID, h.Secret
 	}
 	b, _ := json.Marshal(keys)
-	var digest string
+	digest = ""
 	if plugin, ok := o.Connector.(interface{ PluginVersion() string }); ok {
 		digest = plugin.PluginVersion()
 	}

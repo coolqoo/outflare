@@ -157,6 +157,8 @@ func emit(b *bytes.Buffer, name, method, wire string, f *ast.FuncType) {
 		case v.typ == "*Client":
 		case v.typ == "*http.Request":
 			args = append(args, "pluginHTTPRequest("+v.name+")")
+		case v.typ == "AdDraft":
+			args = append(args, "pluginAdDraft("+v.name+")")
 		case v.typ == "MediaRequest":
 			args = append(args, "pluginMediaRequest("+v.name+")")
 			callbacks = append(callbacks, "connectorplugin.MediaFileCallback:pluginMediaFileReader("+v.name+".Files)")

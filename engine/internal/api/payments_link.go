@@ -123,9 +123,12 @@ func samePayment(ctx context.Context, tx pgx.Tx, ws, brand, source, sourceID, ra
 		WITH matches AS (
 			SELECT id,source,source_id,record_id,amount_minor,currency,occurred_at, CASE
 				WHEN $2 <> '' AND source_id=$2 THEN 4
-				WHEN $2 <> '' AND $3 || ':' || $2 = ANY(copies) THEN 3
-				WHEN $3 IN ('api','events') AND plugin_payment_reference(source,source_id,$2) THEN 2
+				WHEN $2 <> '' AND $3 || ':' || $2 = ANY(copies)
+					AND (NOT plugin_payment_reference(source,source_id,$2) OR $4='' OR record_id IS NULL OR record_id=NULLIF($4,'')::uuid) THEN 3
+				WHEN $3 IN ('api','events') AND plugin_payment_reference(source,source_id,$2)
+					AND ($4='' OR record_id IS NULL OR record_id=NULLIF($4,'')::uuid) THEN 2
 				WHEN $9<>'' AND source IN ('api','events') AND source_id=$9
+					AND ($4='' OR record_id IS NULL OR record_id=NULLIF($4,'')::uuid)
 					AND NOT EXISTS (SELECT 1 FROM unnest(copies) c WHERE starts_with(c,$3 || ':')) THEN 2
 				WHEN $4<>'' AND record_id=NULLIF($4,'')::uuid AND amount_minor=$5 AND currency=$6
 					AND occurred_at BETWEEN $7::timestamptz-$8::interval AND $7::timestamptz+$8::interval
@@ -336,16 +339,18 @@ func countWaitingRefunds(ctx context.Context, tx pgx.Tx, ws, brand, sourceID str
 // another way: the same refund id from another source, or else, from
 // another source, a refund of the same payment of the same amount and
 // currency within paymentWindow. It returns the transaction id, "" when none.
-func sameRefund(ctx context.Context, tx pgx.Tx, brand, source, sourceID, refundOf string, amountMinor int64, currency string, at time.Time) (string, error) {
+func sameRefund(ctx context.Context, tx pgx.Tx, ws, brand, source, sourceID, refundOf string, amountMinor int64, currency string, at time.Time) (string, error) {
 	var id string
 	err := tx.QueryRow(ctx, `
 		SELECT id::text FROM transactions
-		WHERE brand_id = $1 AND kind IN ('refund', 'chargeback') AND source <> $3 AND (
+		WHERE workspace_id=$9 AND brand_id = $1 AND kind IN ('refund', 'chargeback') AND source <> $3 AND (
 			($2 <> '' AND source_id = $2)
+			OR ($4 <> '' AND refund_of = $4 AND plugin_payment_reference(source,source_id,$2))
 			OR ($4 <> '' AND refund_of = $4 AND amount_minor = $5 AND currency = $6
 				AND occurred_at BETWEEN $7::timestamptz - $8::interval AND $7::timestamptz + $8::interval))
-		ORDER BY source_id = $2 DESC, abs(extract(epoch FROM occurred_at - $7::timestamptz)), id LIMIT 1`,
-		brand, sourceID, source, refundOf, amountMinor, currency, at, paymentWindow.String()).Scan(&id)
+		ORDER BY source_id = $2 DESC, plugin_payment_reference(source,source_id,$2) DESC,
+			abs(extract(epoch FROM occurred_at - $7::timestamptz)), id LIMIT 1`,
+		brand, sourceID, source, refundOf, amountMinor, currency, at, paymentWindow.String(), ws).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
@@ -363,7 +368,7 @@ type paidRef struct {
 // transaction id, the order event's messageId (with or without an "order-"
 // style prefix, or the website's "browser:"), so a developer never has to
 // know which one Outflare keeps. ok is false when none matches.
-func findPayment(ctx context.Context, tx pgx.Tx, ws, brand, ref string) (paidRef, bool, error) {
+func findPayment(ctx context.Context, tx pgx.Tx, ws, brand, ref, recordID string) (paidRef, bool, error) {
 	var p paidRef
 	ref = strings.TrimSpace(ref)
 	if ref == "" || len(ref) > 200 {
@@ -371,18 +376,19 @@ func findPayment(ctx context.Context, tx pgx.Tx, ws, brand, ref string) (paidRef
 	}
 	err := tx.QueryRow(ctx, `
 		WITH matches AS (
-		SELECT t.id,t.source_id,t.currency,t.amount_minor,t.created_at,CASE
+		SELECT t.id,t.source_id,t.currency,t.amount_minor,t.created_at,t.record_id,CASE
 			WHEN t.source_id=$3 OR t.id::text=$3 THEN 3
 			WHEN t.source_id=regexp_replace($3, '^(order|payment|purchase|ord)[-_:]', '', 'i')
 			OR EXISTS (SELECT 1 FROM customer_events e WHERE e.workspace_id = $1 AND e.message_id IN ($3, 'browser:' || $3)
 				AND e.brand_id = t.brand_id
 				AND e.properties->>'outflare_payment' IN ('payment:' || t.brand_id::text || ':' || t.source_id,
 				    t.source || ':charge:' || t.source_id, t.source || ':charge:' || t.brand_id::text || ':' || t.source_id)) THEN 2
-			WHEN plugin_payment_reference(t.source,t.source_id,$3) THEN 1 END AS priority
+			WHEN plugin_payment_reference(t.source,t.source_id,$3)
+				AND ($4='' OR t.record_id=NULLIF($4,'')::uuid OR t.record_id IS NULL) THEN 1 END AS priority
 		FROM transactions t WHERE t.workspace_id=$1 AND t.brand_id=$2 AND t.kind='payment'
 		), ranked AS (SELECT *,count(*) FILTER (WHERE priority=1) OVER () AS raw_matches FROM matches WHERE priority IS NOT NULL)
 		SELECT id::text,source_id,currency,amount_minor FROM ranked WHERE priority<>1 OR raw_matches=1
-		ORDER BY priority DESC,created_at,id LIMIT 1`, ws, brand, ref).
+		ORDER BY (id::text=$3) DESC,(record_id=NULLIF($4,'')::uuid) DESC NULLS LAST,priority DESC,created_at,id LIMIT 1`, ws, brand, ref, recordID).
 		Scan(&p.id, &p.sourceID, &p.currency, &p.amountMinor)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, false, nil
@@ -533,7 +539,7 @@ func orderRefund(ctx context.Context, tx pgx.Tx, ws, brand, rec string, props ma
 		return "", err
 	}
 	ref := orderKey(props, "")
-	paid, found, err := findPayment(ctx, tx, ws, brand, ref)
+	paid, found, err := findPayment(ctx, tx, ws, brand, ref, rec)
 	if err != nil {
 		return "", err
 	}
@@ -568,7 +574,7 @@ func orderRefund(ctx context.Context, tx pgx.Tx, ws, brand, rec string, props ma
 		}
 	}
 	// The same refund already sent as a transaction is that one.
-	if known, err := sameRefund(ctx, tx, brand, orderSource, key, refundOf, amount, cur, at); err != nil || known != "" {
+	if known, err := sameRefund(ctx, tx, ws, brand, orderSource, key, refundOf, amount, cur, at); err != nil || known != "" {
 		return known, err
 	}
 	t, _, err := saveTransaction(ctx, tx, nil, ws, brand, newTransaction{RecordID: rec, Kind: "refund", Status: "succeeded", AmountMinor: amount,

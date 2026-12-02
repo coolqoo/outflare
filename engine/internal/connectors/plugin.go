@@ -62,6 +62,14 @@ func pluginHTTPRequest(r *http.Request) pluginRequest {
 	return pluginRequest{r.Method, r.URL.String(), r.Header}
 }
 
+func pluginAdDraft(d AdDraft) any {
+	return struct {
+		AdDraft
+		CampaignID string `json:"campaign_id,omitempty"`
+		AdGroupID  string `json:"ad_group_id,omitempty"`
+	}{d, d.CampaignID, d.AdGroupID}
+}
+
 func pluginMediaRequest(r MediaRequest) any {
 	files := make([]connectorplugin.MediaFile, 0, len(r.Files))
 	for _, f := range r.Files {

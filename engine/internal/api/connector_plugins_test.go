@@ -237,7 +237,7 @@ func TestConnectorPluginHookCleanup(t *testing.T) {
 		t.Cleanup(stop)
 		return stop
 	}
-	startWorker(inbound.JobRegister)
+	stopRegister := startWorker(inbound.JobRegister)
 	waitFor(t, owner, hookPath, func(view map[string]any) bool { return view["status"] == "waiting" })
 	owner.must(200, "DELETE", pluginPath+"?generation=1", nil)
 	owner.must(200, "PATCH", pluginPath, map[string]any{"generation": 2, "status": "enabled"})
@@ -280,6 +280,10 @@ func TestConnectorPluginHookCleanup(t *testing.T) {
 	stopCleanup()
 	v2 := owner.must(201, "POST", base+"/plugins/packages", map[string]string{"upload": base64.StdEncoding.EncodeToString(testPlugin(t, "engine/internal/api/testdata/hookplugin", "1.0.1"))})
 	owner.must(200, "PATCH", pluginPath, map[string]any{"generation": 3, "status": "enabled", "digest": v2["digest"]})
+	stopRegister()
+	if v := owner.must(200, "POST", hookPath+"/rotate", nil); v["status"] != "setting_up" {
+		t.Fatalf("rotate did not queue registration: %v", v)
+	}
 	owner.must(200, "DELETE", pluginPath+"?generation=4", nil)
 	waitForCleanup(`SELECT EXISTS(SELECT 1 FROM connection_hooks h JOIN jobs j ON j.id=h.cleanup_job_id
 		JOIN connector_plugin_packages p ON p.workspace_id=h.workspace_id AND p.digest=j.payload->>'Digest'
@@ -320,6 +324,26 @@ func TestConnectorPluginAdsSync(t *testing.T) {
 	base, plugin, id := connect(ws)
 	otherBase, otherPlugin, _ := connect(other)
 	owner.must(200, "PATCH", otherBase+"/plugins/"+otherPlugin, map[string]any{"generation": 1, "status": "disabled"})
+	o, err := e.integrations.Open(ctx, e.pool, ws, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	creator, ok := connectors.As[connectors.AdCreator](o.Connector)
+	if !ok {
+		t.Fatal("plugin does not expose AdCreator")
+	}
+	for _, draft := range []connectors.AdDraft{
+		{Kind: connectors.DraftAd, Name: "Example draft", AdGroupID: "example-ad-group"},
+		{Kind: connectors.DraftAdGroup, Name: "Example draft", CampaignID: "example-campaign"},
+	} {
+		if err := creator.CheckDraft(draft); err != nil {
+			t.Fatalf("checking %s did not receive the parent: %v", draft.Kind, err)
+		}
+		made, err := creator.CreateAds(ctx, o.Client, o.Creds, connectors.AdAccount{}, draft)
+		if err != nil || made.AdGroupID != draft.AdGroupID || made.CampaignID != draft.CampaignID {
+			t.Fatalf("creating %s did not receive the parent: %+v %v", draft.Kind, made, err)
+		}
+	}
 
 	if err := e.ads.QueueDue(ctx); err != nil {
 		t.Fatal(err)
@@ -597,6 +621,21 @@ func TestConnectorPluginPaymentsBudgetAndMedia(t *testing.T) {
 	if duplicate["source_id"] != paymentID {
 		t.Fatalf("API did not match the plugin's raw payment reference: %v", duplicate)
 	}
+	var otherBuyer string
+	if err := e.pool.QueryRow(ctx, `SELECT record_id FROM transactions WHERE workspace_id=$1 AND brand_id=$2 AND source=$3 AND kind='payment'
+		AND source_id LIKE '%:id:123' AND record_id<>$4`, ws, other, plugin, recordID).Scan(&otherBuyer); err != nil {
+		t.Fatal(err)
+	}
+	distinct := owner.must(201, "POST", transactions, map[string]any{"kind": "payment", "record_id": otherBuyer,
+		"source_id": "outage-payment", "amount_minor": 700, "currency": "USD"})
+	if distinct["record_id"] != otherBuyer {
+		t.Fatalf("another buyer's same-number payment was matched: %v", distinct)
+	}
+	lateRefund := owner.must(200, "POST", transactions, map[string]any{"kind": "refund", "record_id": recordID,
+		"source_id": "refund-123", "refund_of": "123", "amount_minor": 200, "currency": "USD", "occurred_at": "2026-12-01T14:00:00Z"})
+	if lateRefund["source"] != plugin {
+		t.Fatalf("a late API report double-counted the plugin refund: %v", lateRefund)
+	}
 	refund := owner.must(201, "POST", transactions, map[string]any{"kind": "refund", "record_id": recordID,
 		"source_id": "outage-partial-refund", "refund_of": "outage-payment", "amount_minor": 300, "currency": "USD"})
 	if refund["refund_of"] != paymentID {
@@ -612,6 +651,14 @@ func TestConnectorPluginPaymentsBudgetAndMedia(t *testing.T) {
 	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM customer_events WHERE workspace_id=$1 AND brand_id=$2 AND source=$3
 		AND name='payment.succeeded' AND properties->>'payment_id'='123'`, ws, other, plugin).Scan(&repeat); err != nil || repeat != 2 {
 		t.Fatalf("reconnecting the same merchant produced %d same-ID events: %v", repeat, err)
+	}
+	owner.must(200, "PATCH", base+"/integrations/"+reconnected, map[string]any{"credentials": map[string]string{"api_key": "test_merchant_three"}})
+	if err := e.srv.SyncPayments(ctx, ws, reconnected); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.pool.QueryRow(ctx, `SELECT count(*),count(DISTINCT record_id) FROM transactions WHERE workspace_id=$1 AND brand_id=$2
+		AND source=$3 AND kind='payment' AND source_id LIKE '%:id:123'`, ws, other, plugin).Scan(&repeat, &records); err != nil || repeat != 3 || records != 3 {
+		t.Fatalf("replacing the key did not isolate all three merchants: payments=%d buyers=%d error=%v", repeat, records, err)
 	}
 }
 

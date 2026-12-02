@@ -32,6 +32,27 @@ func handle(in connectorplugin.Invocation) connectorplugin.Result {
 		value, _ = json.Marshal([]map[string]any{{"campaign_id": "example-campaign", "date": lastDay, "spend_micros": 1000000}})
 	case "AdChangeReader.AdChangeEvents":
 		value = json.RawMessage(`[{"id":"example-change","at":"2026-11-30T12:00:00Z","resource_type":"CAMPAIGN","operation":"UPDATE","campaign_id":"example-campaign"}]`)
+	case "AdCreator.DraftKinds":
+		value = json.RawMessage(`["ad","ad_group"]`)
+	case "AdCreator.CheckDraft", "AdCreator.CreateAds":
+		var draft struct {
+			Kind       string `json:"kind"`
+			Name       string `json:"name"`
+			CampaignID string `json:"campaign_id"`
+			AdGroupID  string `json:"ad_group_id"`
+		}
+		if len(in.Args) == 0 || json.Unmarshal(in.Args[len(in.Args)-1], &draft) != nil || draft.Name != "Example draft" {
+			return connectorplugin.Result{Error: "invalid"}
+		}
+		if !((draft.Kind == "ad" && draft.AdGroupID == "example-ad-group") || (draft.Kind == "ad_group" && draft.CampaignID == "example-campaign")) {
+			return connectorplugin.Result{Error: "invalid"}
+		}
+		if in.Method == "AdCreator.CheckDraft" {
+			return connectorplugin.Result{}
+		}
+		value, _ = json.Marshal(map[string]string{"ad_id": "example-ad", "ad_group_id": draft.AdGroupID, "campaign_id": draft.CampaignID})
+	case "AdCreator.GoLive":
+		return connectorplugin.Result{}
 	default:
 		return connectorplugin.Result{Error: "invalid"}
 	}

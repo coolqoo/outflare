@@ -62,6 +62,8 @@ Each payment connection needs one brand. In a multi-brand workspace, assign it t
 
 CRM meeting and reply methods work on the connected account. In a workspace with multiple brands, assign the connection to a brand or explicitly share it with the brands it serves.
 
+An `AdCreator` draft includes the selected platform parent as `ad_group_id` for an ad or `campaign_id` for an ad group. Use those IDs in both `CheckDraft` and `CreateAds`.
+
 A media request with references includes a `files` array. Each entry has `as`, `name`, `content_type`, and `size` in bytes. During `MediaGenerator.StartMedia` and `MediaGenerator.FetchMedia`, use `connectorplugin.ReadMediaFile(index, offset, length)` to read a chunk of up to 4 MiB. For other languages, call the `media_file` host callback with those three integers and decode its Base64 result. Stream files in chunks to stay within guest memory limits.
 
 Return `{"values":[...]}` with every non-error return value in order. Return `{"error":"auth"}`, `quota`, `unavailable` or `invalid` for failures. The host maps these codes to its own messages. Return typed provider data as documented for the connector interface, and strip credentials from all display fields.

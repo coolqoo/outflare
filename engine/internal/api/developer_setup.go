@@ -430,7 +430,7 @@ func (s *Server) linkRefund(w http.ResponseWriter, r *http.Request) {
 		if kind != "refund" && kind != "chargeback" {
 			return errInvalid("only a refund or chargeback gives a payment back")
 		}
-		paid, found, err := findPayment(ctx, tx, a.WorkspaceID, a.Brand, in.Payment)
+		paid, found, err := findPayment(ctx, tx, a.WorkspaceID, a.Brand, in.Payment, "")
 		if err != nil {
 			return err
 		}
