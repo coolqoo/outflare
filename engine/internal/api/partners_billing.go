@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/outflareai/outflare/engine/internal/connectors"
+	"github.com/outflareai/outflare/engine/internal/connectors/plugins"
 	"github.com/outflareai/outflare/engine/internal/jobs"
 	"github.com/outflareai/outflare/engine/internal/track"
 )
@@ -187,6 +188,9 @@ func (s *Server) partnerBillingConversionJob(ctx context.Context, job jobs.Job) 
 		amount := c.AmountMinor
 		in := conversionInput{Type: c.Type, Program: p, RecordID: c.RecordID, ExternalID: c.ExternalID, RefundOf: c.RefundOf,
 			AmountCents: &amount, Currency: c.Currency, OccurredAt: &at, linkedPaymentID: c.LinkedPaymentID}
+		if plugins.IsID(c.Provider) {
+			in.billingPlugin, in.billingBrand = c.Provider, c.Brand
+		}
 		if err := in.check(time.Now()); err != nil {
 			// Too old or malformed for a conversion: nothing to retry.
 			s.log.WarnContext(ctx, "partners: billing payment not taken", "workspace_id", ws, "program_id", p, "err", err)

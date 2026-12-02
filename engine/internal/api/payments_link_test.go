@@ -31,6 +31,16 @@ func TestPluginPaymentRawIDMatchesPurchase(t *testing.T) {
 			t.Fatalf("payment of %d paired with the wrong merchant: %v", amount, posted)
 		}
 	}
+	if _, err := e.pool.Exec(ctx, `INSERT INTO transactions (workspace_id,brand_id,record_id,kind,amount_minor,currency,brand_currency,source,source_id,occurred_at)
+		VALUES ($1,$2,$3,'payment',1200,'USD','USD','plugin_example__billing','1f0a8760-1e3d-4fb6-ae10-e595deec60c0:id:456',now()-interval '7 days')`,
+		ws, brand, buyer); err != nil {
+		t.Fatal(err)
+	}
+	posted := owner.must(201, "POST", base+"/transactions", map[string]any{"kind": "payment", "record_id": buyer,
+		"source_id": "456", "amount_minor": 3000, "currency": "USD"})
+	if posted["source_id"] != "456" || posted["amount_minor"] != float64(3000) {
+		t.Fatalf("new merchant payment was lost: %v", posted)
+	}
 }
 
 func TestPluginPaymentOrderIgnoresOlderRawReference(t *testing.T) {
@@ -75,6 +85,43 @@ func TestPluginPaymentOrderIgnoresOlderRawReference(t *testing.T) {
 	if err := e.pool.QueryRow(ctx, `SELECT source_id FROM transactions WHERE workspace_id=$1 AND brand_id=$2 AND product_id=$3`,
 		ws, brand, product).Scan(&productPayment); err != nil || productPayment != "2e4e7b56-c281-4c6e-bb65-4045cf535c11:id:123" {
 		t.Fatalf("product was assigned to the wrong payment: %s, %v", productPayment, err)
+	}
+}
+
+func TestPluginPaymentMergesDelayedOrderWithoutTimestamp(t *testing.T) {
+	e := freshEnv(t)
+	owner, ws := setupOwner(t, e.h)
+	ctx := t.Context()
+	const buyerID = "example-delayed-buyer"
+	const provider = "plugin_example__billing"
+	const payment = "1f0a8760-1e3d-4fb6-ae10-e595deec60c0:id:123"
+	events := "/v1/workspaces/" + ws + "/customer-events"
+	owner.must(200, "POST", events, map[string]any{"type": "identify", "userId": buyerID})
+	var buyer, brand string
+	if err := e.pool.QueryRow(ctx, `SELECT record_id,brand_id FROM record_identities
+		WHERE workspace_id=$1 AND namespace='user_id' AND value=$2`, ws, buyerID).Scan(&buyer, &brand); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.pool.Exec(ctx, `INSERT INTO transactions (workspace_id,brand_id,record_id,kind,amount_minor,currency,brand_currency,source,source_id,occurred_at)
+		VALUES ($1,$2,$3,'payment',5000,'USD','USD',$4,$5,now()-interval '30 minutes')`, ws, brand, buyer, provider, payment); err != nil {
+		t.Fatal(err)
+	}
+	message := provider + ":charge:" + brand + ":" + payment
+	if _, err := e.pool.Exec(ctx, `INSERT INTO customer_events (workspace_id,brand_id,record_id,kind,name,source,message_id,properties,occurred_at)
+		VALUES ($1,$2,$3,'track','payment.succeeded',$4,$5,'{"payment_id":"123","amount_minor":5000,"currency":"USD"}',now()-interval '30 minutes')`,
+		ws, brand, buyer, provider, message); err != nil {
+		t.Fatal(err)
+	}
+	owner.must(200, "POST", events, map[string]any{"type": "track", "userId": buyerID, "event": "Order Completed", "messageId": "example-delayed-order",
+		"properties": map[string]any{"payment_id": "123", "revenue": 50, "currency": "USD"}})
+	var link string
+	var payments, revenue int
+	if err := e.pool.QueryRow(ctx, `SELECT properties->>'outflare_payment',
+		(SELECT count(*) FROM transactions WHERE workspace_id=$1 AND brand_id=$2 AND kind='payment'),
+		(SELECT sum((properties->>'amount_minor')::int) FROM customer_events WHERE workspace_id=$1 AND brand_id=$2 AND name='payment.succeeded')
+		FROM customer_events WHERE workspace_id=$1 AND brand_id=$2 AND message_id='example-delayed-order'`, ws, brand).
+		Scan(&link, &payments, &revenue); err != nil || link != message || payments != 1 || revenue != 5000 {
+		t.Fatalf("order linked to %q with %d payments and %d cents revenue: %v", link, payments, revenue, err)
 	}
 }
 

@@ -125,9 +125,10 @@ type knownPayment struct {
 
 // samePayment finds the brand's payment transaction that is the payment
 // described: the one with the same source id from any source, or else, from
-// another source, the same person's of the same amount and currency within
-// paymentWindow that has no copy from source yet (copies), or has this one.
-// ok is false when there is none.
+// another source, a compatible merchant reference, or the same person's of
+// the same amount and currency within paymentWindow that has no copy from
+// source yet. Time disambiguates merchant references shared by several
+// payments. ok is false when there is none.
 func samePayment(ctx context.Context, tx pgx.Tx, ws, brand, source, sourceID, rawID, recordID string, amountMinor int64, currency string, at time.Time) (knownPayment, bool, error) {
 	var k knownPayment
 	err := tx.QueryRow(ctx, `
@@ -142,12 +143,10 @@ func samePayment(ctx context.Context, tx pgx.Tx, ws, brand, source, sourceID, ra
 					 AND occurred_at BETWEEN $7::timestamptz-$8::interval AND $7::timestamptz+$8::interval)) THEN 3
 				WHEN $3 IN ('api','events') AND plugin_payment_reference(source,source_id,$2)
 					AND ($4='' OR record_id IS NULL OR record_id=NULLIF($4,'')::uuid)
-					AND ($3<>'events' OR (amount_minor=$5 AND currency=$6
-					 AND occurred_at BETWEEN $7::timestamptz-$8::interval AND $7::timestamptz+$8::interval)) THEN 2
+					AND amount_minor=$5 AND currency=$6 THEN 2
 				WHEN $9<>'' AND source IN ('api','events') AND source_id=$9
 					AND ($4='' OR record_id IS NULL OR record_id=NULLIF($4,'')::uuid)
-					AND (source<>'events' OR (amount_minor=$5 AND currency=$6
-					 AND occurred_at BETWEEN $7::timestamptz-$8::interval AND $7::timestamptz+$8::interval))
+					AND amount_minor=$5 AND currency=$6
 					AND NOT EXISTS (SELECT 1 FROM unnest(copies) c WHERE starts_with(c,$3 || ':')) THEN 2
 				WHEN $4<>'' AND record_id=NULLIF($4,'')::uuid AND amount_minor=$5 AND currency=$6
 					AND occurred_at BETWEEN $7::timestamptz-$8::interval AND $7::timestamptz+$8::interval

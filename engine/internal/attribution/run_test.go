@@ -182,6 +182,46 @@ func TestTickCreditsConversions(t *testing.T) {
 	}
 }
 
+func TestTickCreditsPluginPaymentRefundOnOriginalChannel(t *testing.T) {
+	pool := testPool(t)
+	ctx := t.Context()
+	q := func(sql string, args ...any) string {
+		t.Helper()
+		var id string
+		if err := pool.QueryRow(ctx, sql, args...).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	ws := q(`INSERT INTO workspaces (name, slug) VALUES ('Example attribution', 'at-' || substr(gen_random_uuid()::text, 1, 8)) RETURNING id::text`)
+	brand := q(`INSERT INTO brands (workspace_id,name,handle) VALUES ($1,'Example','example') RETURNING id::text`, ws)
+	rec := q(`INSERT INTO records (workspace_id,brand_id,record_type,name) VALUES ($1,$2,'person','Example buyer') RETURNING id::text`, ws, brand)
+	now := time.Now()
+	q(`INSERT INTO site_sessions (workspace_id,brand_id,record_id,anonymous_id,started_at,landing_url,referrer_host)
+		VALUES ($1,$2,$3,'anon-search',$4,'https://shop.example/','www.google.com') RETURNING id::text`, ws, brand, rec, now.Add(-2*time.Hour))
+	const provider = "plugin_example__billing"
+	const scoped = "1f0a8760-1e3d-4fb6-ae10-e595deec60c0:id:123"
+	q(`INSERT INTO customer_events (workspace_id,brand_id,record_id,kind,name,source,message_id,properties,occurred_at)
+		VALUES ($1,$2,$3,'track','payment.succeeded',$4,$5,$6,$7) RETURNING id::text`, ws, brand, rec, provider, provider+":charge:"+brand+":"+scoped,
+		map[string]any{"payment_id": "123", "payment_source_id": scoped, "amount_minor": 10000, "currency": "USD"}, now.Add(-time.Hour))
+	q(`INSERT INTO site_sessions (workspace_id,brand_id,record_id,anonymous_id,started_at,landing_url,click_ids)
+		VALUES ($1,$2,$3,'anon-ad',$4,'https://shop.example/','{"gclid":"test-gclid"}') RETURNING id::text`, ws, brand, rec, now.Add(-40*time.Minute))
+	refund := q(`INSERT INTO customer_events (workspace_id,brand_id,record_id,kind,name,source,properties,occurred_at)
+		VALUES ($1,$2,$3,'track','payment.refunded','api','{"payment_id":"123","amount_minor":2000,"currency":"USD"}',$4) RETURNING id::text`,
+		ws, brand, rec, now.Add(-30*time.Minute))
+	r := &Runner{Pool: pool, Log: slog.New(slog.DiscardHandler), Settle: time.Minute}
+	if _, _, err := r.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var channel string
+	var value int64
+	if err := pool.QueryRow(ctx, `SELECT c.channel,a.value_minor FROM attribution_credits c
+		JOIN attribution_conversions a ON a.event_id=c.event_id WHERE c.event_id=$1 AND c.model=$2`, refund, LastNonDirect).
+		Scan(&channel, &value); err != nil || channel != "seo" || value != -2000 {
+		t.Fatalf("refund credited %d to %q, want -2000 to seo: %v", value, channel, err)
+	}
+}
+
 // TestTickCreditsPerBrand: a brand's conversion definition counts only its
 // own brand's events, and only that brand's visits get the credit.
 func TestTickCreditsPerBrand(t *testing.T) {

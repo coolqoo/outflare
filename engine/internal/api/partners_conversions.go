@@ -76,6 +76,8 @@ type conversionInput struct {
 	at      time.Time
 	// A billing job knows when its payment already lives under a first-party ID.
 	linkedPaymentID string
+	billingPlugin   string
+	billingBrand    string
 }
 
 func (in *conversionInput) check(now time.Time) error {
@@ -422,7 +424,7 @@ func (c *conversionRun) audit(ctx context.Context, action, targetType, id string
 
 // recordPartnerConversion records a conversion and the rewards it earns.
 func (s *Server) recordPartnerConversion(ctx context.Context, ws string, p *principal, in conversionInput, source string) (conversionResult, error) {
-	c := &conversionRun{s: s, p: p, ws: ws, in: in, source: source, res: conversionResult{Rewards: []partnerRewardView{}}}
+	c := &conversionRun{s: s, p: p, ws: ws, in: in, source: source, brand: in.billingBrand, res: conversionResult{Rewards: []partnerRewardView{}}}
 	if a := accessFrom(ctx); a != nil {
 		c.brand = a.Brand
 	}
@@ -684,11 +686,17 @@ func (c *conversionRun) existingReferral(ctx context.Context, rec, program strin
 	return &f, nil
 }
 
-// pluginConversionID resolves a merchant's raw reference against billing
-// conversions backed by a plugin event. The event also covers backfilled
-// payments, which are absent from the transaction ledger.
-func (c *conversionRun) pluginConversionID(ctx context.Context, kind, program, rec, saleID, rawID string) (string, error) {
-	if rawID == "" || (c.source != "api" && c.source != "postback") {
+// pluginConversionAlias finds a conversion reported by the other source.
+// The plugin's billing event links the raw and merchant-scoped references,
+// including for backfilled payments with no ledger entry.
+func (c *conversionRun) pluginConversionAlias(ctx context.Context, kind, program, rec, saleID, reference string) (string, error) {
+	if reference == "" {
+		return "", nil
+	}
+	if c.in.billingPlugin != "" && c.brand != "" {
+		return c.reportedPluginConversionID(ctx, kind, program, rec, saleID, reference)
+	}
+	if c.source != "api" && c.source != "postback" {
 		return "", nil
 	}
 	event, slot, property := evPaymentSucceeded, "charge", "payment_id"
@@ -708,7 +716,7 @@ func (c *conversionRun) pluginConversionID(ctx context.Context, kind, program, r
 			AND e.message_id IN (e.source || ':' || $10 || ':' || v.brand_id || ':' || v.external_id,
 				e.source || ':' || $10 || ':' || v.brand_id || ':' || plugin_refund_key(v.external_id)))
 		ORDER BY v.external_id,v.created_at DESC,v.id DESC
-		LIMIT 2`, c.ws, c.brand, program, rec, saleID, kind, rawID, event, property, slot)
+		LIMIT 2`, c.ws, c.brand, program, rec, saleID, kind, reference, event, property, slot)
 	if err != nil {
 		return "", err
 	}
@@ -720,6 +728,36 @@ func (c *conversionRun) pluginConversionID(ctx context.Context, kind, program, r
 		return "", errInvalid("several merchants use this conversion reference; use its full external_id")
 	}
 	return ids[0], nil
+}
+
+// reportedPluginConversionID finds a first-party conversion for a plugin
+// job. The billing event ties the scoped job ID to the merchant's raw ID,
+// including jobs queued before this lookup and payments from backfill.
+func (c *conversionRun) reportedPluginConversionID(ctx context.Context, kind, program, rec, saleID, scopedID string) (string, error) {
+	event, slot, property := evPaymentSucceeded, "charge", "payment_id"
+	if kind == "refund" {
+		event, slot, property = evPaymentRefunded, "refund", "refund_id"
+	}
+	var id string
+	err := c.tx.QueryRow(ctx, `SELECT v.id::text FROM partner_conversions v
+		JOIN customer_events e ON e.workspace_id=v.workspace_id AND e.brand_id=v.brand_id AND e.record_id=v.record_id
+		WHERE v.workspace_id=$1 AND v.brand_id=$2 AND v.program_id=$3 AND v.record_id=$4
+		AND v.type=$5 AND v.source IN ('api','postback') AND v.refund_of IS NOT DISTINCT FROM NULLIF($6,'')::uuid
+		AND v.external_id<>'' AND v.external_id=e.properties->>($7::text)
+		AND e.name=$8 AND e.source=$9
+		AND e.message_id IN ($9 || ':' || $10 || ':' || v.brand_id || ':' || $11,
+			$9 || ':' || $10 || ':' || v.brand_id || ':' || plugin_refund_key($11))
+		AND ($5='refund' OR (v.amount_cents::text=e.properties->>'amount_minor' AND v.currency=upper(e.properties->>'currency')
+			AND NOT EXISTS (SELECT 1 FROM customer_events other
+				WHERE other.workspace_id=e.workspace_id AND other.brand_id=e.brand_id AND other.record_id=e.record_id
+				AND other.name=e.name AND left(other.source,7)='plugin_' AND other.message_id<>e.message_id
+				AND other.properties->>'payment_id'=v.external_id AND other.properties->>'amount_minor'=v.amount_cents::text
+				AND upper(other.properties->>'currency')=v.currency)))`,
+		c.ws, c.brand, program, rec, kind, saleID, property, event, c.in.billingPlugin, slot, scopedID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
 }
 
 func (c *conversionRun) leadOrSale(ctx context.Context) error {
@@ -763,10 +801,9 @@ func (c *conversionRun) leadOrSale(ctx context.Context) error {
 	if m != nil {
 		c.res.programID = m.programID
 	}
-	if m != nil && in.Type == "sale" && in.ExternalID != "" && (c.source == "api" || c.source == "postback") {
-		// Skip replaying the customer payment when this program already credited
-		// the plugin's copy, including payments that came in during backfill.
-		id, err := c.pluginConversionID(ctx, "sale", m.programID, rec, "", in.ExternalID)
+	if m != nil && in.Type == "sale" && in.ExternalID != "" {
+		// The first report to credit this sale keeps its ID, whichever way it came in.
+		id, err := c.pluginConversionAlias(ctx, "sale", m.programID, rec, "", in.ExternalID)
 		if err != nil {
 			return err
 		}
@@ -1055,13 +1092,13 @@ func (c *conversionRun) refund(ctx context.Context) error {
 			AND ($5='' OR v.brand_id=NULLIF($5,'')::uuid) FOR UPDATE OF v`, c.ws, in.linkedPaymentID, c.program, in.RecordID, c.brand))
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		id, aliasErr := c.pluginConversionID(ctx, "sale", c.program, in.RecordID, "", in.RefundOf)
+		id, aliasErr := c.pluginConversionAlias(ctx, "sale", c.program, in.RecordID, "", in.RefundOf)
 		if aliasErr != nil {
 			return aliasErr
 		}
 		if id != "" {
 			sale, err = scanPartnerConversion(tx.QueryRow(ctx, partnerConversionSelect+`
-				WHERE v.workspace_id=$1 AND v.id=$2 FOR UPDATE OF v`, c.ws, id))
+				WHERE v.workspace_id=$1 AND v.id=$2 AND ($3='' OR v.brand_id=NULLIF($3,'')::uuid) FOR UPDATE OF v`, c.ws, id, c.brand))
 		}
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1090,7 +1127,7 @@ func (c *conversionRun) refund(ctx context.Context) error {
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		id, err := c.pluginConversionID(ctx, "refund", sale.ProgramID, sale.RecordID, sale.ID, in.ExternalID)
+		id, err := c.pluginConversionAlias(ctx, "refund", sale.ProgramID, sale.RecordID, sale.ID, in.ExternalID)
 		if err != nil {
 			return err
 		}

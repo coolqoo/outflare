@@ -387,7 +387,7 @@ func (r *Runner) creditBatch(ctx context.Context, ws, brand string, names []stri
 				}
 			}
 			if c.name == "payment.refunded" {
-				done, err := creditRefund(ctx, tx, ws, c)
+				done, waiting, err := creditRefund(ctx, tx, ws, c)
 				if err != nil {
 					return err
 				}
@@ -395,15 +395,6 @@ func (r *Runner) creditBatch(ctx context.Context, ws, brand string, names []stri
 					n++
 					refunds++
 					continue
-				}
-				// Its payment is waiting to be credited: try again later.
-				var waiting bool
-				if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM customer_events o
-					JOIN customer_events f ON f.workspace_id=o.workspace_id AND f.id=$2
-					WHERE o.workspace_id=$1 AND o.name='payment.succeeded'
-					AND billing_event_payment_key(o)=billing_event_payment_key(f)
-					AND COALESCE(o.brand_id,outflare_first_brand(o.workspace_id)) IS NOT DISTINCT FROM $3::uuid)`, ws, c.id, c.brandID).Scan(&waiting); err != nil {
-					return err
 				}
 				if waiting {
 					continue
@@ -428,33 +419,47 @@ func (r *Runner) creditBatch(ctx context.Context, ws, brand string, names []stri
 }
 
 // creditRefund gives a refund the same credits as the payment it refunds,
-// so revenue per channel is net of refunds. It reports false when that
-// payment has no credits yet.
-func creditRefund(ctx context.Context, tx pgx.Tx, ws string, c conversion) (bool, error) {
+// so revenue per channel is net of refunds. A known payment without credits
+// waits for the next run. Full keys win over unambiguous merchant references.
+func creditRefund(ctx context.Context, tx pgx.Tx, ws string, c conversion) (done, waiting bool, err error) {
 	var orig string
-	err := tx.QueryRow(ctx, `SELECT a.event_id::text FROM attribution_conversions a
-		JOIN customer_events o ON o.workspace_id=a.workspace_id AND o.id=a.event_id
-		JOIN customer_events f ON f.workspace_id=a.workspace_id AND f.id=$2
-		WHERE a.workspace_id=$1 AND o.name='payment.succeeded' AND a.brand_id IS NOT DISTINCT FROM $3::uuid
-		  AND billing_event_payment_key(o)=billing_event_payment_key(f) LIMIT 1`, ws, c.id, c.brandID).Scan(&orig)
+	var credited bool
+	err = tx.QueryRow(ctx, `WITH candidates AS (
+		SELECT o.id, a.event_id IS NOT NULL AS credited, k.payment_key=k.refund_key AS exact
+		FROM customer_events f JOIN customer_events o ON o.workspace_id=f.workspace_id AND o.name='payment.succeeded'
+		LEFT JOIN attribution_conversions a ON a.workspace_id=o.workspace_id AND a.event_id=o.id
+			AND a.brand_id IS NOT DISTINCT FROM $3::uuid
+		CROSS JOIN LATERAL (SELECT billing_event_payment_key(o) AS payment_key, billing_event_payment_key(f) AS refund_key) k
+		WHERE f.workspace_id=$1 AND f.id=$2
+		AND COALESCE(o.brand_id,outflare_first_brand(o.workspace_id)) IS NOT DISTINCT FROM $3::uuid
+		AND (k.payment_key=k.refund_key OR (left(f.source,7)<>'plugin_' AND left(o.source,7)='plugin_'
+			AND k.refund_key=o.properties->>'payment_id' AND (f.record_id IS NULL OR o.record_id=f.record_id)))
+	), ranked AS (
+		SELECT *, count(*) FILTER (WHERE NOT exact) OVER () AS aliases FROM candidates
+	)
+	SELECT id::text, credited FROM ranked WHERE exact OR aliases=1
+	ORDER BY exact DESC, credited DESC, id LIMIT 1`, ws, c.id, c.brandID).Scan(&orig, &credited)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return false, false, nil
 	}
 	if err != nil {
-		return false, err
+		return false, false, err
+	}
+	if !credited {
+		return false, true, nil
 	}
 	value, cur := c.value()
 	if _, err := tx.Exec(ctx, `INSERT INTO attribution_conversions (event_id, workspace_id, record_id, brand_id, name, occurred_at, value_minor, currency, touches, matched_by)
 		SELECT $1, $2, $3, COALESCE($4::uuid, outflare_first_brand($2)), $5, $6, $7, CASE WHEN $8 = '' THEN a.currency ELSE $8 END, a.touches, a.matched_by
 		FROM attribution_conversions a WHERE a.event_id = $9`,
 		c.id, ws, c.recordID, c.brandID, c.name, c.at, value, cur, orig); err != nil {
-		return false, err
+		return false, false, err
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO attribution_credits (event_id, workspace_id, model, position, session_id, touch_at, channel, source, campaign,
 			tracking_campaign_id, tag_method, weight)
 		SELECT $1, workspace_id, model, position, session_id, touch_at, channel, source, campaign, tracking_campaign_id, tag_method, weight
 		FROM attribution_credits WHERE event_id = $2`, c.id, orig)
-	return err == nil, err
+	return err == nil, false, err
 }
 
 // credit matches a conversion to the visits before it and stores its
