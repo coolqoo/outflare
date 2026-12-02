@@ -127,7 +127,8 @@ func samePayment(ctx context.Context, tx pgx.Tx, ws, brand, source, sourceID, ra
 				WHEN $2 <> '' AND source_id=$2 THEN 4
 				WHEN $2 <> '' AND $3 || ':' || $2 = ANY(copies)
 					AND (NOT plugin_payment_reference(source,source_id,$2) OR (amount_minor=$5 AND currency=$6
-					 AND ($4='' OR record_id IS NULL OR record_id=NULLIF($4,'')::uuid))) THEN 3
+					 AND ($4='' OR record_id IS NULL OR record_id=NULLIF($4,'')::uuid)
+					 AND occurred_at BETWEEN $7::timestamptz-$8::interval AND $7::timestamptz+$8::interval)) THEN 3
 				WHEN $3 IN ('api','events') AND plugin_payment_reference(source,source_id,$2)
 					AND ($4='' OR record_id IS NULL OR record_id=NULLIF($4,'')::uuid) THEN 2
 				WHEN $9<>'' AND source IN ('api','events') AND source_id=$9
@@ -217,8 +218,8 @@ func countPayment(ctx context.Context, tx pgx.Tx, ws string, t transactionView) 
 		// Developer setup's refunds to match.
 		var known bool
 		if t.RefundOf != nil {
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transactions WHERE brand_id = $1 AND kind = 'payment' AND source_id = $2)`,
-				t.BrandID, *t.RefundOf).Scan(&known); err != nil {
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transactions WHERE workspace_id=$1 AND brand_id=$2 AND kind='payment' AND source_id=$3)`,
+				ws, t.BrandID, *t.RefundOf).Scan(&known); err != nil {
 				return "", err
 			}
 		}
@@ -309,13 +310,39 @@ func notePaymentTrouble(ctx context.Context, tx pgx.Tx, ws string, t transaction
 	return err
 }
 
+// linkUnresolvedRefund resolves the stored reference on retry without
+// changing a refund that already points to a ledger payment.
+func linkUnresolvedRefund(ctx context.Context, tx pgx.Tx, p *principal, ws string, t *transactionView) error {
+	if t.RefundOf == nil {
+		return nil
+	}
+	ref := *t.RefundOf
+	paid, found, err := findPayment(ctx, tx, ws, t.BrandID, ref, deref(t.RecordID))
+	if err != nil || !found || paid.sourceID == ref {
+		return err
+	}
+	err = tx.QueryRow(ctx, `UPDATE transactions t SET refund_of=$5,updated_at=now()
+		WHERE t.workspace_id=$1 AND t.brand_id=$2 AND t.id=$3 AND t.refund_of=$4
+		AND NOT EXISTS (SELECT 1 FROM transactions o WHERE o.workspace_id=t.workspace_id AND o.brand_id=t.brand_id
+			AND o.kind='payment' AND o.source_id=t.refund_of)
+		RETURNING t.updated_at`, ws, t.BrandID, t.ID, ref, paid.sourceID).Scan(&t.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	t.RefundOf = &paid.sourceID
+	return record(ctx, tx, p, ws, "transaction.refund_linked", "transaction", t.ID,
+		map[string]any{"brand_id": t.BrandID, "payment_id": paid.id, "refund_of": paid.sourceID, "from_refund_of": ref})
+}
+
 // countWaitingRefunds counts the brand's refunds of the payment with
-// sourceID that were waiting for it. Counting is idempotent, so one
-// already counted stores nothing.
+// sourceID that were waiting for it. Counting is idempotent.
 func countWaitingRefunds(ctx context.Context, tx pgx.Tx, ws, brand, sourceID string) error {
 	rows, err := tx.Query(ctx, `SELECT `+transactionColumns+` FROM transactions t
-		WHERE t.brand_id = $1 AND t.kind IN ('refund', 'chargeback') AND t.refund_of = $2 AND t.source IN ('api', 'events')
-		  AND t.status = 'succeeded' AND t.record_id IS NOT NULL`, brand, sourceID)
+		WHERE t.workspace_id=$1 AND t.brand_id=$2 AND t.kind IN ('refund','chargeback') AND t.source IN ('api','events')
+		  AND t.refund_of=$3 AND t.status='succeeded' AND t.record_id IS NOT NULL`, ws, brand, sourceID)
 	if err != nil {
 		return err
 	}

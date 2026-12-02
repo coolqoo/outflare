@@ -50,12 +50,12 @@ type partnerBillingConversion struct {
 	At          time.Time `json:"at"`
 }
 
-// billingSalesOn reports whether any program of the workspace takes sales
-// from provider, so the payment sync only queues work that is wanted.
-func billingSalesOn(ctx context.Context, tx pgx.Tx, ws, provider string) (bool, error) {
+// billingSalesOn reports whether a program takes sales from the provider.
+// A plugin payment with a brand can only credit programs in that brand.
+func billingSalesOn(ctx context.Context, tx pgx.Tx, ws, provider, brand string) (bool, error) {
 	var on bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM partner_programs WHERE workspace_id = $1 AND sales_source = $2 AND status = 'active')`,
-		ws, provider).Scan(&on)
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM partner_programs WHERE workspace_id=$1 AND sales_source=$2 AND status='active'
+		AND ($3='' OR brand_id=NULLIF($3,'')::uuid))`, ws, provider, brand).Scan(&on)
 	return on, err
 }
 
@@ -172,8 +172,8 @@ func (s *Server) partnerBillingConversionJob(ctx context.Context, job jobs.Job) 
 		// The sale's job, queued by the same sync, may not have run yet:
 		// a refund before its sale would find nothing to take back.
 		var waiting bool
-		err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM jobs WHERE kind = $1 AND idempotency_key = $2 AND status IN ('queued', 'running'))`,
-			jobPartnerBillingConversion, billingConversionKey(partnerBillingConversion{Provider: c.Provider, Brand: c.Brand, Type: "sale", ExternalID: c.RefundOf})).Scan(&waiting)
+		err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM jobs WHERE workspace_id=$1 AND kind=$2 AND idempotency_key=$3 AND status IN ('queued','running'))`,
+			ws, jobPartnerBillingConversion, billingConversionKey(partnerBillingConversion{Provider: c.Provider, Brand: c.Brand, Type: "sale", ExternalID: c.RefundOf})).Scan(&waiting)
 		if err != nil {
 			return err
 		}

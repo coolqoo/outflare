@@ -386,7 +386,11 @@ func (r *paymentRun) apply(ctx context.Context, page connectors.PaymentPage, bac
 		}
 		var n paymentTotals
 		touched := map[string]bool{}
-		partnerSales, err := billingSalesOn(ctx, tx, r.ws, r.provider)
+		billingBrand := ""
+		if r.namespaceID != "" {
+			billingBrand = r.brand
+		}
+		partnerSales, err := billingSalesOn(ctx, tx, r.ws, r.provider, billingBrand)
 		if err != nil {
 			return err
 		}
@@ -452,8 +456,8 @@ func (r *paymentRun) apply(ctx context.Context, page connectors.PaymentPage, bac
 				n.Payments++
 				touched[rec] = true
 				if partnerSales {
-					if err := enqueueBillingConversion(ctx, tx, r.ws, partnerBillingConversion{Provider: r.provider, Type: "sale", RecordID: rec,
-						ExternalID: ch.ID, AmountMinor: ch.AmountMinor, Currency: ch.Currency, At: ch.Created}); err != nil {
+					if err := enqueueBillingConversion(ctx, tx, r.ws, partnerBillingConversion{Provider: r.provider, Brand: billingBrand, Type: "sale", RecordID: rec,
+						ExternalID: chargeID, AmountMinor: ch.AmountMinor, Currency: ch.Currency, At: ch.Created}); err != nil {
 						return err
 					}
 				}
@@ -491,8 +495,8 @@ func (r *paymentRun) apply(ctx context.Context, page connectors.PaymentPage, bac
 				n.Refunds++
 				touched[rec] = true
 				if partnerSales {
-					if err := enqueueBillingConversion(ctx, tx, r.ws, partnerBillingConversion{Provider: r.provider, Type: "refund", RecordID: rec,
-						ExternalID: rf.ID, RefundOf: rf.ChargeID, AmountMinor: rf.AmountMinor, Currency: rf.Currency, At: rf.Created}); err != nil {
+					if err := enqueueBillingConversion(ctx, tx, r.ws, partnerBillingConversion{Provider: r.provider, Brand: billingBrand, Type: "refund", RecordID: rec,
+						ExternalID: refundID, RefundOf: r.transactionID(rf.ChargeID), AmountMinor: rf.AmountMinor, Currency: rf.Currency, At: rf.Created}); err != nil {
 						return err
 					}
 				}

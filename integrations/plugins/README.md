@@ -55,7 +55,7 @@ Keep the returned memory alive until the host reads it. A fresh anonymous instan
 
 The invocation is `{"method":"Interface.Method","args":[...]}`. Arguments match the method signature in order. The engine supplies context and HTTP transport, so `context.Context` and `*Client` are omitted. A callback argument is omitted from `args` and addressable through its original zero-based argument index. An HTTP request argument becomes an object with `method`, `url` and `headers`.
 
-`ChatModelProvider.ChatModel` can use the text callback at index `5`. Outflare accepts chunks even when the caller only uses the final response. Return the complete response in `values`. Verifier fallback callbacks include `not_catch_all: true` when the fallback confirmed that the domain accepts only valid addresses.
+`ChatModelProvider.ChatModel` can use the text callback at index `5`. Outflare accepts chunks even when the caller only uses the final response. Return the complete response in `values`. Verifier fallback callbacks carry the provider's reported `cost_micros` and include `not_catch_all: true` when the fallback confirmed that the domain accepts only valid addresses.
 
 Interfaces include the ones they embed. A package that declares `HookRegistrar` implements `Hooked` and must include fixtures for those methods.
 

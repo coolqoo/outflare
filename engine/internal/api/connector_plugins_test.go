@@ -468,10 +468,10 @@ func TestConnectorPluginPaymentsBudgetAndMedia(t *testing.T) {
 		t.Fatal("fallback verifier interface missing")
 	}
 	verified, err := verifier.VerifyWith(ctx, o.Client, o.Creds, "buyer@acme.example", func(_ context.Context, email string) (connectors.Verification, error) {
-		return connectors.Verification{Email: email, Status: "deliverable", NotCatchAll: true}, nil
+		return connectors.Verification{Email: email, Status: "deliverable", NotCatchAll: true, CostMicros: 100}, nil
 	})
-	if err != nil || verified.Status != "deliverable" || !verified.NotCatchAll {
-		t.Fatalf("WASM fallback lost an explicitly verified domain result: %+v %v", verified, err)
+	if err != nil || verified.Status != "deliverable" || !verified.NotCatchAll || verified.CostMicros != 100 {
+		t.Fatalf("WASM fallback lost the domain result or reported cost: %+v %v", verified, err)
 	}
 	media, ok := connectors.As[connectors.MediaGenerator](o.Connector)
 	if !ok {
@@ -559,7 +559,7 @@ func TestConnectorPluginPaymentsBudgetAndMedia(t *testing.T) {
 	}
 	owner.must(202, "POST", paymentPath, nil)
 	q := jobs.New(e.pool, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	q.Only = []string{"payments.sync"}
+	q.Only = []string{"payments.sync", "partners.billing_conversion"}
 	q.PollInterval = 25 * time.Millisecond
 	e.srv.RegisterJobs(q)
 	worker, cancel := context.WithCancel(ctx)
@@ -580,6 +580,23 @@ func TestConnectorPluginPaymentsBudgetAndMedia(t *testing.T) {
 		"credentials": map[string]string{"api_key": "test_not_a_real_shared_key"},
 	})["id"].(string)
 	owner.must(409, "POST", base+"/integrations/"+ambiguous+"/payment-sync", nil)
+	merchantBrand := "/v1/brands/" + other
+	program := owner.must(201, "POST", merchantBrand+"/partner-programs", map[string]any{
+		"name": "Example affiliates", "kind": "affiliate", "sales_source": plugin,
+	})["id"].(string)
+	if view := owner.must(200, "PATCH", merchantBrand+"/partner-programs/"+program, map[string]any{"sales_source": plugin}); view["sales_source"] != plugin {
+		t.Fatalf("program did not keep its installed payment plugin: %v", view)
+	}
+	owner.must(201, "POST", merchantBrand+"/partners", map[string]any{"program": program, "email": "partner@acme.example", "code": "example-partner"})
+	for _, account := range []string{"one", "two"} {
+		buyer := owner.must(201, "POST", merchantBrand+"/records", map[string]any{
+			"type": "person", "name": "Example buyer " + account,
+			"identities": []map[string]any{{"namespace": "user_id", "value": "example-buyer-" + account, "verified": true}},
+		})["id"].(string)
+		owner.must(201, "POST", merchantBrand+"/partner-conversions", map[string]any{
+			"type": "signup", "program": program, "record_id": buyer, "ref": "example-partner", "occurred_at": "2026-11-29T12:00:00Z",
+		})
+	}
 	var merchantIDs []string
 	for _, key := range []string{"test_merchant_one", "test_merchant_two"} {
 		id := owner.must(201, "POST", base+"/integrations", map[string]any{"name": key, "connector": plugin, "brand_kind": "shared", "brand_ids": []string{other}, "credentials": map[string]string{"api_key": key}})["id"].(string)
@@ -617,6 +634,29 @@ func TestConnectorPluginPaymentsBudgetAndMedia(t *testing.T) {
 	if linkedEvents != 4 {
 		t.Fatalf("payments and refunds linked to %d of 4 customer events", linkedEvents)
 	}
+	deadline = time.Now().Add(10 * time.Second)
+	for {
+		var sales, refunds int
+		if err := e.pool.QueryRow(ctx, `SELECT count(*) FILTER(WHERE type='sale'), count(*) FILTER(WHERE type='refund')
+			FROM partner_conversions WHERE workspace_id=$1 AND brand_id=$2 AND program_id=$3 AND source='billing'`,
+			ws, other, program).Scan(&sales, &refunds); err != nil {
+			t.Fatal(err)
+		}
+		if sales == 2 && refunds == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the payment plugin credited %d partner sales and %d refunds, want two each", sales, refunds)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	transactions := merchantBrand + "/transactions"
+	waitingRefund := map[string]any{"kind": "refund", "user_id": "example-buyer-one", "source_id": "example-early-refund",
+		"refund_of": "outage-payment", "amount_minor": 150, "currency": "USD"}
+	pending := owner.must(201, "POST", transactions, waitingRefund)
+	if pending["refund_of"] != "outage-payment" {
+		t.Fatalf("refund did not retain its unresolved reference: %v", pending)
+	}
 	merchant := merchantIDs[0]
 	owner.must(200, "PATCH", base+"/integrations/"+merchant, map[string]any{"credentials": map[string]string{"api_key": "test_merchant_one_recovery"}})
 	if _, err := e.pool.Exec(ctx, `UPDATE payment_syncs SET changes_cursor='expired',last_success_at=NULL,ledger_from='2026-11-30T00:00:00Z'
@@ -640,7 +680,23 @@ func TestConnectorPluginPaymentsBudgetAndMedia(t *testing.T) {
 		AND source_id LIKE '%:id:historical-payment'`, ws, other, plugin).Scan(&old); err != nil || old != 0 {
 		t.Fatalf("cursor recovery booked %d payments before the ledger started: %v", old, err)
 	}
-	transactions := "/v1/brands/" + other + "/transactions"
+	for range 2 {
+		linked := owner.must(200, "POST", transactions, waitingRefund)
+		if linked["id"] != pending["id"] || linked["refund_of"] != paymentID {
+			t.Fatalf("retry did not link the existing refund to its now-synced payment: %v", linked)
+		}
+	}
+	var countedRefund int
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM customer_events WHERE workspace_id=$1 AND brand_id=$2 AND name='payment.refunded'
+		AND properties->>'transaction_id'=$3 AND properties->>'payment_id'=$4`, ws, other, pending["id"], paymentID).
+		Scan(&countedRefund); err != nil || countedRefund != 1 {
+		t.Fatalf("retry emitted %d refund events, want one: %v", countedRefund, err)
+	}
+	var linkedAudit int
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE workspace_id=$1 AND action='transaction.refund_linked' AND target_id=$2`,
+		ws, pending["id"]).Scan(&linkedAudit); err != nil || linkedAudit != 1 {
+		t.Fatalf("retry recorded %d refund links, want one: %v", linkedAudit, err)
+	}
 	duplicate := owner.must(200, "POST", transactions, map[string]any{"kind": "payment", "record_id": recordID,
 		"source_id": "outage-payment", "amount_minor": 900, "currency": "USD", "occurred_at": "2026-12-01T13:00:00Z"})
 	if duplicate["source_id"] != paymentID {

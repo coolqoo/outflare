@@ -234,6 +234,11 @@ func addTransaction(ctx context.Context, tx pgx.Tx, p *principal, ws, brand stri
 		if err := paymentResent(ctx, tx, p, ws, v, n.OccurredAt); err != nil {
 			return v, false, false, err
 		}
+		if (v.Kind == "refund" || v.Kind == "chargeback") && v.RefundOf != nil && *v.RefundOf != n.RefundOf {
+			if err := linkUnresolvedRefund(ctx, tx, p, ws, &v); err != nil {
+				return v, false, false, err
+			}
+		}
 	}
 	_, err = countPayment(ctx, tx, ws, v)
 	return v, created, false, err

@@ -111,7 +111,7 @@ type pluginVerification struct {
 // connectors and deliberately excluded from the public API representation.
 func MarshalPluginCallbackResult(value any) ([]byte, error) {
 	if v, ok := value.(Verification); ok {
-		return json.Marshal(pluginVerification{Verification: v, NotCatchAll: v.NotCatchAll})
+		return json.Marshal(pluginVerification{Verification: v, NotCatchAll: v.NotCatchAll, CostMicros: v.CostMicros})
 	}
 	return json.Marshal(value)
 }

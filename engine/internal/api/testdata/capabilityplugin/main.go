@@ -47,6 +47,7 @@ func handle(in connectorplugin.Invocation) connectorplugin.Result {
 				verified.Status != "deliverable" || !verified.NotCatchAll {
 				return connectorplugin.Result{Error: "invalid"}
 			}
+			return connectorplugin.Result{Values: reply.Values}
 		}
 		value = `{"status":"deliverable","not_catch_all":true}`
 	case "PaymentReader.PaymentList", "PaymentReader.PaymentChanges":
@@ -119,7 +120,7 @@ func paymentPage(in connectorplugin.Invocation) connectorplugin.Result {
 	var value = "{}"
 	switch {
 	case in.Method == "PaymentReader.PaymentList" && account != "" && arg == "customers":
-		value = `{"Customers":[{"ID":"123","Name":"Merchant ` + account + ` buyer","Email":"buyer-` + account + `@acme.example","Created":"2026-11-30T12:00:00Z"}]}`
+		value = `{"Customers":[{"ID":"123","Name":"Merchant ` + account + ` buyer","Email":"buyer-` + account + `@acme.example","UserID":"example-buyer-` + account + `","Created":"2026-11-30T12:00:00Z"}]}`
 	case in.Method == "PaymentReader.PaymentList" && account != "" && arg == "subscriptions":
 		started := "2026-11-30T12:00:00Z"
 		if account == "three" {

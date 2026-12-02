@@ -15,6 +15,7 @@ import (
 
 	"github.com/outflareai/outflare/engine/internal/auth"
 	"github.com/outflareai/outflare/engine/internal/connectors"
+	"github.com/outflareai/outflare/engine/internal/connectors/plugins"
 	"github.com/outflareai/outflare/engine/internal/partners"
 	"github.com/outflareai/outflare/engine/internal/utm"
 )
@@ -473,15 +474,26 @@ func cleanList(in *[]string) []string {
 }
 
 // checkSalesSource reports whether src is "" or a payment connector.
-func (s *Server) checkSalesSource(src *string) error {
+func (s *Server) checkSalesSource(ctx context.Context, ws string, src *string) error {
 	if src == nil || *src == "" || *src == salesFromTransactions {
 		return nil
 	}
-	d, ok := s.integrations.Registry.Definition(*src)
-	if !ok || !slices.Contains(d.Capabilities, connectors.CapPayments) {
-		return errInvalid("sales_source is a billing connector's id, such as stripe, transactions for the brand's payments sent to Outflare, or \"\" for none")
+	if s.integrations != nil && plugins.IsID(*src) {
+		p, err := plugins.Get(ctx, s.pool, ws, *src)
+		if err != nil && !errors.Is(err, plugins.ErrNotFound) {
+			return err
+		}
+		implementers := connectors.PluginImplementers("PaymentReader")
+		if err == nil && slices.Contains(p.Capabilities, connectors.CapPayments) &&
+			slices.ContainsFunc(p.Interfaces, func(name string) bool { return slices.Contains(implementers, name) }) {
+			return nil
+		}
+	} else if s.integrations != nil && s.integrations.Registry != nil {
+		if d, ok := s.integrations.Registry.Definition(*src); ok && d.Has(connectors.CapPayments) {
+			return nil
+		}
 	}
-	return nil
+	return errInvalid("sales_source is a billing connector's id, such as stripe, transactions for the brand's payments sent to Outflare, or \"\" for none")
 }
 
 // cleanURL checks an optional page address; "" clears it.
@@ -517,7 +529,7 @@ func (s *Server) createPartnerProgram(w http.ResponseWriter, r *http.Request) {
 	if s.allocError(w, r, in.check()) {
 		return
 	}
-	if s.allocError(w, r, s.checkSalesSource(in.SalesSource)) {
+	if s.allocError(w, r, s.checkSalesSource(r.Context(), a.WorkspaceID, in.SalesSource)) {
 		return
 	}
 	name := strings.TrimSpace(*in.Name)
@@ -686,7 +698,7 @@ func (s *Server) updatePartnerProgram(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if s.allocError(w, r, in.check()) || s.allocError(w, r, s.checkSalesSource(in.SalesSource)) {
+	if s.allocError(w, r, in.check()) || s.allocError(w, r, s.checkSalesSource(r.Context(), a.WorkspaceID, in.SalesSource)) {
 		return
 	}
 	var name *string

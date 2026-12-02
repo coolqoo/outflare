@@ -33,6 +33,51 @@ func TestPluginPaymentRawIDMatchesPurchase(t *testing.T) {
 	}
 }
 
+func TestPluginPaymentOrderIgnoresOlderRawReference(t *testing.T) {
+	e := freshEnv(t)
+	owner, ws := setupOwner(t, e.h)
+	ctx := t.Context()
+	const buyerID = "example-repeat-buyer"
+	const provider = "plugin_example__billing"
+	events := "/v1/workspaces/" + ws + "/customer-events"
+	owner.must(200, "POST", events, map[string]any{"type": "identify", "userId": buyerID})
+	var buyer, brand string
+	if err := e.pool.QueryRow(ctx, `SELECT record_id,brand_id FROM record_identities
+		WHERE workspace_id=$1 AND namespace='user_id' AND value=$2`, ws, buyerID).Scan(&buyer, &brand); err != nil {
+		t.Fatal(err)
+	}
+	product := owner.must(201, "POST", "/v1/brands/"+brand+"/products", map[string]any{"name": "Example product", "key": "example_product"})["id"].(string)
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, purchase := range []struct {
+		id, message, product string
+		at                   time.Time
+	}{
+		{"1f0a8760-1e3d-4fb6-ae10-e595deec60c0:id:123", "example-first-order", "", now.AddDate(0, 0, -7)},
+		{"2e4e7b56-c281-4c6e-bb65-4045cf535c11:id:123", "example-second-order", "example_product", now},
+	} {
+		if _, err := e.pool.Exec(ctx, `INSERT INTO transactions (workspace_id,brand_id,record_id,kind,amount_minor,currency,brand_currency,source,source_id,occurred_at)
+			VALUES ($1,$2,$3,'payment',1200,'USD','USD',$4,$5,$6)`, ws, brand, buyer, provider, purchase.id, purchase.at); err != nil {
+			t.Fatal(err)
+		}
+		props := map[string]any{"payment_id": "123", "revenue": 12, "currency": "USD"}
+		if purchase.product != "" {
+			props["product"] = purchase.product
+		}
+		owner.must(200, "POST", events, map[string]any{"type": "track", "userId": buyerID, "event": "Order Completed",
+			"messageId": purchase.message, "timestamp": purchase.at.Format(time.RFC3339), "properties": props})
+		var link string
+		if err := e.pool.QueryRow(ctx, `SELECT properties->>'outflare_payment' FROM customer_events WHERE workspace_id=$1 AND message_id=$2`,
+			ws, purchase.message).Scan(&link); err != nil || link != provider+":charge:"+brand+":"+purchase.id {
+			t.Fatalf("order linked to the wrong merchant payment: %s, %v", link, err)
+		}
+	}
+	var productPayment string
+	if err := e.pool.QueryRow(ctx, `SELECT source_id FROM transactions WHERE workspace_id=$1 AND brand_id=$2 AND product_id=$3`,
+		ws, brand, product).Scan(&productPayment); err != nil || productPayment != "2e4e7b56-c281-4c6e-bb65-4045cf535c11:id:123" {
+		t.Fatalf("product was assigned to the wrong payment: %s, %v", productPayment, err)
+	}
+}
+
 // TestOnePaymentCountedOnce covers the owner's decision of 2026-11-04: a
 // payment counts once, whether it arrives as a transaction, an Order
 // Completed event, or both, matched on the order id or else the same
