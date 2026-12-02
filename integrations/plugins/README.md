@@ -81,6 +81,7 @@ Use `connectorplugin.Host` for either exchange:
 
 - HTTP requests specify `method`, `url`, optional `headers` and optional Base64 `body`. Responses contain `status`, `headers` and Base64 `body`. Account tests and custom operations use GET or HEAD. Other methods can use the approved provider APIs when called from the corresponding Outflare feature.
 - Callbacks specify `callback` as the original argument index and `args` with the callback's data arguments. The host supplies the context and returns values or an error. Use callbacks to yield records a page at a time or stream model text.
+- Return the provider's campaign resource name as `resource_name` in an `AdTargetingManager.CampaignTargeting` result.
 
 The runtime limits each invocation to 30 seconds, 64 MiB of guest memory, 16 MiB per ABI message and 100 host exchanges. It provides a bounded queue for concurrent calls. The guest receives neither the server's environment nor filesystem mounts. The host validates the dialed address, refuses nonpublic addresses and does not follow redirects. Keep portable results smaller than these limits and paginate larger datasets.
 

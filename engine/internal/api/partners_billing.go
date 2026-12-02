@@ -40,14 +40,15 @@ const salesFromTransactions = "transactions"
 type partnerBillingConversion struct {
 	Provider string `json:"provider"`
 	// Brand limits a counted payment to its brand's programs.
-	Brand       string    `json:"brand,omitempty"`
-	Type        string    `json:"type"` // sale or refund
-	RecordID    string    `json:"record_id"`
-	ExternalID  string    `json:"external_id"` // the payment's or refund's id
-	RefundOf    string    `json:"refund_of"`   // a refund's payment
-	AmountMinor int64     `json:"amount_minor"`
-	Currency    string    `json:"currency"`
-	At          time.Time `json:"at"`
+	Brand           string    `json:"brand,omitempty"`
+	Type            string    `json:"type"` // sale or refund
+	RecordID        string    `json:"record_id"`
+	ExternalID      string    `json:"external_id"` // the payment's or refund's id
+	RefundOf        string    `json:"refund_of"`   // a refund's payment
+	LinkedPaymentID string    `json:"linked_payment_id,omitempty"`
+	AmountMinor     int64     `json:"amount_minor"`
+	Currency        string    `json:"currency"`
+	At              time.Time `json:"at"`
 }
 
 // billingSalesOn reports whether a program takes sales from the provider.
@@ -185,7 +186,7 @@ func (s *Server) partnerBillingConversionJob(ctx context.Context, job jobs.Job) 
 	for _, p := range programs {
 		amount := c.AmountMinor
 		in := conversionInput{Type: c.Type, Program: p, RecordID: c.RecordID, ExternalID: c.ExternalID, RefundOf: c.RefundOf,
-			AmountCents: &amount, Currency: c.Currency, OccurredAt: &at}
+			AmountCents: &amount, Currency: c.Currency, OccurredAt: &at, linkedPaymentID: c.LinkedPaymentID}
 		if err := in.check(time.Now()); err != nil {
 			// Too old or malformed for a conversion: nothing to retry.
 			s.log.WarnContext(ctx, "partners: billing payment not taken", "workspace_id", ws, "program_id", p, "err", err)

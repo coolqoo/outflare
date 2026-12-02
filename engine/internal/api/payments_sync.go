@@ -475,8 +475,8 @@ func (r *paymentRun) apply(ctx context.Context, page connectors.PaymentPage, bac
 			if err != nil {
 				return err
 			}
-			refundID := r.transactionID(rf.ID)
-			mid, err := billingMessageID(ctx, tx, r.ws, r.brand, r.provider, "refund", refundID)
+			ledgerID := r.merchantKey(rf.ID, "rf", "rf256")
+			mid, err := billingMessageID(ctx, tx, r.ws, r.brand, r.provider, "refund", ledgerID)
 			if err != nil {
 				return err
 			}
@@ -488,15 +488,21 @@ func (r *paymentRun) apply(ctx context.Context, page connectors.PaymentPage, bac
 				return err
 			}
 			if err := r.transaction(ctx, tx, rec, backfill, newTransaction{Kind: "refund", AmountMinor: rf.AmountMinor, Currency: rf.Currency,
-				SourceID: refundID, RefundOf: chargeID, OccurredAt: rf.Created}); err != nil {
+				SourceID: ledgerID, RefundOf: chargeID, OccurredAt: rf.Created}); err != nil {
 				return err
 			}
 			if added {
 				n.Refunds++
 				touched[rec] = true
 				if partnerSales {
+					merchantPaymentID := r.transactionID(rf.ChargeID)
+					var linkedPaymentID string
+					if chargeID != merchantPaymentID {
+						linkedPaymentID = chargeID
+					}
 					if err := enqueueBillingConversion(ctx, tx, r.ws, partnerBillingConversion{Provider: r.provider, Brand: billingBrand, Type: "refund", RecordID: rec,
-						ExternalID: refundID, RefundOf: r.transactionID(rf.ChargeID), AmountMinor: rf.AmountMinor, Currency: rf.Currency, At: rf.Created}); err != nil {
+						ExternalID: r.transactionID(rf.ID), RefundOf: merchantPaymentID, LinkedPaymentID: linkedPaymentID,
+						AmountMinor: rf.AmountMinor, Currency: rf.Currency, At: rf.Created}); err != nil {
 						return err
 					}
 				}
@@ -534,14 +540,18 @@ func (r *paymentRun) namespace() string {
 }
 
 func (r *paymentRun) transactionID(id string) string {
+	return r.merchantKey(id, "id", "sha256")
+}
+
+func (r *paymentRun) merchantKey(id, idKind, hashKind string) string {
 	if id == "" || !plugins.IsID(r.provider) {
 		return id
 	}
-	scoped := r.namespaceID + ":id:" + id
+	scoped := r.namespaceID + ":" + idKind + ":" + id
 	if len(scoped) <= 200 {
 		return scoped
 	}
-	return fmt.Sprintf("%s:sha256:%x", r.namespaceID, sha256.Sum256([]byte(id)))
+	return fmt.Sprintf("%s:%s:%x", r.namespaceID, hashKind, sha256.Sum256([]byte(id)))
 }
 
 // refundPaymentID is the existing ledger key when a first-party source

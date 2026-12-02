@@ -149,6 +149,17 @@ func unmarshalPluginValue(raw json.RawMessage, dst any) error {
 		*out = v.Verification
 		out.NotCatchAll, out.CostMicros = v.NotCatchAll, v.CostMicros
 		return nil
+	case *AdTargeting:
+		var v struct {
+			AdTargeting
+			ResourceName string `json:"resource_name"`
+		}
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return err
+		}
+		*out = v.AdTargeting
+		out.ResourceName = v.ResourceName
+		return nil
 	}
 	return json.Unmarshal(raw, dst)
 }

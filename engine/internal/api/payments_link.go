@@ -76,10 +76,21 @@ func paymentMessageID(brand, source, kind, sourceID string) string {
 // before brand-scoped billing events when it already belongs to this brand.
 func billingMessageID(ctx context.Context, tx pgx.Tx, ws, brand, source, slot, sourceID string) (string, error) {
 	scoped := source + ":" + slot + ":" + brand + ":" + sourceID
-	if plugins.IsID(source) {
-		return scoped, nil
-	}
 	legacy := source + ":" + slot + ":" + sourceID
+	if plugins.IsID(source) {
+		if slot != "refund" || len(sourceID) <= 36 {
+			return scoped, nil
+		}
+		merchant, localID := sourceID[:36], sourceID[36:]
+		if raw, ok := strings.CutPrefix(localID, ":rf:"); ok {
+			localID = ":id:" + raw
+		} else if digest, ok := strings.CutPrefix(localID, ":rf256:"); ok {
+			localID = ":sha256:" + digest
+		} else {
+			return scoped, nil
+		}
+		legacy = source + ":" + slot + ":" + brand + ":" + merchant + localID
+	}
 	var existing bool
 	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM customer_events WHERE workspace_id=$1 AND brand_id=$2 AND message_id=$3)`,
 		ws, brand, legacy).Scan(&existing)
@@ -130,9 +141,13 @@ func samePayment(ctx context.Context, tx pgx.Tx, ws, brand, source, sourceID, ra
 					 AND ($4='' OR record_id IS NULL OR record_id=NULLIF($4,'')::uuid)
 					 AND occurred_at BETWEEN $7::timestamptz-$8::interval AND $7::timestamptz+$8::interval)) THEN 3
 				WHEN $3 IN ('api','events') AND plugin_payment_reference(source,source_id,$2)
-					AND ($4='' OR record_id IS NULL OR record_id=NULLIF($4,'')::uuid) THEN 2
+					AND ($4='' OR record_id IS NULL OR record_id=NULLIF($4,'')::uuid)
+					AND ($3<>'events' OR (amount_minor=$5 AND currency=$6
+					 AND occurred_at BETWEEN $7::timestamptz-$8::interval AND $7::timestamptz+$8::interval)) THEN 2
 				WHEN $9<>'' AND source IN ('api','events') AND source_id=$9
 					AND ($4='' OR record_id IS NULL OR record_id=NULLIF($4,'')::uuid)
+					AND (source<>'events' OR (amount_minor=$5 AND currency=$6
+					 AND occurred_at BETWEEN $7::timestamptz-$8::interval AND $7::timestamptz+$8::interval))
 					AND NOT EXISTS (SELECT 1 FROM unnest(copies) c WHERE starts_with(c,$3 || ':')) THEN 2
 				WHEN $4<>'' AND record_id=NULLIF($4,'')::uuid AND amount_minor=$5 AND currency=$6
 					AND occurred_at BETWEEN $7::timestamptz-$8::interval AND $7::timestamptz+$8::interval
@@ -377,6 +392,7 @@ func sameRefund(ctx context.Context, tx pgx.Tx, ws, brand, source, sourceID, ref
 		SELECT id::text FROM transactions
 		WHERE workspace_id=$9 AND brand_id = $1 AND kind IN ('refund', 'chargeback') AND source <> $3 AND (
 			($2 <> '' AND source_id = $2)
+			OR ($2 <> '' AND left(source,7)='plugin_' AND source_id=plugin_refund_key($2))
 			OR ($4 <> '' AND refund_of = $4 AND plugin_payment_reference(source,source_id,$2))
 			OR ($4 <> '' AND refund_of = $4 AND amount_minor = $5 AND currency = $6
 				AND occurred_at BETWEEN $7::timestamptz - $8::interval AND $7::timestamptz + $8::interval))
@@ -609,13 +625,18 @@ func orderRefund(ctx context.Context, tx pgx.Tx, ws, brand, rec string, props ma
 	if known, err := sameRefund(ctx, tx, ws, brand, orderSource, key, refundOf, amount, cur, at); err != nil || known != "" {
 		return known, err
 	}
-	t, _, err := saveTransaction(ctx, tx, nil, ws, brand, newTransaction{RecordID: rec, Kind: "refund", Status: "succeeded", AmountMinor: amount,
+	t, created, err := saveTransaction(ctx, tx, nil, ws, brand, newTransaction{RecordID: rec, Kind: "refund", Status: "succeeded", AmountMinor: amount,
 		Currency: cur, Source: orderSource, SourceID: key, RefundOf: refundOf, Description: "Order Refunded", OccurredAt: at})
 	if errors.Is(err, errTransactionDeleted) {
 		return "", nil
 	}
 	if err != nil {
 		return "", err
+	}
+	if !created && t.RefundOf != nil && *t.RefundOf != refundOf {
+		if err := linkUnresolvedRefund(ctx, tx, nil, ws, &t); err != nil {
+			return "", err
+		}
 	}
 	if _, err := countPayment(ctx, tx, ws, t); err != nil {
 		return "", err
