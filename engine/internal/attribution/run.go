@@ -398,9 +398,11 @@ func (r *Runner) creditBatch(ctx context.Context, ws, brand string, names []stri
 				}
 				// Its payment is waiting to be credited: try again later.
 				var waiting bool
-				if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM customer_events WHERE workspace_id = $1 AND name = 'payment.succeeded'
-					AND properties->>'payment_id' = $2::jsonb->>'payment_id'
-					AND COALESCE(brand_id, outflare_first_brand(workspace_id)) IS NOT DISTINCT FROM $3::uuid)`, ws, c.props, c.brandID).Scan(&waiting); err != nil {
+				if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM customer_events o
+					JOIN customer_events f ON f.workspace_id=o.workspace_id AND f.id=$2
+					WHERE o.workspace_id=$1 AND o.name='payment.succeeded'
+					AND billing_event_payment_key(o)=billing_event_payment_key(f)
+					AND COALESCE(o.brand_id,outflare_first_brand(o.workspace_id)) IS NOT DISTINCT FROM $3::uuid)`, ws, c.id, c.brandID).Scan(&waiting); err != nil {
 					return err
 				}
 				if waiting {
@@ -430,9 +432,11 @@ func (r *Runner) creditBatch(ctx context.Context, ws, brand string, names []stri
 // payment has no credits yet.
 func creditRefund(ctx context.Context, tx pgx.Tx, ws string, c conversion) (bool, error) {
 	var orig string
-	err := tx.QueryRow(ctx, `SELECT a.event_id::text FROM attribution_conversions a JOIN customer_events o ON o.id = a.event_id
-		WHERE a.workspace_id = $1 AND o.name = 'payment.succeeded' AND o.properties->>'payment_id' = $2::jsonb->>'payment_id'
-		  AND $2::jsonb->>'payment_id' IS NOT NULL AND a.brand_id IS NOT DISTINCT FROM $3::uuid LIMIT 1`, ws, c.props, c.brandID).Scan(&orig)
+	err := tx.QueryRow(ctx, `SELECT a.event_id::text FROM attribution_conversions a
+		JOIN customer_events o ON o.workspace_id=a.workspace_id AND o.id=a.event_id
+		JOIN customer_events f ON f.workspace_id=a.workspace_id AND f.id=$2
+		WHERE a.workspace_id=$1 AND o.name='payment.succeeded' AND a.brand_id IS NOT DISTINCT FROM $3::uuid
+		  AND billing_event_payment_key(o)=billing_event_payment_key(f) LIMIT 1`, ws, c.id, c.brandID).Scan(&orig)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

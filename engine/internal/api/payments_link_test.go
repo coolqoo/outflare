@@ -6,6 +6,33 @@ import (
 	"time"
 )
 
+func TestPluginPaymentRawIDMatchesPurchase(t *testing.T) {
+	e := freshEnv(t)
+	owner, ws := setupOwner(t, e.h)
+	ctx := t.Context()
+	var brand string
+	if err := e.pool.QueryRow(ctx, `SELECT outflare_first_brand($1)::text`, ws).Scan(&brand); err != nil {
+		t.Fatal(err)
+	}
+	base := "/v1/brands/" + brand
+	buyer := owner.must(201, "POST", base+"/records", map[string]any{"type": "person", "name": "Example buyer"})["id"].(string)
+	const first = "1f0a8760-1e3d-4fb6-ae10-e595deec60c0:id:123"
+	const second = "2e4e7b56-c281-4c6e-bb65-4045cf535c11:id:123"
+	if _, err := e.pool.Exec(ctx, `INSERT INTO transactions (workspace_id,brand_id,record_id,kind,amount_minor,currency,brand_currency,source,source_id,occurred_at)
+		VALUES ($1,$2,$3,'payment',1200,'USD','USD','plugin_example__billing',$4,now()-interval '1 minute'),
+		       ($1,$2,$3,'payment',8000,'USD','USD','plugin_example__billing',$5,now()-interval '1 minute')`,
+		ws, brand, buyer, first, second); err != nil {
+		t.Fatal(err)
+	}
+	for amount, want := range map[int]string{1200: first, 8000: second} {
+		posted := owner.must(200, "POST", base+"/transactions", map[string]any{"kind": "payment", "record_id": buyer,
+			"source_id": "123", "amount_minor": amount, "currency": "USD"})
+		if posted["source_id"] != want {
+			t.Fatalf("payment of %d paired with the wrong merchant: %v", amount, posted)
+		}
+	}
+}
+
 // TestOnePaymentCountedOnce covers the owner's decision of 2026-11-04: a
 // payment counts once, whether it arrives as a transaction, an Order
 // Completed event, or both, matched on the order id or else the same

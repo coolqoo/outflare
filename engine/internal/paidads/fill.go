@@ -231,7 +231,7 @@ func (r *run) fillRevenue(ctx context.Context, st *brandState) (int, error) {
 		FROM customer_events fe, LATERAL (
 			SELECT x.touch_campaign_entity_id, x.touch_connector FROM ad_revenue x JOIN customer_events o ON o.id = x.event_id
 			WHERE x.workspace_id = $1 AND x.brand_id = $2 AND o.workspace_id = $1 AND o.name = 'payment.succeeded'
-			  AND o.properties->>'payment_id' = fe.properties->>'payment_id'
+			  AND billing_event_payment_key(o)=billing_event_payment_key(fe)
 			ORDER BY o.occurred_at LIMIT 1) p
 		WHERE fe.id = f.event_id AND fe.workspace_id = $1 AND fe.name = 'payment.refunded'
 		  AND f.workspace_id = $1 AND f.brand_id = $2 AND f.touch_campaign_entity_id IS NULL AND f.occurred_at > $3

@@ -22,6 +22,7 @@ import (
 	"github.com/outflareai/outflare/engine/internal/inbound"
 	"github.com/outflareai/outflare/engine/internal/jobs"
 	"github.com/outflareai/outflare/engine/internal/journeys"
+	"github.com/outflareai/outflare/engine/internal/llm"
 	"github.com/outflareai/outflare/engine/internal/outcomes"
 	"github.com/outflareai/outflare/engine/internal/track"
 	"github.com/outflareai/outflare/sdk/connectorplugin"
@@ -448,6 +449,30 @@ func TestConnectorPluginPaymentsBudgetAndMedia(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	model, ok := connectors.As[connectors.ChatModelProvider](o.Connector)
+	if !ok {
+		t.Fatal("chat model interface missing")
+	}
+	var streamed strings.Builder
+	for _, listener := range []func(string){nil, func(chunk string) { streamed.WriteString(chunk) }} {
+		response, err := model.ChatModel(ctx, o.Client, o.Creds, "example-model", llm.Request{System: "Example request"}, listener)
+		if err != nil || response.Message.Text != "Example answer" {
+			t.Fatalf("streaming plugin lost its final response: %+v %v", response, err)
+		}
+	}
+	if streamed.String() != "Example answer" {
+		t.Fatalf("stream callback got %q", streamed.String())
+	}
+	verifier, ok := connectors.As[connectors.FallbackVerifier](o.Connector)
+	if !ok {
+		t.Fatal("fallback verifier interface missing")
+	}
+	verified, err := verifier.VerifyWith(ctx, o.Client, o.Creds, "buyer@acme.example", func(_ context.Context, email string) (connectors.Verification, error) {
+		return connectors.Verification{Email: email, Status: "deliverable", NotCatchAll: true}, nil
+	})
+	if err != nil || verified.Status != "deliverable" || !verified.NotCatchAll {
+		t.Fatalf("WASM fallback lost an explicitly verified domain result: %+v %v", verified, err)
+	}
 	media, ok := connectors.As[connectors.MediaGenerator](o.Connector)
 	if !ok {
 		t.Fatal("media interface missing")
@@ -659,6 +684,23 @@ func TestConnectorPluginPaymentsBudgetAndMedia(t *testing.T) {
 	if err := e.pool.QueryRow(ctx, `SELECT count(*),count(DISTINCT record_id) FROM transactions WHERE workspace_id=$1 AND brand_id=$2
 		AND source=$3 AND kind='payment' AND source_id LIKE '%:id:123'`, ws, other, plugin).Scan(&repeat, &records); err != nil || repeat != 3 || records != 3 {
 		t.Fatalf("replacing the key did not isolate all three merchants: payments=%d buyers=%d error=%v", repeat, records, err)
+	}
+	var subscriptions int
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM payment_subscriptions WHERE workspace_id=$1 AND brand_id=$2 AND integration_id=$3`,
+		ws, other, reconnected).Scan(&subscriptions); err != nil || subscriptions != 2 {
+		t.Fatalf("replacing the merchant key left %d subscriptions on the connection: %v", subscriptions, err)
+	}
+	list := owner.must(200, "GET", "/v1/brands/"+other+"/billing-subscriptions", nil)["data"].([]any)
+	starts := map[string]string{"Merchant one": "2026-11-30T12:00:00Z", "Merchant two": "2026-11-30T12:00:00Z", "Merchant three": "2026-12-01T12:00:00Z"}
+	if len(list) != len(starts) {
+		t.Fatalf("unexpected subscriptions: %v", list)
+	}
+	for _, row := range list {
+		s := row.(map[string]any)
+		started, err := time.Parse(time.RFC3339, s["started_at"].(string))
+		if err != nil || s["source_id"] != "123" || started.UTC().Format(time.RFC3339) != starts[s["plan"].(string)] {
+			t.Fatalf("subscription lost its external ID or start date: %v", s)
+		}
 	}
 }
 

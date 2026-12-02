@@ -769,7 +769,7 @@ func (p pluginChatModelProvider) ListChatModels(a0 context.Context, a1 *Client, 
 	return
 }
 func (p pluginChatModelProvider) ChatModel(a0 context.Context, a1 *Client, a2 Creds, a3 string, a4 llm.Request, a5 func(string)) (r0 llm.Response, r1 error) {
-	r1 = p.PluginInvoke(a0, "ChatModelProvider.ChatModel", []any{a2, a3, a4}, map[string]any{"5": a5}, []any{&r0})
+	r1 = p.PluginInvoke(a0, "ChatModelProvider.ChatModel", []any{a2, a3, a4}, map[string]any{"5": pluginTextCallback(a5)}, []any{&r0})
 	return
 }
 

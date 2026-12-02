@@ -158,6 +158,9 @@ func callback(ctx context.Context, fn any, args []json.RawMessage) (out connecto
 		return out
 	}
 	f := reflect.ValueOf(fn)
+	if f.Kind() != reflect.Func || f.IsNil() {
+		return out
+	}
 	params := []reflect.Value{}
 	i := 0
 	for j := 0; j < f.Type().NumIn(); j++ {
@@ -187,7 +190,7 @@ func callback(ctx context.Context, fn any, args []json.RawMessage) (out connecto
 			}
 			continue
 		}
-		b, err := json.Marshal(v.Interface())
+		b, err := connectors.MarshalPluginCallbackResult(v.Interface())
 		if err != nil {
 			return connectorplugin.Result{Error: "invalid"}
 		}

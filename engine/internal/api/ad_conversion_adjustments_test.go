@@ -136,6 +136,8 @@ func TestAdConversionAdjustments(t *testing.T) {
 		legacy                       bool
 	}{
 		{"stripe", "ch_example", "rf_example", 2000, false},
+		{"stripe", "ch_card_example", "rf_card_example", 5000, false},
+		{"stripe", "ch_null_example", "rf_null_example", 5000, false},
 		{plugin, first + ":id:123", first + ":id:refund-123", 5000, true},
 		{plugin, second + ":id:123", second + ":id:refund-123", 1000, false},
 	} {
@@ -149,9 +151,16 @@ func TestAdConversionAdjustments(t *testing.T) {
 		refundProps := map[string]any{"amount_minor": tc.amount, "payment_id": "123"}
 		chargeProps := map[string]any{"payment_id": "123"}
 		switch {
-		case tc.provider == "stripe":
+		case tc.sourceID == "ch_example":
 			name, source, message = "order_completed", "api", "example-order-with-different-id"
 			chargeProps = map[string]any{"order_id": "example-order", "outflare_payment": charge}
+			refundProps["payment_id"] = tc.sourceID
+		case tc.provider == "stripe":
+			name, source, message = "invoice_paid", "api", "example-invoice-"+tc.sourceID
+			chargeProps = map[string]any{"payment_id": tc.sourceID, "payment_source_id": nil}
+			if tc.sourceID == "ch_card_example" {
+				chargeProps["payment_source_id"] = "card_example"
+			}
 			refundProps["payment_id"] = tc.sourceID
 		case !tc.legacy:
 			chargeProps["payment_source_id"] = tc.sourceID

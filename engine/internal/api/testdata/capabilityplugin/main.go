@@ -26,7 +26,29 @@ func handle(in connectorplugin.Invocation) connectorplugin.Result {
 	case "ChatModelProvider.ListChatModels":
 		value = `[{"id":"example-model"}]`
 	case "ChatModelProvider.ChatModel":
+		if len(in.Args) == 3 && string(in.Args[2]) != "{}" {
+			reply := connectorplugin.Host(connectorplugin.HostRequest{Callback: "5", Args: []json.RawMessage{json.RawMessage(`"Example answer"`)}})
+			if reply.Error != "" {
+				return connectorplugin.Result{Error: "invalid"}
+			}
+		}
 		value = `{"Message":{"Role":"assistant","Text":"Example answer"},"Usage":{"model":"example-model","input_tokens":2000}}`
+	case "Verifier.Verify", "FallbackVerifier.VerifyWith":
+		if len(in.Args) != 2 {
+			return connectorplugin.Result{Error: "invalid"}
+		}
+		if in.Method == "FallbackVerifier.VerifyWith" && string(in.Args[1]) != `"fixture@acme.example"` {
+			reply := connectorplugin.Host(connectorplugin.HostRequest{Callback: "4", Args: in.Args[1:]})
+			var verified struct {
+				Status      string `json:"status"`
+				NotCatchAll bool   `json:"not_catch_all"`
+			}
+			if reply.Error != "" || len(reply.Values) != 1 || json.Unmarshal(reply.Values[0], &verified) != nil ||
+				verified.Status != "deliverable" || !verified.NotCatchAll {
+				return connectorplugin.Result{Error: "invalid"}
+			}
+		}
+		value = `{"status":"deliverable","not_catch_all":true}`
 	case "PaymentReader.PaymentList", "PaymentReader.PaymentChanges":
 		return paymentPage(in)
 	case "PaymentReader.PaymentCustomer":
@@ -98,6 +120,12 @@ func paymentPage(in connectorplugin.Invocation) connectorplugin.Result {
 	switch {
 	case in.Method == "PaymentReader.PaymentList" && account != "" && arg == "customers":
 		value = `{"Customers":[{"ID":"123","Name":"Merchant ` + account + ` buyer","Email":"buyer-` + account + `@acme.example","Created":"2026-11-30T12:00:00Z"}]}`
+	case in.Method == "PaymentReader.PaymentList" && account != "" && arg == "subscriptions":
+		started := "2026-11-30T12:00:00Z"
+		if account == "three" {
+			started = "2026-12-01T12:00:00Z"
+		}
+		value = `{"Subscriptions":[{"ID":"123","CustomerID":"123","Status":"active","Plan":"Merchant ` + account + `","Currency":"USD","Interval":"month","MonthlyMinor":1200,"Created":"` + started + `"}]}`
 	case in.Method == "PaymentReader.PaymentList" && credential(in) == "test_merchant_one_recovery" && arg == "charges":
 		value = `{"Charges":[{"ID":"outage-payment","CustomerID":"123","AmountMinor":900,"Currency":"USD","Created":"2026-12-01T12:00:00Z"},{"ID":"historical-payment","CustomerID":"123","AmountMinor":800,"Currency":"USD","Created":"2026-01-01T12:00:00Z"}]}`
 	case in.Method == "PaymentReader.PaymentChanges" && arg == "expired":

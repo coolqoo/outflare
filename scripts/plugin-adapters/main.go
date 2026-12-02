@@ -162,6 +162,8 @@ func emit(b *bytes.Buffer, name, method, wire string, f *ast.FuncType) {
 		case v.typ == "MediaRequest":
 			args = append(args, "pluginMediaRequest("+v.name+")")
 			callbacks = append(callbacks, "connectorplugin.MediaFileCallback:pluginMediaFileReader("+v.name+".Files)")
+		case wire == "ChatModelProvider.ChatModel" && v.typ == "func(string)":
+			callbacks = append(callbacks, fmt.Sprintf("%q:pluginTextCallback(%s)", strconv.Itoa(i), v.name))
 		case strings.HasPrefix(v.typ, "func("):
 			callbacks = append(callbacks, fmt.Sprintf("%q:%s", strconv.Itoa(i), v.name))
 		default:

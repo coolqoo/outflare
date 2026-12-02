@@ -53,7 +53,7 @@ type billingSubscriptionView struct {
 	UpdatedAt    time.Time  `json:"updated_at"`
 }
 
-const billingSubscriptionColumns = `p.id::text, p.brand_id::text, p.record_id::text, p.provider, p.provider_id, p.status, p.plan, p.product_id, p.price_id,
+const billingSubscriptionColumns = `p.id::text, p.brand_id::text, p.record_id::text, p.provider, COALESCE(p.connection_provider_id,p.provider_id), p.status, p.plan, p.product_id, p.price_id,
 	p.billing_interval, p.monthly_minor, p.currency, p.started_at, p.canceled_at, p.created_at, p.updated_at`
 
 func scanBillingSubscription(row pgx.Row) (billingSubscriptionView, error) {

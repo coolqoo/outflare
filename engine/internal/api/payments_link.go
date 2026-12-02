@@ -121,10 +121,13 @@ func samePayment(ctx context.Context, tx pgx.Tx, ws, brand, source, sourceID, ra
 	var k knownPayment
 	err := tx.QueryRow(ctx, `
 		WITH matches AS (
-			SELECT id,source,source_id,record_id,amount_minor,currency,occurred_at, CASE
+			SELECT id,source,source_id,record_id,amount_minor,currency,occurred_at,
+				(record_id=NULLIF($4,'')::uuid AND amount_minor=$5 AND currency=$6
+				 AND occurred_at BETWEEN $7::timestamptz-$8::interval AND $7::timestamptz+$8::interval) AS same_purchase, CASE
 				WHEN $2 <> '' AND source_id=$2 THEN 4
 				WHEN $2 <> '' AND $3 || ':' || $2 = ANY(copies)
-					AND (NOT plugin_payment_reference(source,source_id,$2) OR $4='' OR record_id IS NULL OR record_id=NULLIF($4,'')::uuid) THEN 3
+					AND (NOT plugin_payment_reference(source,source_id,$2) OR (amount_minor=$5 AND currency=$6
+					 AND ($4='' OR record_id IS NULL OR record_id=NULLIF($4,'')::uuid))) THEN 3
 				WHEN $3 IN ('api','events') AND plugin_payment_reference(source,source_id,$2)
 					AND ($4='' OR record_id IS NULL OR record_id=NULLIF($4,'')::uuid) THEN 2
 				WHEN $9<>'' AND source IN ('api','events') AND source_id=$9
@@ -137,11 +140,13 @@ func samePayment(ctx context.Context, tx pgx.Tx, ws, brand, source, sourceID, ra
 			FROM transactions WHERE workspace_id=$10 AND brand_id=$1 AND kind='payment' AND source<>$3
 		), ranked AS (
 			SELECT *,count(*) FILTER (WHERE priority=2) OVER () AS raw_matches,
+				count(*) FILTER (WHERE priority=2 AND same_purchase) OVER () AS purchase_matches,
 				count(*) FILTER (WHERE priority=2 AND record_id=NULLIF($4,'')::uuid) OVER () AS record_matches
 			FROM matches WHERE priority IS NOT NULL
 		)
 		SELECT id::text,source,source_id,record_id::text,amount_minor,currency,occurred_at,priority>=2 FROM ranked
-		WHERE priority<>2 OR raw_matches=1 OR (record_matches=1 AND record_id=NULLIF($4,'')::uuid)
+		WHERE priority<>2 OR (purchase_matches=1 AND same_purchase)
+			OR (purchase_matches=0 AND (raw_matches=1 OR (record_matches=1 AND record_id=NULLIF($4,'')::uuid)))
 		ORDER BY priority DESC,abs(extract(epoch FROM occurred_at-$7::timestamptz)),id LIMIT 1`,
 		brand, sourceID, source, recordID, amountMinor, currency, at, paymentWindow.String(), rawID, ws).
 		Scan(&k.id, &k.source, &k.sourceID, &k.recordID, &k.amountMinor, &k.currency, &k.occurredAt, &k.matchedByID)

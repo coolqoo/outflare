@@ -94,6 +94,28 @@ func pluginMediaFileReader(files []MediaFile) func(int, int, int) ([]byte, error
 	}
 }
 
+func pluginTextCallback(onText func(string)) func(string) {
+	if onText == nil {
+		return func(string) {}
+	}
+	return onText
+}
+
+type pluginVerification struct {
+	Verification
+	NotCatchAll bool    `json:"not_catch_all,omitempty"`
+	CostMicros  float64 `json:"cost_micros,omitempty"`
+}
+
+// MarshalPluginCallbackResult includes verifier metadata that is private to
+// connectors and deliberately excluded from the public API representation.
+func MarshalPluginCallbackResult(value any) ([]byte, error) {
+	if v, ok := value.(Verification); ok {
+		return json.Marshal(pluginVerification{Verification: v, NotCatchAll: v.NotCatchAll})
+	}
+	return json.Marshal(value)
+}
+
 // DecodePluginResult decodes each value into a distinct typed destination.
 func DecodePluginResult(raw []json.RawMessage, dst []any) error {
 	if len(raw) != len(dst) {
@@ -120,16 +142,11 @@ func unmarshalPluginValue(raw json.RawMessage, dst any) error {
 		}
 		return nil
 	case *Verification:
-		type verification Verification
-		var v struct {
-			verification
-			NotCatchAll bool    `json:"not_catch_all"`
-			CostMicros  float64 `json:"cost_micros"`
-		}
+		var v pluginVerification
 		if err := json.Unmarshal(raw, &v); err != nil {
 			return err
 		}
-		*out = Verification(v.verification)
+		*out = v.Verification
 		out.NotCatchAll, out.CostMicros = v.NotCatchAll, v.CostMicros
 		return nil
 	}

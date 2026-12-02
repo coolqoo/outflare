@@ -777,21 +777,29 @@ func (r *paymentRun) identity(ctx context.Context, tx pgx.Tx, n *paymentTotals, 
 // subscription stores a subscription's current state and records its start,
 // plan changes and cancellation on the person's timeline.
 func (r *paymentRun) subscription(ctx context.Context, tx pgx.Tx, rec string, s connectors.PaymentSubscription) error {
+	providerID := r.transactionID(s.ID)
+	var externalID *string
+	if r.namespaceID != "" {
+		externalID = &s.ID
+	}
 	var prevPrice *string
 	var prevMonthly *int64
-	err := tx.QueryRow(ctx, `SELECT price_id, monthly_minor FROM payment_subscriptions WHERE integration_id = $1 AND provider_id = $2`,
-		r.o.ID, s.ID).Scan(&prevPrice, &prevMonthly)
+	err := tx.QueryRow(ctx, `SELECT price_id, monthly_minor FROM payment_subscriptions
+		WHERE workspace_id=$1 AND brand_id=$2 AND integration_id=$3 AND provider_id=$4`,
+		r.ws, r.brand, r.o.ID, providerID).Scan(&prevPrice, &prevMonthly)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO payment_subscriptions (workspace_id, integration_id, provider, provider_id, record_id, customer_id, status,
-			plan, product_id, price_id, billing_interval, monthly_minor, currency, started_at, canceled_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+			plan, product_id, price_id, billing_interval, monthly_minor, currency, started_at, canceled_at, connection_provider_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 		ON CONFLICT (integration_id, provider_id) DO UPDATE SET record_id = EXCLUDED.record_id, status = EXCLUDED.status, plan = EXCLUDED.plan,
 			product_id = EXCLUDED.product_id, price_id = EXCLUDED.price_id, billing_interval = EXCLUDED.billing_interval,
-			monthly_minor = EXCLUDED.monthly_minor, currency = EXCLUDED.currency, canceled_at = EXCLUDED.canceled_at, updated_at = now()`,
-		r.ws, r.o.ID, r.provider, s.ID, rec, s.CustomerID, s.Status, cutUTF8(s.Plan, 200), s.ProductID, s.PriceID, s.Interval,
-		s.MonthlyMinor, s.Currency, s.Created, s.CanceledAt); err != nil {
+			monthly_minor = EXCLUDED.monthly_minor, currency = EXCLUDED.currency, canceled_at = EXCLUDED.canceled_at,
+			started_at = CASE WHEN EXCLUDED.connection_provider_id IS NOT NULL THEN EXCLUDED.started_at ELSE payment_subscriptions.started_at END,
+			updated_at = now()`,
+		r.ws, r.o.ID, r.provider, providerID, rec, s.CustomerID, s.Status, cutUTF8(s.Plan, 200), s.ProductID, s.PriceID, s.Interval,
+		s.MonthlyMinor, s.Currency, s.Created, s.CanceledAt, externalID); err != nil {
 		return err
 	}
 	props := func() map[string]any {
@@ -800,7 +808,7 @@ func (r *paymentRun) subscription(ctx context.Context, tx pgx.Tx, rec string, s 
 			"mrr": map[string]any{"amount_minor": s.MonthlyMinor, "currency": s.Currency}}
 	}
 	ev := func(name, msg string, at time.Time, p map[string]any) error {
-		messageID, err := billingMessageID(ctx, tx, r.ws, r.brand, r.provider, "subscription", r.transactionID(s.ID)+":"+msg)
+		messageID, err := billingMessageID(ctx, tx, r.ws, r.brand, r.provider, "subscription", providerID+":"+msg)
 		if err != nil {
 			return err
 		}

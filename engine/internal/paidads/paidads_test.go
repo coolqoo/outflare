@@ -91,6 +91,44 @@ func (f *fixture) ledger() *Ledger {
 	return &Ledger{Pool: f.pool, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Settle: time.Millisecond}
 }
 
+func TestLedgerPluginRefundUsesMerchantPayment(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	buyer := f.person("Example buyer")
+	f.visit(&buyer, "example-visitor", f.now.Add(-4*time.Hour), "222", "", "")
+	f.visit(&buyer, "example-visitor", f.now.Add(-150*time.Minute), "111", "", "")
+	const first = "1f0a8760-1e3d-4fb6-ae10-e595deec60c0"
+	const second = "2e4e7b56-c281-4c6e-bb65-4045cf535c11"
+	const provider = "plugin_example__billing"
+	for _, row := range []struct {
+		merchant, props string
+		at              time.Time
+	}{
+		{first, `{"payment_id":"123","amount_minor":1200,"currency":"USD"}`, f.now.Add(-3 * time.Hour)},
+		{second, `{"payment_id":"123","payment_source_id":"` + second + `:id:123","amount_minor":8000,"currency":"USD"}`, f.now.Add(-2 * time.Hour)},
+	} {
+		f.exec(`INSERT INTO customer_events (workspace_id,brand_id,record_id,kind,name,source,properties,message_id,occurred_at)
+			VALUES ($1,$2,$3,'track','payment.succeeded',$4,$5::jsonb,$6,$7)`, f.ws, f.brand, buyer, provider, row.props,
+			provider+":charge:"+f.brand+":"+row.merchant+":id:123", row.at)
+	}
+	firstRefund := f.event(buyer, nil, "payment.refunded", f.now.Add(-time.Hour), `{"payment_id":"`+first+`:id:123","currency":"USD"}`)
+	secondRefund := f.event(buyer, nil, "payment.refunded", f.now.Add(-time.Minute), `{"payment_id":"`+second+`:id:123","currency":"USD"}`)
+	if res, err := f.ledger().RunWorkspace(ctx, f.ws); err != nil || res.Revenue != 4 {
+		t.Fatalf("plugin refund was not booked in the ads ledger: %+v %v", res, err)
+	}
+	for _, want := range []struct {
+		event, campaign string
+		amount          int64
+	}{{firstRefund, f.brandCamp, -1200}, {secondRefund, f.spring, -8000}} {
+		var amount int64
+		var campaign string
+		if err := f.pool.QueryRow(ctx, `SELECT value_minor,touch_campaign_entity_id FROM ad_revenue WHERE workspace_id=$1 AND brand_id=$2 AND event_id=$3`,
+			f.ws, f.brand, want.event).Scan(&amount, &campaign); err != nil || amount != want.amount || campaign != want.campaign {
+			t.Fatalf("refund matched the wrong merchant: got %d and %s, error %v", amount, campaign, err)
+		}
+	}
+}
+
 func TestLedgerSignupPaymentRepeatRefund(t *testing.T) {
 	got := track.Capture(t)
 	f := newFixture(t)
