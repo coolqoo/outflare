@@ -749,9 +749,9 @@ func (r *run) refund(ctx context.Context, tx pgx.Tx, e event) error {
 	var paid int64
 	err := tx.QueryRow(ctx, `SELECT r.acquisition_id::text, r.touch_campaign_entity_id::text, r.touch_connector, r.bucket, r.currency, r.value_minor
 		FROM ad_revenue r JOIN customer_events o ON o.workspace_id=r.workspace_id AND o.id=r.event_id
-		JOIN customer_events f ON f.workspace_id=r.workspace_id AND f.id=$3
 		WHERE r.workspace_id=$1 AND r.brand_id=$2 AND o.name='payment.succeeded'
-		  AND billing_event_payment_key(o)=billing_event_payment_key(f)
+		  AND billing_event_payment_key(o)=(SELECT billing_refund_payment_key(f,$2) FROM customer_events f
+			WHERE f.workspace_id=$1 AND f.id=$3)
 		ORDER BY o.occurred_at LIMIT 1`, r.ws, *e.brand, e.id).Scan(&acqID, &touchCampaign, &touchConnector, &bucket, &currency, &paid)
 	if errors.Is(err, pgx.ErrNoRows) {
 		metrics.PaidAdsLedgerEvent("refund", "no_payment")

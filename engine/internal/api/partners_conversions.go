@@ -742,17 +742,22 @@ func (c *conversionRun) reportedPluginConversionID(ctx context.Context, kind, pr
 	err := c.tx.QueryRow(ctx, `SELECT v.id::text FROM partner_conversions v
 		JOIN customer_events e ON e.workspace_id=v.workspace_id AND e.brand_id=v.brand_id AND e.record_id=v.record_id
 		WHERE v.workspace_id=$1 AND v.brand_id=$2 AND v.program_id=$3 AND v.record_id=$4
-		AND v.type=$5 AND v.source IN ('api','postback') AND v.refund_of IS NOT DISTINCT FROM NULLIF($6,'')::uuid
+		AND v.type=$5 AND v.refund_of IS NOT DISTINCT FROM NULLIF($6,'')::uuid
 		AND v.external_id<>'' AND v.external_id=e.properties->>($7::text)
 		AND e.name=$8 AND e.source=$9
 		AND e.message_id IN ($9 || ':' || $10 || ':' || v.brand_id || ':' || $11,
 			$9 || ':' || $10 || ':' || v.brand_id || ':' || plugin_refund_key($11))
-		AND ($5='refund' OR (v.amount_cents::text=e.properties->>'amount_minor' AND v.currency=upper(e.properties->>'currency')
+		AND (v.source IN ('api','postback') OR ($5='refund' AND v.source='billing' AND EXISTS (
+			SELECT 1 FROM transactions t WHERE t.workspace_id=v.workspace_id AND t.brand_id=v.brand_id AND t.record_id=v.record_id
+			AND t.kind IN ('refund','chargeback') AND t.source IN ('api','events') AND t.source_id=v.external_id
+			AND t.refund_of=billing_event_payment_key(e))))
+		AND ($5='refund' OR (v.currency=upper(e.properties->>'currency')
+			AND (v.amount_cents::text=e.properties->>'amount_minor' OR plugin_payment_single_merchant(v.workspace_id,v.brand_id,e.source,$11))
 			AND NOT EXISTS (SELECT 1 FROM customer_events other
 				WHERE other.workspace_id=e.workspace_id AND other.brand_id=e.brand_id AND other.record_id=e.record_id
 				AND other.name=e.name AND left(other.source,7)='plugin_' AND other.message_id<>e.message_id
-				AND other.properties->>'payment_id'=v.external_id AND other.properties->>'amount_minor'=v.amount_cents::text
-				AND upper(other.properties->>'currency')=v.currency)))`,
+				AND other.properties->>'payment_id'=v.external_id AND upper(other.properties->>'currency')=v.currency
+				AND (other.properties->>'amount_minor'=v.amount_cents::text OR v.amount_cents::text<>e.properties->>'amount_minor'))))`,
 		c.ws, c.brand, program, rec, kind, saleID, property, event, c.in.billingPlugin, slot, scopedID).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil

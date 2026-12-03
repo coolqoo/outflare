@@ -424,21 +424,15 @@ func (r *Runner) creditBatch(ctx context.Context, ws, brand string, names []stri
 func creditRefund(ctx context.Context, tx pgx.Tx, ws string, c conversion) (done, waiting bool, err error) {
 	var orig string
 	var credited bool
-	err = tx.QueryRow(ctx, `WITH candidates AS (
-		SELECT o.id, a.event_id IS NOT NULL AS credited, k.payment_key=k.refund_key AS exact
-		FROM customer_events f JOIN customer_events o ON o.workspace_id=f.workspace_id AND o.name='payment.succeeded'
+	err = tx.QueryRow(ctx, `SELECT o.id::text, a.event_id IS NOT NULL AS credited
+		FROM customer_events o
 		LEFT JOIN attribution_conversions a ON a.workspace_id=o.workspace_id AND a.event_id=o.id
 			AND a.brand_id IS NOT DISTINCT FROM $3::uuid
-		CROSS JOIN LATERAL (SELECT billing_event_payment_key(o) AS payment_key, billing_event_payment_key(f) AS refund_key) k
-		WHERE f.workspace_id=$1 AND f.id=$2
+		WHERE o.workspace_id=$1 AND o.name='payment.succeeded'
 		AND COALESCE(o.brand_id,outflare_first_brand(o.workspace_id)) IS NOT DISTINCT FROM $3::uuid
-		AND (k.payment_key=k.refund_key OR (left(f.source,7)<>'plugin_' AND left(o.source,7)='plugin_'
-			AND k.refund_key=o.properties->>'payment_id' AND (f.record_id IS NULL OR o.record_id=f.record_id)))
-	), ranked AS (
-		SELECT *, count(*) FILTER (WHERE NOT exact) OVER () AS aliases FROM candidates
-	)
-	SELECT id::text, credited FROM ranked WHERE exact OR aliases=1
-	ORDER BY exact DESC, credited DESC, id LIMIT 1`, ws, c.id, c.brandID).Scan(&orig, &credited)
+		AND billing_event_payment_key(o)=(SELECT billing_refund_payment_key(f,$3) FROM customer_events f
+			WHERE f.workspace_id=$1 AND f.id=$2)
+		ORDER BY credited DESC, o.id LIMIT 1`, ws, c.id, c.brandID).Scan(&orig, &credited)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
 	}

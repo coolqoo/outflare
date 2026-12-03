@@ -129,6 +129,43 @@ func TestAdConversionAdjustments(t *testing.T) {
 	const first = "1f0a8760-1e3d-4fb6-ae10-e595deec60c0"
 	const second = "2e4e7b56-c281-4c6e-bb65-4045cf535c11"
 	now := time.Now()
+	// A backend refund supplies only the raw charge ID. Restate the value
+	// using the same payment and transaction ID Google already received.
+	const rawID = "example-charge"
+	scoped := first + ":id:" + rawID
+	if _, err := e.pool.Exec(ctx, `INSERT INTO transactions (workspace_id,brand_id,record_id,kind,amount_minor,currency,brand_currency,source,source_id,occurred_at)
+		VALUES ($1,$2,$3,'payment',10000,'USD','USD',$4,$5,$6)`, ws, brand, ana, plugin, scoped, now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	charge := plugin + ":charge:" + brand + ":" + scoped
+	if _, err := e.pool.Exec(ctx, `INSERT INTO customer_events (workspace_id,brand_id,record_id,kind,name,source,properties,message_id,occurred_at)
+		VALUES ($1,$2,$3,'track','payment.succeeded',$4,$5,$6,$7)`, ws, brand, ana, plugin,
+		map[string]any{"payment_id": rawID, "payment_source_id": scoped, "amount_minor": 10000, "currency": "USD"}, charge, now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := adconv.Match(ctx, e.pool, ws); err != nil || n != 1 {
+		t.Fatalf("match plugin conversion: %d %v", n, err)
+	}
+	if res, err := sender.SendRule(ctx, ws, rule); err != nil || res.Sent != 1 {
+		t.Fatalf("send plugin conversion: %+v %v", res, err)
+	}
+	up = uploads()
+	if last = up[len(up)-1]; !strings.Contains(last, `"conversionValue":100`) {
+		t.Fatalf("plugin conversion: %s", last)
+	}
+	owner.must(200, "POST", base+"/customer-events", map[string]any{"type": "track", "userId": "u1", "event": "payment.refunded",
+		"messageId": "example-backend-refund", "properties": map[string]any{"payment_id": rawID, "amount_minor": 2000, "currency": "USD"}})
+	if n, err := adconv.MatchAdjustments(ctx, e.pool, ws); err != nil || n != 1 {
+		t.Fatalf("match raw refund: %d %v", n, err)
+	}
+	if res, err := sender.AdjustRule(ctx, ws, rule); err != nil || res.Sent != 1 {
+		t.Fatalf("send raw refund adjustment: %+v %v", res, err)
+	}
+	up = uploads()
+	if last = up[len(up)-1]; !strings.Contains(last, `"conversionValue":80`) || !strings.Contains(last, `"transactionId":"`+charge+`"`) {
+		t.Fatalf("plugin conversion restatement: %s", last)
+	}
+
 	want := map[string]int64{}
 	for _, tc := range []struct {
 		provider, sourceID, refundID string

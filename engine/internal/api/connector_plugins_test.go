@@ -763,12 +763,13 @@ func TestConnectorPluginPaymentsBudgetAndMedia(t *testing.T) {
 func TestPluginBillingMatchesReportedConversions(t *testing.T) {
 	for _, tc := range []struct {
 		name                      string
-		refund, net               int
+		charge, refund, net       int
 		reportFirst, lateReferral bool
 	}{
-		{name: "sale reported while queued", reportFirst: true, net: 2000},
-		{name: "partial refund reported before sync", refund: 2000, net: 1600},
-		{name: "full refund after late referral", lateReferral: true, refund: 10000},
+		{name: "sale reported while queued", charge: 10000, reportFirst: true, net: 2000},
+		{name: "tax included in queued sale", charge: 10800, reportFirst: true, net: 2000},
+		{name: "partial refund reported before sync", charge: 10000, refund: 2000, net: 1600},
+		{name: "full refund after late referral", charge: 10000, lateReferral: true, refund: 10000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := freshEnv(t)
@@ -796,7 +797,7 @@ func TestPluginBillingMatchesReportedConversions(t *testing.T) {
 			const saleID = merchant + ":id:123"
 			at := time.Now().UTC().Truncate(time.Second)
 			if _, err := e.pool.Exec(ctx, `INSERT INTO transactions (workspace_id,brand_id,record_id,kind,amount_minor,currency,brand_currency,source,source_id,occurred_at)
-				VALUES ($1,$2,$3,'payment',10000,'USD','USD',$4,$5,$6)`, ws, brand, buyer, provider, saleID, at); err != nil {
+				VALUES ($1,$2,$3,'payment',$4,'USD','USD',$5,$6,$7)`, ws, brand, buyer, tc.charge, provider, saleID, at); err != nil {
 				t.Fatal(err)
 			}
 			queue := func(kind, name, messageID, externalID, refundOf string, amount int) int64 {
@@ -842,7 +843,7 @@ func TestPluginBillingMatchesReportedConversions(t *testing.T) {
 				}
 			}
 
-			saleJob := queue("sale", "payment.succeeded", provider+":charge:"+brand+":"+saleID, saleID, "", 10000)
+			saleJob := queue("sale", "payment.succeeded", provider+":charge:"+brand+":"+saleID, saleID, "", tc.charge)
 			reportSale := func() {
 				t.Helper()
 				owner.must(201, "POST", conversions, map[string]any{"type": "sale", "program": program, "record_id": buyer,
@@ -867,6 +868,111 @@ func TestPluginBillingMatchesReportedConversions(t *testing.T) {
 				FROM partner_conversions WHERE workspace_id=$1 AND brand_id=$2 AND program_id=$3`, ws, brand, program).
 				Scan(&sales, &refunded, &net); err != nil || sales != 1 || refunded != tc.refund || net != tc.net {
 				t.Fatalf("sales=%d, refunded=%d, net commission=%d, want 1/%d/%d: %v", sales, refunded, net, tc.refund, tc.net, err)
+			}
+		})
+	}
+}
+
+func TestPluginSyncDeduplicatesReportedPayments(t *testing.T) {
+	if os.Getenv("TEST_DATABASE_URL") == "" {
+		t.Skip("TEST_DATABASE_URL not set")
+	}
+	upload := base64.StdEncoding.EncodeToString(testPlugin(t, "engine/internal/api/testdata/capabilityplugin", "1.0.0"))
+	for _, tc := range []struct {
+		name                              string
+		amount, payments, revenue, net    int
+		fromTransactions, anotherMerchant bool
+	}{
+		{name: "sale before taxed charge", amount: 1100, payments: 1, revenue: 1100, net: 180},
+		{name: "refund before sales source switch", amount: 1200, payments: 1, revenue: 1200, net: 200, fromTransactions: true},
+		{name: "another merchant can use the same ID", amount: 1100, payments: 2, revenue: 2300, net: 420, anotherMerchant: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			rt, err := plugins.NewRuntime(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = rt.Close(context.Background()) })
+			e := freshEnvWith(t, func(opts *api.Options) {
+				opts.Files = &memBlobs{m: map[string][]byte{}}
+				opts.Integrations.Plugins = &plugins.Store{Pool: opts.Integrations.Pool, Runtime: rt}
+			})
+			owner, ws := setupOwner(t, e.h)
+			base := "/v1/workspaces/" + ws
+			p := owner.must(201, "POST", base+"/plugins/packages", map[string]string{"upload": upload})
+			provider := owner.must(201, "POST", base+"/plugins", map[string]any{"digest": p["digest"]})["connector"].(string)
+			connection := owner.must(201, "POST", base+"/integrations", map[string]any{
+				"connector": provider, "credentials": map[string]string{"api_key": "test_merchant_one"},
+			})["id"].(string)
+			if tc.anotherMerchant {
+				owner.must(201, "POST", base+"/integrations", map[string]any{
+					"connector": provider, "credentials": map[string]string{"api_key": "test_merchant_two"},
+				})
+			}
+			var brand string
+			if err := e.pool.QueryRow(ctx, `SELECT outflare_first_brand($1)::text`, ws).Scan(&brand); err != nil {
+				t.Fatal(err)
+			}
+			brandPath := "/v1/brands/" + brand
+			source := provider
+			if tc.fromTransactions {
+				source = "transactions"
+			}
+			program := owner.must(201, "POST", brandPath+"/partner-programs", map[string]any{
+				"name": "Example affiliates", "kind": "affiliate", "sales_source": source,
+			})["id"].(string)
+			owner.must(201, "POST", brandPath+"/partners", map[string]any{"program": program, "email": "partner@acme.example", "code": "example-partner"})
+			const buyer = "example-buyer-one"
+			owner.must(201, "POST", brandPath+"/partner-conversions", map[string]any{"type": "signup", "program": program,
+				"customer_id": buyer, "ref": "example-partner", "occurred_at": "2026-11-29T12:00:00Z"})
+
+			e.runCRMImports(t)
+			waitBilling := func(provider string, want int) {
+				t.Helper()
+				deadline := time.Now().Add(10 * time.Second)
+				for {
+					var done int
+					if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE workspace_id=$1 AND kind='partners.billing_conversion'
+						AND payload->>'provider'=$2 AND status='succeeded'`, ws, provider).Scan(&done); err != nil {
+						t.Fatal(err)
+					}
+					if done >= want {
+						return
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("%s billing jobs completed: %d, want %d", provider, done, want)
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+			}
+			if tc.fromTransactions {
+				owner.must(201, "POST", brandPath+"/transactions", map[string]any{"kind": "payment", "amount_minor": tc.amount,
+					"currency": "USD", "source_id": "123", "user_id": buyer})
+				waitBilling(source, 1)
+				owner.must(201, "POST", brandPath+"/transactions", map[string]any{"kind": "refund", "amount_minor": 200,
+					"currency": "USD", "source_id": "refund-123", "refund_of": "123", "user_id": buyer})
+				waitBilling(source, 2)
+				owner.must(200, "PATCH", brandPath+"/partner-programs/"+program, map[string]any{"sales_source": provider})
+			} else {
+				owner.must(201, "POST", brandPath+"/partner-conversions", map[string]any{"type": "sale", "program": program,
+					"customer_id": buyer, "external_id": "123", "amount_cents": tc.amount, "currency": "USD"})
+			}
+			if err := e.srv.SyncPayments(ctx, ws, connection); err != nil {
+				t.Fatal(err)
+			}
+			var payments, revenue int
+			if err := e.pool.QueryRow(ctx, `SELECT count(*),COALESCE(sum(amount_minor),0) FROM transactions
+				WHERE workspace_id=$1 AND brand_id=$2 AND kind='payment'`, ws, brand).Scan(&payments, &revenue); err != nil || payments != tc.payments || revenue != tc.revenue {
+				t.Fatalf("payments=%d revenue=%d, want %d/%d: %v", payments, revenue, tc.payments, tc.revenue, err)
+			}
+			waitBilling(provider, tc.payments) // the refund job and any new sale job
+			var sales, refunded, net int
+			if err := e.pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE type='sale'), COALESCE(sum(amount_cents) FILTER (WHERE type='refund'),0),
+				(SELECT COALESCE(sum(amount_cents),0) FROM partner_rewards WHERE workspace_id=$1 AND brand_id=$2 AND program_id=$3 AND status<>'rejected')
+				FROM partner_conversions WHERE workspace_id=$1 AND brand_id=$2 AND program_id=$3`, ws, brand, program).
+				Scan(&sales, &refunded, &net); err != nil || sales != tc.payments || refunded != 200 || net != tc.net {
+				t.Fatalf("sales=%d refunded=%d net=%d, want %d/200/%d: %v", sales, refunded, net, tc.payments, tc.net, err)
 			}
 		})
 	}

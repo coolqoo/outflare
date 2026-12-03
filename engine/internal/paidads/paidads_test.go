@@ -101,25 +101,28 @@ func TestLedgerPluginRefundUsesMerchantPayment(t *testing.T) {
 	const second = "2e4e7b56-c281-4c6e-bb65-4045cf535c11"
 	const provider = "plugin_example__billing"
 	for _, row := range []struct {
-		merchant, props string
-		at              time.Time
+		key, props string
+		at         time.Time
 	}{
-		{first, `{"payment_id":"123","amount_minor":1200,"currency":"USD"}`, f.now.Add(-3 * time.Hour)},
-		{second, `{"payment_id":"123","payment_source_id":"` + second + `:id:123","amount_minor":8000,"currency":"USD"}`, f.now.Add(-2 * time.Hour)},
+		{first + ":id:123", `{"payment_id":"123","amount_minor":1200,"currency":"USD"}`, f.now.Add(-3 * time.Hour)},
+		{second + ":id:123", `{"payment_id":"123","payment_source_id":"` + second + `:id:123","amount_minor":8000,"currency":"USD"}`, f.now.Add(-2 * time.Hour)},
+		{first + ":id:example-charge", `{"payment_id":"example-charge","amount_minor":10000,"currency":"USD"}`, f.now.Add(-90 * time.Minute)},
 	} {
 		f.exec(`INSERT INTO customer_events (workspace_id,brand_id,record_id,kind,name,source,properties,message_id,occurred_at)
 			VALUES ($1,$2,$3,'track','payment.succeeded',$4,$5::jsonb,$6,$7)`, f.ws, f.brand, buyer, provider, row.props,
-			provider+":charge:"+f.brand+":"+row.merchant+":id:123", row.at)
+			provider+":charge:"+f.brand+":"+row.key, row.at)
 	}
 	firstRefund := f.event(buyer, nil, "payment.refunded", f.now.Add(-time.Hour), `{"payment_id":"`+first+`:id:123","currency":"USD"}`)
 	secondRefund := f.event(buyer, nil, "payment.refunded", f.now.Add(-time.Minute), `{"payment_id":"`+second+`:id:123","currency":"USD"}`)
-	if res, err := f.ledger().RunWorkspace(ctx, f.ws); err != nil || res.Revenue != 4 {
+	rawRefund := f.event(buyer, nil, "payment.refunded", f.now.Add(-40*time.Minute), `{"payment_id":"example-charge","amount_minor":2000,"currency":"USD"}`)
+	f.event(buyer, nil, "payment.refunded", f.now.Add(-30*time.Minute), `{"payment_id":"123","amount_minor":100,"currency":"USD"}`)
+	if res, err := f.ledger().RunWorkspace(ctx, f.ws); err != nil || res.Revenue != 6 {
 		t.Fatalf("plugin refund was not booked in the ads ledger: %+v %v", res, err)
 	}
 	for _, want := range []struct {
 		event, campaign string
 		amount          int64
-	}{{firstRefund, f.brandCamp, -1200}, {secondRefund, f.spring, -8000}} {
+	}{{firstRefund, f.brandCamp, -1200}, {secondRefund, f.spring, -8000}, {rawRefund, f.spring, -2000}} {
 		var amount int64
 		var campaign string
 		if err := f.pool.QueryRow(ctx, `SELECT value_minor,touch_campaign_entity_id FROM ad_revenue WHERE workspace_id=$1 AND brand_id=$2 AND event_id=$3`,

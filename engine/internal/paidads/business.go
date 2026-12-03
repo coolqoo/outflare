@@ -124,7 +124,8 @@ var paySQL = `pay AS (
 			  AND billing_event_payment_key(o)=x.pid ORDER BY o.occurred_at LIMIT 1), 0) END)
 		ELSE x.minor END AS minor
 	FROM (
-		SELECT e.record_id, e.occurred_at, e.name, billing_event_payment_key(e) AS pid,
+		SELECT e.record_id, e.occurred_at, e.name,
+			CASE WHEN e.name='payment.refunded' THEN billing_refund_payment_key(e,$2) END AS pid,
 			CASE WHEN upper(btrim(COALESCE(e.properties->>'currency', ''))) ~ '^[A-Z]{3}$' THEN upper(btrim(e.properties->>'currency')) ELSE $3 END AS currency,
 			` + minorSQL("e") + ` AS minor
 		FROM customer_events e

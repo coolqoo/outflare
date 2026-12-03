@@ -146,7 +146,8 @@ func samePayment(ctx context.Context, tx pgx.Tx, ws, brand, source, sourceID, ra
 					AND amount_minor=$5 AND currency=$6 THEN 2
 				WHEN $9<>'' AND source IN ('api','events') AND source_id=$9
 					AND ($4='' OR record_id IS NULL OR record_id=NULLIF($4,'')::uuid)
-					AND amount_minor=$5 AND currency=$6
+					AND currency=$6 AND (amount_minor=$5 OR (record_id=NULLIF($4,'')::uuid
+					 AND plugin_payment_single_merchant($10,$1,$3,$2)))
 					AND NOT EXISTS (SELECT 1 FROM unnest(copies) c WHERE starts_with(c,$3 || ':')) THEN 2
 				WHEN $4<>'' AND record_id=NULLIF($4,'')::uuid AND amount_minor=$5 AND currency=$6
 					AND occurred_at BETWEEN $7::timestamptz-$8::interval AND $7::timestamptz+$8::interval
