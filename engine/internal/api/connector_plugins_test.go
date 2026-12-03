@@ -875,6 +875,62 @@ func TestPluginBillingMatchesReportedConversions(t *testing.T) {
 	}
 }
 
+func TestPluginPartnerSaleKeepsReportedID(t *testing.T) {
+	const provider = "plugin_example__billing"
+	const charge = "1f0a8760-1e3d-4fb6-ae10-e595deec60c0:id:P-82"
+	for _, tc := range []struct{ reported, refundOf string }{{"O-41", charge}, {"P-82", "P-82"}} {
+		t.Run(tc.reported, func(t *testing.T) {
+			e := freshEnv(t)
+			owner, ws := setupOwner(t, e.h)
+			ctx := t.Context()
+			var brand string
+			if err := e.pool.QueryRow(ctx, `SELECT outflare_first_brand($1)::text`, ws).Scan(&brand); err != nil {
+				t.Fatal(err)
+			}
+			base := "/v1/brands/" + brand
+			program := owner.must(201, "POST", base+"/partner-programs", map[string]any{"name": "Example affiliates", "kind": "affiliate"})["id"]
+			owner.must(201, "POST", base+"/partners", map[string]any{"program": program, "email": "partner@acme.example", "code": "example-partner"})
+			buyer := owner.must(201, "POST", base+"/records", map[string]any{"type": "person", "name": "Example buyer"})["id"]
+			conversions := base + "/partner-conversions"
+			owner.must(201, "POST", conversions, map[string]any{"type": "signup", "program": program, "record_id": buyer, "ref": "example-partner"})
+			if _, err := e.pool.Exec(ctx, `INSERT INTO transactions (workspace_id,brand_id,record_id,kind,amount_minor,currency,brand_currency,source,source_id,occurred_at)
+				VALUES ($1,$2,$3,'payment',10000,'USD','USD',$4,$5,now()-interval '1 minute')`, ws, brand, buyer, provider, charge); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.pool.Exec(ctx, `INSERT INTO customer_events (workspace_id,brand_id,record_id,kind,name,source,message_id,properties,occurred_at)
+				VALUES ($1,$2,$3,'track','payment.succeeded',$4,$5,$6,now()-interval '1 minute')`, ws, brand, buyer, provider,
+				provider+":charge:"+brand+":"+charge, map[string]any{"payment_id": "P-82", "payment_source_id": charge, "amount_minor": 10000, "currency": "USD"}); err != nil {
+				t.Fatal(err)
+			}
+			sale := map[string]any{"type": "sale", "program": program, "record_id": buyer, "external_id": tc.reported, "amount_cents": 10000, "currency": "USD"}
+			original := owner.must(201, "POST", conversions, sale)["conversion"].(map[string]any)
+			for _, id := range []string{tc.reported, charge} {
+				sale["external_id"] = id
+				got := owner.must(200, "POST", conversions, sale)
+				if got["duplicate"] != true || got["conversion"].(map[string]any)["id"] != original["id"] {
+					t.Fatalf("%s did not return the same sale: %v", id, got)
+				}
+			}
+			var sales, payments, net int
+			if err := e.pool.QueryRow(ctx, `SELECT count(*),
+				(SELECT count(*) FROM transactions WHERE workspace_id=$1 AND brand_id=$2 AND kind='payment'),
+				(SELECT COALESCE(sum(amount_cents),0) FROM partner_rewards WHERE workspace_id=$1 AND brand_id=$2 AND program_id=$3 AND status<>'rejected')
+				FROM partner_conversions WHERE workspace_id=$1 AND brand_id=$2 AND program_id=$3 AND type='sale'`, ws, brand, program).
+				Scan(&sales, &payments, &net); err != nil || sales != 1 || payments != 1 || net != 2000 {
+				t.Fatalf("sales=%d payments=%d net=%d, want 1/1/2000: %v", sales, payments, net, err)
+			}
+			refund := owner.must(201, "POST", conversions, map[string]any{"type": "refund", "program": program, "refund_of": tc.refundOf, "external_id": "example-refund"})
+			if original["external_id"] != tc.reported || refund["conversion"].(map[string]any)["refund_of"] != original["id"] {
+				t.Fatalf("sale and refund did not keep the reported reference: %v %v", original, refund)
+			}
+			if err := e.pool.QueryRow(ctx, `SELECT COALESCE(sum(amount_cents),0) FROM partner_rewards
+				WHERE workspace_id=$1 AND brand_id=$2 AND program_id=$3 AND status<>'rejected'`, ws, brand, program).Scan(&net); err != nil || net != 0 {
+				t.Fatalf("net commission after full refund = %d, want zero: %v", net, err)
+			}
+		})
+	}
+}
+
 func TestPluginSyncDeduplicatesReportedPayments(t *testing.T) {
 	if os.Getenv("TEST_DATABASE_URL") == "" {
 		t.Skip("TEST_DATABASE_URL not set")

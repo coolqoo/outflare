@@ -258,13 +258,7 @@ func (c *conversionRun) transaction(ctx context.Context, rec string, amount *int
 	}
 	if in.Type == "sale" && kept.ID != "" {
 		c.in.AmountCents, c.in.Currency = &kept.AmountMinor, kept.Currency
-		// Only a shared merchant ID identifies the same partner sale. A
-		// time-and-amount match in the ledger keeps the reported sale ID.
-		_, _, reportedScoped := pluginChargeID(in.ExternalID)
-		_, _, keptScoped := pluginChargeID(kept.SourceID)
-		if kept.matchedPaymentID && (reportedScoped || keptScoped) {
-			c.in.ExternalID = kept.SourceID
-		}
+		c.salePaymentID = kept.ID
 	}
 	return true, nil
 }
@@ -418,15 +412,16 @@ func optMembership(row pgx.Row) (*membershipRow, error) {
 
 // conversionRun is one conversion being recorded in a transaction.
 type conversionRun struct {
-	s       *Server
-	tx      pgx.Tx
-	p       *principal
-	ws      string
-	in      conversionInput
-	source  string
-	program string // the program's id when the caller named one
-	brand   string // on a brand route, the brand: only its programs take the conversion
-	res     conversionResult
+	s             *Server
+	tx            pgx.Tx
+	p             *principal
+	ws            string
+	in            conversionInput
+	source        string
+	program       string // the program's id when the caller named one
+	brand         string // on a brand route, the brand: only its programs take the conversion
+	res           conversionResult
+	salePaymentID string
 }
 
 func (c *conversionRun) audit(ctx context.Context, action, targetType, id string, data map[string]any) error {
@@ -773,6 +768,32 @@ func (c *conversionRun) reportedPluginConversionID(ctx context.Context, kind, pr
 	return id, err
 }
 
+// pluginLedgerSaleID finds a sale through the payment's recorded IDs. Keeping
+// the reported external ID on the sale lets the caller retry or refund it.
+func (c *conversionRun) pluginLedgerSaleID(ctx context.Context, program, rec, reference string) (string, error) {
+	if reference == "" || (c.in.billingPlugin == "" && c.source != "api" && c.source != "postback") {
+		return "", nil
+	}
+	var id string
+	err := c.tx.QueryRow(ctx, `WITH payments AS (
+		SELECT t.* FROM transactions t WHERE t.workspace_id=$1 AND t.kind='payment'
+		AND ($2='' OR t.brand_id=NULLIF($2,'')::uuid) AND ($4='' OR t.record_id=NULLIF($4,'')::uuid)
+		AND (left(t.source,7)='plugin_' OR EXISTS (SELECT 1 FROM unnest(t.copies) c WHERE starts_with(c,'plugin_')))
+		AND (t.id=NULLIF($6,'')::uuid OR ($6='' AND (t.source_id=$5 OR plugin_payment_reference(t.source,t.source_id,$5)
+			OR EXISTS (SELECT 1 FROM unnest(t.copies) c WHERE substring(c FROM strpos(c,':')+1)=$5))))
+	), unique_payment AS (SELECT * FROM payments WHERE (SELECT count(*) FROM payments)=1)
+	SELECT v.id::text FROM unique_payment t JOIN partner_conversions v
+		ON v.workspace_id=t.workspace_id AND v.brand_id=t.brand_id AND v.record_id=t.record_id AND v.currency=t.currency
+	WHERE v.type='sale' AND v.external_id<>'' AND ($3='' OR v.program_id=NULLIF($3,'')::uuid)
+	AND (v.external_id=t.source_id OR EXISTS (SELECT 1 FROM unnest(t.copies) c
+		WHERE substring(c FROM strpos(c,':')+1)=v.external_id))
+	ORDER BY v.created_at,v.id LIMIT 1`, c.ws, c.brand, program, rec, reference, c.salePaymentID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
 func (c *conversionRun) leadOrSale(ctx context.Context) error {
 	in, tx := c.in, c.tx
 	rec, err := c.customer(ctx)
@@ -816,6 +837,15 @@ func (c *conversionRun) leadOrSale(ctx context.Context) error {
 	}
 	if m != nil && in.Type == "sale" && in.ExternalID != "" {
 		// The first report to credit this sale keeps its ID, whichever way it came in.
+		var exact string
+		err := tx.QueryRow(ctx, `SELECT id::text FROM partner_conversions WHERE workspace_id=$1 AND program_id=$2
+			AND type='sale' AND external_id=$3`, c.ws, m.programID, in.ExternalID).Scan(&exact)
+		if err == nil {
+			return c.duplicate(ctx, exact)
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 		if (c.source == "api" || c.source == "postback") && m.brandID != nil {
 			currency := in.Currency
 			if currency == "" {
@@ -837,6 +867,15 @@ func (c *conversionRun) leadOrSale(ctx context.Context) error {
 		return err
 	}
 	in = c.in
+	if m != nil && in.Type == "sale" && (c.salePaymentID != "" || in.billingPlugin != "") {
+		id, err := c.pluginLedgerSaleID(ctx, m.programID, rec, in.ExternalID)
+		if err != nil {
+			return err
+		}
+		if id != "" {
+			return c.duplicate(ctx, id)
+		}
+	}
 	switch {
 	case m == nil:
 		c.res.Reason = "no_partner"
@@ -1115,7 +1154,10 @@ func (c *conversionRun) refund(ctx context.Context) error {
 			AND ($5='' OR v.brand_id=NULLIF($5,'')::uuid) FOR UPDATE OF v`, c.ws, in.linkedPaymentID, c.program, in.RecordID, c.brand))
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		id, aliasErr := c.pluginConversionAlias(ctx, "sale", c.program, in.RecordID, "", in.RefundOf)
+		id, aliasErr := c.pluginLedgerSaleID(ctx, c.program, in.RecordID, in.RefundOf)
+		if aliasErr == nil && id == "" {
+			id, aliasErr = c.pluginConversionAlias(ctx, "sale", c.program, in.RecordID, "", in.RefundOf)
+		}
 		if aliasErr != nil {
 			return aliasErr
 		}

@@ -36,12 +36,14 @@ Revenue, [attribution](attribution.md) and the [conversions sent back to ad netw
 
 **When the same payment arrives twice**, from two of these, it is kept once and counted once. Outflare takes them as the same payment when:
 
-1. **They share an id.** The event's `order_id` (or `transaction_id`, or `payment_id`) is the transaction's `source_id`, or a connector's charge id. This is the reliable way: **send the same id in both.**
+1. **They share an id.** An order's `order_id`, `transaction_id`, and `payment_id` can each identify the same payment. Use a reference that uniquely names the payment to report it again or to refund it, even if the refund arrives first.
 2. **Or, with no shared id,** the same person paid the same amount in the same currency within 15 minutes, and that payment is still waiting for its copy from this way. A payment that already has its copy from this way, under another id, is a different payment.
 
 Payment plugins scope charge IDs to the merchant. For the same brand, buyer and currency, a raw charge ID counts once if it identifies a single merchant. The first report sets the amount for revenue and partner commissions. If an order reports 100 before the plugin reports 108 with tax, Outflare keeps 100. If the plugin arrives first, Outflare keeps 108.
 
 When the raw ID could name more than one merchant, send the full merchant-qualified `source_id` shown in the transaction ledger. Use it as `source_id` in the transactions API, as the order's payment reference (for example, `payment_id`), or as `external_id` in a partner sale report. Each merchant's full ID identifies a separate payment, even if the buyer, amount and time are the same. To update the status of an existing API payment, resend its original `source_id`.
+
+A partner sale keeps the first accepted `external_id` in its program. You can retry or refund the sale using that ID. Once it is linked to a plugin payment, that payment's full ID can also identify the sale.
 
 The two can arrive at the same moment: each way takes turns on the payment's id, so the second waits for the first and is kept as it, with its person. A guess (2) can miss, when the amounts or currencies differ or the two come more than 15 minutes apart, or join two real payments of the same amount, so [Developer setup](developer-setup.md#payments-sent-from-your-server) shows every payment matched by a guess, and every one whose two copies disagree on the amount.
 
