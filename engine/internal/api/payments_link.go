@@ -146,17 +146,23 @@ func pluginChargeID(id string) (kind, charge string, ok bool) {
 	return kind, charge, scoped && charge != "" && (kind == "id" || kind == "sha256")
 }
 
-func checkPaymentReference(ctx context.Context, tx pgx.Tx, ws, brand, rec, currency, id string) error {
-	if _, _, full := pluginChargeID(id); id == "" || full {
-		return nil
+// checkPaymentReference returns true for an existing payment from this source.
+// Only a cross-source match or a new report needs merchant disambiguation.
+func checkPaymentReference(ctx context.Context, tx pgx.Tx, ws, brand, rec, currency, source, id string) (bool, error) {
+	if id == "" {
+		return false, nil
 	}
-	var ambiguous bool
-	err := tx.QueryRow(ctx, `SELECT count(*) > 1 FROM plugin_payment_namespaces($1,$2,NULLIF($3,'')::uuid,$4,$5)`,
-		ws, brand, rec, currency, id).Scan(&ambiguous)
+	_, _, full := pluginChargeID(id)
+	var exact, ambiguous bool
+	err := tx.QueryRow(ctx, `SELECT exact, CASE WHEN exact OR $7 THEN false ELSE (
+		SELECT count(*) > 1 FROM plugin_payment_namespaces($1,$2,NULLIF($3,'')::uuid,$4,$5)) END
+		FROM (SELECT EXISTS (SELECT 1 FROM transactions WHERE workspace_id=$1 AND brand_id=$2
+			AND kind='payment' AND source=$6 AND source_id=$5) AS exact) found`,
+		ws, brand, rec, currency, id, source, full).Scan(&exact, &ambiguous)
 	if err == nil && ambiguous {
-		return errInvalid("use the full source_id because several merchants can use this payment reference")
+		return false, errInvalid("use the full source_id because several merchants can use this payment reference")
 	}
-	return err
+	return exact, err
 }
 
 // samePayment first matches shared IDs. A plugin aliases a raw ID only for
@@ -165,7 +171,7 @@ func checkPaymentReference(ctx context.Context, tx pgx.Tx, ws, brand, rec, curre
 func samePayment(ctx context.Context, tx pgx.Tx, ws, brand, source, sourceID, rawID, recordID string, amountMinor int64, currency string, at time.Time) (knownPayment, bool, error) {
 	var k knownPayment
 	if source == "api" || source == orderSource {
-		if err := checkPaymentReference(ctx, tx, ws, brand, recordID, currency, sourceID); err != nil {
+		if exact, err := checkPaymentReference(ctx, tx, ws, brand, recordID, currency, source, sourceID); err != nil || exact {
 			return k, false, err
 		}
 	}
@@ -449,10 +455,8 @@ type paidRef struct {
 }
 
 // findPayment finds the brand's payment a refund names, by any id its
-// sender has for it: the payment's source_id (an order's order_id), Outflare's
-// transaction id, the order event's messageId (with or without an "order-"
-// style prefix, or the website's "browser:"), so a developer never has to
-// know which one Outflare keeps. ok is false when none matches.
+// sender has for it: the payment's source_id, Outflare's transaction id,
+// an order or message ID, or a matched copy. ok is false when none matches.
 func findPayment(ctx context.Context, tx pgx.Tx, ws, brand, ref, recordID string) (paidRef, bool, error) {
 	var p paidRef
 	ref = strings.TrimSpace(ref)
@@ -469,8 +473,13 @@ func findPayment(ctx context.Context, tx pgx.Tx, ws, brand, ref, recordID string
 				AND e.brand_id = t.brand_id
 				AND e.properties->>'outflare_payment' IN ('payment:' || t.brand_id::text || ':' || t.source_id,
 				    t.source || ':charge:' || t.source_id, t.source || ':charge:' || t.brand_id::text || ':' || t.source_id)) THEN 2
-			WHEN plugin_payment_reference(t.source,t.source_id,$3)
-				AND ($4='' OR t.record_id=NULLIF($4,'')::uuid OR t.record_id IS NULL) THEN 1 END AS priority
+			WHEN ($4='' OR t.record_id=NULLIF($4,'')::uuid OR t.record_id IS NULL) AND (
+				plugin_payment_reference(t.source,t.source_id,$3) OR 'api:' || $3=ANY(t.copies) OR 'events:' || $3=ANY(t.copies)
+				OR EXISTS (SELECT 1 FROM customer_events e
+					WHERE e.workspace_id=$1 AND e.brand_id=t.brand_id AND e.name='order_completed'
+					AND $3 IN (e.properties->>'order_id',e.properties->>'orderId',e.properties->>'payment_id',e.properties->>'transaction_id')
+					AND e.properties->>'outflare_payment' IN ('payment:' || t.brand_id::text || ':' || t.source_id,
+						t.source || ':charge:' || t.source_id, t.source || ':charge:' || t.brand_id::text || ':' || t.source_id))) THEN 1 END AS priority
 		FROM transactions t WHERE t.workspace_id=$1 AND t.brand_id=$2 AND t.kind='payment'
 		), ranked AS (SELECT *,count(*) FILTER (WHERE priority=1) OVER () AS raw_matches FROM matches WHERE priority IS NOT NULL)
 		SELECT id::text,source_id,currency,amount_minor FROM ranked WHERE priority<>1 OR raw_matches=1

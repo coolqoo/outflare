@@ -257,7 +257,14 @@ func (c *conversionRun) transaction(ctx context.Context, rec string, amount *int
 		return false, err
 	}
 	if in.Type == "sale" && kept.ID != "" {
-		c.in.ExternalID, c.in.AmountCents, c.in.Currency = kept.SourceID, &kept.AmountMinor, kept.Currency
+		c.in.AmountCents, c.in.Currency = &kept.AmountMinor, kept.Currency
+		// Only a shared merchant ID identifies the same partner sale. A
+		// time-and-amount match in the ledger keeps the reported sale ID.
+		_, _, reportedScoped := pluginChargeID(in.ExternalID)
+		_, _, keptScoped := pluginChargeID(kept.SourceID)
+		if kept.matchedPaymentID && (reportedScoped || keptScoped) {
+			c.in.ExternalID = kept.SourceID
+		}
 	}
 	return true, nil
 }
@@ -814,7 +821,7 @@ func (c *conversionRun) leadOrSale(ctx context.Context) error {
 			if currency == "" {
 				currency = m.currency
 			}
-			if err := checkPaymentReference(ctx, tx, c.ws, *m.brandID, rec, currency, in.ExternalID); err != nil {
+			if _, err := checkPaymentReference(ctx, tx, c.ws, *m.brandID, rec, currency, "api", in.ExternalID); err != nil {
 				return err
 			}
 		}

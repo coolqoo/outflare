@@ -54,6 +54,7 @@ type transactionView struct {
 	OccurredAt       time.Time  `json:"occurred_at"`
 	CreatedAt        time.Time  `json:"created_at"`
 	UpdatedAt        *time.Time `json:"updated_at"`
+	matchedPaymentID bool
 }
 
 const transactionColumns = `t.id::text, t.brand_id::text, t.record_id::text, t.kind, t.status, t.amount_minor, t.currency, t.brand_amount_minor,
@@ -221,6 +222,7 @@ func addTransaction(ctx context.Context, tx pgx.Tx, p *principal, ws, brand stri
 			if v, err = scanTransaction(tx.QueryRow(ctx, `SELECT `+transactionColumns+` FROM transactions t WHERE t.id = $1`, known.id)); err != nil {
 				return v, false, false, err
 			}
+			v.matchedPaymentID = known.matchedByID
 			if known.source == "api" || known.source == orderSource {
 				_, err = countPayment(ctx, tx, ws, v)
 			}

@@ -888,6 +888,7 @@ func TestPluginSyncDeduplicatesReportedPayments(t *testing.T) {
 		{name: "plugin first", merchant: "tax", order: "plugin", payments: 1, revenue: 10800, net: 2160},
 		{name: "refund before sales source switch", merchant: "paid", order: "switch", payments: 1, revenue: 10000, refunds: 2000, net: 1600},
 		{name: "two merchants with the same raw ID", merchant: "tax", order: "two", payments: 2, revenue: 20800, refunds: 2000, net: 3760},
+		{name: "pending API payment before connecting merchants", merchant: "tax", order: "pending"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -910,7 +911,10 @@ func TestPluginSyncDeduplicatesReportedPayments(t *testing.T) {
 					"connector": provider, "credentials": map[string]string{"api_key": "test_merchant_" + merchant},
 				})["id"].(string)
 			}
-			connection := connect(tc.merchant)
+			var connection string
+			if tc.order != "pending" {
+				connection = connect(tc.merchant)
+			}
 			var brand string
 			if err := e.pool.QueryRow(ctx, `SELECT outflare_first_brand($1)::text`, ws).Scan(&brand); err != nil {
 				t.Fatal(err)
@@ -996,6 +1000,26 @@ func TestPluginSyncDeduplicatesReportedPayments(t *testing.T) {
 				owner.must(200, "PATCH", brandPath+"/partner-programs/"+program, map[string]any{"sales_source": provider})
 				sync(connection)
 				waitBilling(provider, 2)
+			case "pending":
+				path := brandPath + "/transactions"
+				body := map[string]any{"kind": "payment", "status": "pending", "amount_minor": 10000,
+					"currency": "USD", "source_id": "bank-42", "user_id": buyer}
+				original := owner.must(201, "POST", path, body)
+				connect(tc.merchant)
+				connect("paid")
+				body["status"] = "succeeded"
+				for range 2 {
+					paid := owner.must(200, "POST", path, body)
+					if paid["id"] != original["id"] || paid["status"] != "succeeded" {
+						t.Fatalf("existing payment did not settle: %v", paid)
+					}
+				}
+				var events int
+				if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM customer_events WHERE workspace_id=$1 AND brand_id=$2
+					AND name='payment.succeeded' AND properties->>'transaction_id'=$3`, ws, brand, original["id"]).Scan(&events); err != nil || events != 1 {
+					t.Fatalf("settlement stored %d payment events, want one: %v", events, err)
+				}
+				return
 			case "two":
 				other := connect("paid")
 				payment(400, "123")

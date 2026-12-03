@@ -57,6 +57,15 @@ func TestRefundsFindTheirPayment(t *testing.T) {
 	if n, minor := refunded("in_2"); n != 1 || minor != 500 {
 		t.Fatalf("partial refund by messageId: %d, %d", n, minor)
 	}
+	// The order number still names the payment when the event carries both IDs.
+	track("Order Completed", "example-independent-message", map[string]any{"order_id": "O-41", "payment_id": "P-82", "revenue": 100, "currency": "USD"})
+	track("Order Refunded", "example-refund-by-order", map[string]any{"order_id": "O-41", "refund_id": "example-refund", "amount": 20, "currency": "USD"})
+	var net int64
+	if err := e.pool.QueryRow(ctx, `SELECT sum(CASE WHEN name='payment.refunded' THEN -1 ELSE 1 END * (properties->>'amount_minor')::bigint)
+		FROM customer_events WHERE workspace_id=$1 AND brand_id=$2 AND name IN ('payment.succeeded','payment.refunded')
+		AND properties->>'payment_id' IN ('O-41','P-82')`, ws, brand).Scan(&net); err != nil || net != 8000 {
+		t.Fatalf("net revenue after refunding by order ID = %d, want 8000: %v", net, err)
+	}
 
 	// An API refund naming the payment by Outflare's transaction id.
 	pay := owner.must(201, "POST", base+"/transactions", map[string]any{"kind": "payment", "amount_minor": 1000, "currency": "USD",

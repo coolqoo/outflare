@@ -304,6 +304,40 @@ func TestPartnerReferralProgram(t *testing.T) {
 
 // A partial refund inside the hold adds a held adjustment; whichever of the
 // two is approved first, the cost logged is the net amount.
+func TestPartnerRefundUsesReportedSaleIDAfterOrderMatch(t *testing.T) {
+	e := freshEnv(t)
+	owner, ws := setupOwner(t, e.h)
+	ctx := t.Context()
+	var brand string
+	if err := e.pool.QueryRow(ctx, `SELECT outflare_first_brand($1)::text`, ws).Scan(&brand); err != nil {
+		t.Fatal(err)
+	}
+	base := "/v1/brands/" + brand
+	program := owner.must(201, "POST", base+"/partner-programs", map[string]any{"name": "Example affiliates", "kind": "affiliate"})["id"]
+	owner.must(201, "POST", base+"/partners", map[string]any{"program": program, "email": "partner@acme.example", "code": "example-partner"})
+	const buyer = "example-refund-buyer"
+	conversions := base + "/partner-conversions"
+	owner.must(201, "POST", conversions, map[string]any{"type": "signup", "program": program, "customer_id": buyer, "ref": "example-partner"})
+	owner.must(200, "POST", "/v1/workspaces/"+ws+"/customer-events", map[string]any{
+		"type": "track", "userId": buyer, "event": "Order Completed", "messageId": "example-order-message",
+		"properties": map[string]any{"order_id": "O-41", "revenue": 100, "currency": "USD"},
+	})
+	sale := owner.must(201, "POST", conversions, map[string]any{"type": "sale", "program": program,
+		"customer_id": buyer, "external_id": "CH-82", "amount_cents": 10000, "currency": "USD"})
+	owner.must(201, "POST", conversions, map[string]any{"type": "refund", "program": program, "external_id": "example-full-refund", "refund_of": "CH-82"})
+	if sale["conversion"].(map[string]any)["external_id"] != "CH-82" {
+		t.Fatalf("sale changed the backend's reference: %v", sale)
+	}
+	var sales, refunds int
+	var net int64
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE name='payment.succeeded'), count(*) FILTER (WHERE name='payment.refunded'),
+		(SELECT COALESCE(sum(amount_cents),0) FROM partner_rewards WHERE workspace_id=$1 AND brand_id=$2 AND program_id=$3 AND status<>'rejected')
+		FROM customer_events WHERE workspace_id=$1 AND brand_id=$2`, ws, brand, program).
+		Scan(&sales, &refunds, &net); err != nil || sales != 1 || refunds != 1 || net != 0 {
+		t.Fatalf("payment events=%d refund events=%d net commission=%d, want 1/1/0: %v", sales, refunds, net, err)
+	}
+}
+
 func TestPartnerRefundDuringHold(t *testing.T) {
 	e := freshEnv(t)
 	owner, ws := setupOwner(t, e.h)
