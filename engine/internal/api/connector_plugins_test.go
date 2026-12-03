@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/outflareai/outflare/engine/internal/adsync"
 	"github.com/outflareai/outflare/engine/internal/api"
 	"github.com/outflareai/outflare/engine/internal/connectors"
@@ -698,17 +700,17 @@ func TestConnectorPluginPaymentsBudgetAndMedia(t *testing.T) {
 		t.Fatalf("retry recorded %d refund links, want one: %v", linkedAudit, err)
 	}
 	duplicate := owner.must(200, "POST", transactions, map[string]any{"kind": "payment", "record_id": recordID,
-		"source_id": "outage-payment", "amount_minor": 900, "currency": "USD", "occurred_at": "2026-12-01T13:00:00Z"})
+		"source_id": paymentID, "amount_minor": 900, "currency": "USD", "occurred_at": "2026-12-01T13:00:00Z"})
 	if duplicate["source_id"] != paymentID {
 		t.Fatalf("API did not match the plugin's raw payment reference: %v", duplicate)
 	}
-	var otherBuyer string
-	if err := e.pool.QueryRow(ctx, `SELECT record_id FROM transactions WHERE workspace_id=$1 AND brand_id=$2 AND source=$3 AND kind='payment'
-		AND source_id LIKE '%:id:123' AND record_id<>$4`, ws, other, plugin, recordID).Scan(&otherBuyer); err != nil {
+	var otherBuyer, otherCharge string
+	if err := e.pool.QueryRow(ctx, `SELECT record_id,source_id FROM transactions WHERE workspace_id=$1 AND brand_id=$2 AND source=$3 AND kind='payment'
+		AND source_id LIKE '%:id:123' AND record_id<>$4`, ws, other, plugin, recordID).Scan(&otherBuyer, &otherCharge); err != nil {
 		t.Fatal(err)
 	}
 	distinct := owner.must(201, "POST", transactions, map[string]any{"kind": "payment", "record_id": otherBuyer,
-		"source_id": "outage-payment", "amount_minor": 700, "currency": "USD"})
+		"source_id": strings.TrimSuffix(otherCharge, "123") + "outage-payment", "amount_minor": 700, "currency": "USD"})
 	if distinct["record_id"] != otherBuyer {
 		t.Fatalf("another buyer's same-number payment was matched: %v", distinct)
 	}
@@ -767,7 +769,7 @@ func TestPluginBillingMatchesReportedConversions(t *testing.T) {
 		reportFirst, lateReferral bool
 	}{
 		{name: "sale reported while queued", charge: 10000, reportFirst: true, net: 2000},
-		{name: "tax included in queued sale", charge: 10800, reportFirst: true, net: 2000},
+		{name: "tax included in queued sale", charge: 10800, reportFirst: true, net: 2160},
 		{name: "partial refund reported before sync", charge: 10000, refund: 2000, net: 1600},
 		{name: "full refund after late referral", charge: 10000, lateReferral: true, refund: 10000},
 	} {
@@ -879,13 +881,13 @@ func TestPluginSyncDeduplicatesReportedPayments(t *testing.T) {
 	}
 	upload := base64.StdEncoding.EncodeToString(testPlugin(t, "engine/internal/api/testdata/capabilityplugin", "1.0.0"))
 	for _, tc := range []struct {
-		name                              string
-		amount, payments, revenue, net    int
-		fromTransactions, anotherMerchant bool
+		name, merchant, order           string
+		payments, revenue, refunds, net int
 	}{
-		{name: "sale before taxed charge", amount: 1100, payments: 1, revenue: 1100, net: 180},
-		{name: "refund before sales source switch", amount: 1200, payments: 1, revenue: 1200, net: 200, fromTransactions: true},
-		{name: "another merchant can use the same ID", amount: 1100, payments: 2, revenue: 2300, net: 420, anotherMerchant: true},
+		{name: "backend first", merchant: "tax", order: "backend", payments: 1, revenue: 10000, net: 2000},
+		{name: "plugin first", merchant: "tax", order: "plugin", payments: 1, revenue: 10800, net: 2160},
+		{name: "refund before sales source switch", merchant: "paid", order: "switch", payments: 1, revenue: 10000, refunds: 2000, net: 1600},
+		{name: "two merchants with the same raw ID", merchant: "tax", order: "two", payments: 2, revenue: 20800, refunds: 2000, net: 3760},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -902,21 +904,20 @@ func TestPluginSyncDeduplicatesReportedPayments(t *testing.T) {
 			base := "/v1/workspaces/" + ws
 			p := owner.must(201, "POST", base+"/plugins/packages", map[string]string{"upload": upload})
 			provider := owner.must(201, "POST", base+"/plugins", map[string]any{"digest": p["digest"]})["connector"].(string)
-			connection := owner.must(201, "POST", base+"/integrations", map[string]any{
-				"connector": provider, "credentials": map[string]string{"api_key": "test_merchant_one"},
-			})["id"].(string)
-			if tc.anotherMerchant {
-				owner.must(201, "POST", base+"/integrations", map[string]any{
-					"connector": provider, "credentials": map[string]string{"api_key": "test_merchant_two"},
-				})
+			connect := func(merchant string) string {
+				t.Helper()
+				return owner.must(201, "POST", base+"/integrations", map[string]any{
+					"connector": provider, "credentials": map[string]string{"api_key": "test_merchant_" + merchant},
+				})["id"].(string)
 			}
+			connection := connect(tc.merchant)
 			var brand string
 			if err := e.pool.QueryRow(ctx, `SELECT outflare_first_brand($1)::text`, ws).Scan(&brand); err != nil {
 				t.Fatal(err)
 			}
 			brandPath := "/v1/brands/" + brand
 			source := provider
-			if tc.fromTransactions {
+			if tc.order == "switch" {
 				source = "transactions"
 			}
 			program := owner.must(201, "POST", brandPath+"/partner-programs", map[string]any{
@@ -932,12 +933,12 @@ func TestPluginSyncDeduplicatesReportedPayments(t *testing.T) {
 				t.Helper()
 				deadline := time.Now().Add(10 * time.Second)
 				for {
-					var done int
-					if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE workspace_id=$1 AND kind='partners.billing_conversion'
-						AND payload->>'provider'=$2 AND status='succeeded'`, ws, provider).Scan(&done); err != nil {
+					var total, done int
+					if err := e.pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE status='succeeded') FROM jobs
+						WHERE workspace_id=$1 AND kind='partners.billing_conversion' AND payload->>'provider'=$2`, ws, provider).Scan(&total, &done); err != nil {
 						t.Fatal(err)
 					}
-					if done >= want {
+					if total == done && done >= want {
 						return
 					}
 					if time.Now().After(deadline) {
@@ -946,34 +947,102 @@ func TestPluginSyncDeduplicatesReportedPayments(t *testing.T) {
 					time.Sleep(20 * time.Millisecond)
 				}
 			}
-			if tc.fromTransactions {
-				owner.must(201, "POST", brandPath+"/transactions", map[string]any{"kind": "payment", "amount_minor": tc.amount,
-					"currency": "USD", "source_id": "123", "user_id": buyer})
+			payment := func(status int, reference string) map[string]any {
+				t.Helper()
+				return owner.must(status, "POST", brandPath+"/transactions", map[string]any{"kind": "payment", "amount_minor": 10000,
+					"currency": "USD", "source_id": reference, "user_id": buyer})
+			}
+			order := func(reference string, rejected bool) {
+				t.Helper()
+				reply := owner.must(200, "POST", base+"/customer-events", map[string]any{"type": "track", "userId": buyer, "event": "Order Completed",
+					"messageId": "example-order-" + reference, "timestamp": "2026-11-30T12:00:00Z",
+					"properties": map[string]any{"order_id": "example-shop-order", "payment_id": reference, "revenue": 100, "currency": "USD"}})
+				if (reply["rejected"] == float64(1)) != rejected {
+					t.Fatalf("order result: %v", reply)
+				}
+			}
+			sale := func(status int, reference string) {
+				t.Helper()
+				owner.must(status, "POST", brandPath+"/partner-conversions", map[string]any{"type": "sale", "program": program,
+					"customer_id": buyer, "external_id": reference, "amount_cents": 10000, "currency": "USD"})
+			}
+			sync := func(connection string) {
+				t.Helper()
+				if err := e.srv.SyncPayments(ctx, ws, connection); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch tc.order {
+			case "backend":
+				order("123", false)
+				payment(200, "123")
+				sync(connection)
+				waitBilling(provider, 1)
+				sale(200, "123")
+			case "plugin":
+				sync(connection)
+				waitBilling(provider, 1)
+				order("123", false)
+				if v := payment(200, "123"); v["amount_minor"] != float64(10800) {
+					t.Fatalf("plugin amount lost: %v", v)
+				}
+				sale(200, "123")
+			case "switch":
+				payment(201, "123")
 				waitBilling(source, 1)
-				owner.must(201, "POST", brandPath+"/transactions", map[string]any{"kind": "refund", "amount_minor": 200,
+				owner.must(201, "POST", brandPath+"/transactions", map[string]any{"kind": "refund", "amount_minor": 2000,
 					"currency": "USD", "source_id": "refund-123", "refund_of": "123", "user_id": buyer})
 				waitBilling(source, 2)
 				owner.must(200, "PATCH", brandPath+"/partner-programs/"+program, map[string]any{"sales_source": provider})
-			} else {
-				owner.must(201, "POST", brandPath+"/partner-conversions", map[string]any{"type": "sale", "program": program,
-					"customer_id": buyer, "external_id": "123", "amount_cents": tc.amount, "currency": "USD"})
-			}
-			if err := e.srv.SyncPayments(ctx, ws, connection); err != nil {
-				t.Fatal(err)
+				sync(connection)
+				waitBilling(provider, 2)
+			case "two":
+				other := connect("paid")
+				payment(400, "123")
+				sync(connection)
+				sync(other)
+				waitBilling(provider, 3)
+				payment(400, "123")
+				order("123", true)
+				sale(400, "123")
+				rows, err := e.pool.Query(ctx, `SELECT source_id FROM transactions
+					WHERE workspace_id=$1 AND brand_id=$2 AND kind='payment' ORDER BY amount_minor`, ws, brand)
+				if err != nil {
+					t.Fatal(err)
+				}
+				references, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil || len(references) != 2 {
+					t.Fatalf("merchant references: %v %v", references, err)
+				}
+				for _, id := range references {
+					if v := payment(200, id); v["source_id"] != id {
+						t.Fatalf("full reference matched the wrong payment: %v", v)
+					}
+					order(id, false)
+					sale(200, id)
+				}
 			}
 			var payments, revenue int
 			if err := e.pool.QueryRow(ctx, `SELECT count(*),COALESCE(sum(amount_minor),0) FROM transactions
 				WHERE workspace_id=$1 AND brand_id=$2 AND kind='payment'`, ws, brand).Scan(&payments, &revenue); err != nil || payments != tc.payments || revenue != tc.revenue {
 				t.Fatalf("payments=%d revenue=%d, want %d/%d: %v", payments, revenue, tc.payments, tc.revenue, err)
 			}
-			waitBilling(provider, tc.payments) // the refund job and any new sale job
 			var sales, refunded, net int
 			if err := e.pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE type='sale'), COALESCE(sum(amount_cents) FILTER (WHERE type='refund'),0),
 				(SELECT COALESCE(sum(amount_cents),0) FROM partner_rewards WHERE workspace_id=$1 AND brand_id=$2 AND program_id=$3 AND status<>'rejected')
 				FROM partner_conversions WHERE workspace_id=$1 AND brand_id=$2 AND program_id=$3`, ws, brand, program).
-				Scan(&sales, &refunded, &net); err != nil || sales != tc.payments || refunded != 200 || net != tc.net {
-				t.Fatalf("sales=%d refunded=%d net=%d, want %d/200/%d: %v", sales, refunded, net, tc.payments, tc.net, err)
+				Scan(&sales, &refunded, &net); err != nil || sales != tc.payments || refunded != tc.refunds || net != tc.net {
+				t.Fatalf("sales=%d refunded=%d net=%d, want %d/%d/%d: %v", sales, refunded, net, tc.payments, tc.refunds, tc.net, err)
 			}
+			var paymentEvents, refundEvents, refundedRevenue int
+			if err := e.pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE name='payment.succeeded'), count(*) FILTER (WHERE name='payment.refunded'),
+				COALESCE(sum((properties->>'amount_minor')::int) FILTER (WHERE name='payment.refunded'),0)
+				FROM customer_events WHERE workspace_id=$1 AND brand_id=$2`, ws, brand).
+				Scan(&paymentEvents, &refundEvents, &refundedRevenue); err != nil || paymentEvents != tc.payments || refundEvents > 1 || refundedRevenue != tc.refunds {
+				t.Fatalf("payment events=%d refund events=%d refunded revenue=%d: %v", paymentEvents, refundEvents, refundedRevenue, err)
+			}
+			t.Logf("payments=%d revenue=%d refunded=%d net commission=%d", payments, revenue, refunded, net)
+
 		})
 	}
 }

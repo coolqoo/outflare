@@ -24,9 +24,11 @@ func TestPluginPaymentRawIDMatchesPurchase(t *testing.T) {
 		ws, brand, buyer, first, second); err != nil {
 		t.Fatal(err)
 	}
+	owner.must(400, "POST", base+"/transactions", map[string]any{"kind": "payment", "record_id": buyer,
+		"source_id": "123", "amount_minor": 1200, "currency": "USD"})
 	for amount, want := range map[int]string{1200: first, 8000: second} {
 		posted := owner.must(200, "POST", base+"/transactions", map[string]any{"kind": "payment", "record_id": buyer,
-			"source_id": "123", "amount_minor": amount, "currency": "USD"})
+			"source_id": want, "amount_minor": amount, "currency": "USD"})
 		if posted["source_id"] != want {
 			t.Fatalf("payment of %d paired with the wrong merchant: %v", amount, posted)
 		}
@@ -36,14 +38,14 @@ func TestPluginPaymentRawIDMatchesPurchase(t *testing.T) {
 		ws, brand, buyer); err != nil {
 		t.Fatal(err)
 	}
-	posted := owner.must(201, "POST", base+"/transactions", map[string]any{"kind": "payment", "record_id": buyer,
+	posted := owner.must(200, "POST", base+"/transactions", map[string]any{"kind": "payment", "record_id": buyer,
 		"source_id": "456", "amount_minor": 3000, "currency": "USD"})
-	if posted["source_id"] != "456" || posted["amount_minor"] != float64(3000) {
-		t.Fatalf("new merchant payment was lost: %v", posted)
+	if posted["source_id"] != "1f0a8760-1e3d-4fb6-ae10-e595deec60c0:id:456" || posted["amount_minor"] != float64(1200) {
+		t.Fatalf("unambiguous reference did not keep the first payment: %v", posted)
 	}
 }
 
-func TestPluginPaymentOrderIgnoresOlderRawReference(t *testing.T) {
+func TestPluginPaymentOrderUsesFullReference(t *testing.T) {
 	e := freshEnv(t)
 	owner, ws := setupOwner(t, e.h)
 	ctx := t.Context()
@@ -69,7 +71,7 @@ func TestPluginPaymentOrderIgnoresOlderRawReference(t *testing.T) {
 			VALUES ($1,$2,$3,'payment',1200,'USD','USD',$4,$5,$6)`, ws, brand, buyer, provider, purchase.id, purchase.at); err != nil {
 			t.Fatal(err)
 		}
-		props := map[string]any{"payment_id": "123", "revenue": 12, "currency": "USD"}
+		props := map[string]any{"payment_id": purchase.id, "revenue": 12, "currency": "USD"}
 		if purchase.product != "" {
 			props["product"] = purchase.product
 		}

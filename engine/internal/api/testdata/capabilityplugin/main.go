@@ -106,6 +106,10 @@ func merchant(in connectorplugin.Invocation) string {
 		return "two"
 	case "test_merchant_three":
 		return "three"
+	case "test_merchant_tax":
+		return "tax"
+	case "test_merchant_paid":
+		return "paid"
 	}
 	return ""
 }
@@ -117,10 +121,14 @@ func paymentPage(in connectorplugin.Invocation) connectorplugin.Result {
 	var arg string
 	_ = json.Unmarshal(in.Args[1], &arg)
 	account := merchant(in)
+	buyer := account
+	if account == "tax" || account == "paid" {
+		buyer = "one"
+	}
 	var value = "{}"
 	switch {
 	case in.Method == "PaymentReader.PaymentList" && account != "" && arg == "customers":
-		value = `{"Customers":[{"ID":"123","Name":"Merchant ` + account + ` buyer","Email":"buyer-` + account + `@acme.example","UserID":"example-buyer-` + account + `","Created":"2026-11-30T12:00:00Z"}]}`
+		value = `{"Customers":[{"ID":"123","Name":"Merchant ` + account + ` buyer","Email":"buyer-` + buyer + `@acme.example","UserID":"example-buyer-` + buyer + `","Created":"2026-11-30T12:00:00Z"}]}`
 	case in.Method == "PaymentReader.PaymentList" && account != "" && arg == "subscriptions":
 		started := "2026-11-30T12:00:00Z"
 		if account == "three" {
@@ -135,6 +143,10 @@ func paymentPage(in connectorplugin.Invocation) connectorplugin.Result {
 		return connectorplugin.Result{Error: "invalid"}
 	case in.Method == "PaymentReader.PaymentChanges" && account == "three" && arg == "":
 		value = `{"Cursor":"example-cursor-three"}`
+	case in.Method == "PaymentReader.PaymentChanges" && account == "tax" && arg == "example-cursor":
+		value = `{"Cursor":"example-cursor","Charges":[{"ID":"123","CustomerID":"123","AmountMinor":10800,"Currency":"USD","Created":"2026-11-30T12:00:00Z"}]}`
+	case in.Method == "PaymentReader.PaymentChanges" && account == "paid" && arg == "example-cursor":
+		value = `{"Cursor":"example-cursor","Charges":[{"ID":"123","CustomerID":"123","AmountMinor":10000,"Currency":"USD","Created":"2026-11-30T12:00:00Z"}],"Refunds":[{"ID":"refund-123","CustomerID":"123","ChargeID":"123","AmountMinor":2000,"Currency":"USD","Created":"2026-11-30T13:00:00Z"}]}`
 	case in.Method == "PaymentReader.PaymentChanges" && account != "" && (arg == "example-cursor" || arg == "example-cursor-three"):
 		value = `{"Cursor":"` + arg + `","Charges":[{"ID":"123","CustomerID":"123","AmountMinor":1200,"Currency":"USD","Created":"2026-11-30T12:00:00Z"}],"Refunds":[{"ID":"refund-123","CustomerID":"123","ChargeID":"123","AmountMinor":200,"Currency":"USD","Created":"2026-11-30T13:00:00Z"}]}`
 	case in.Method == "PaymentReader.PaymentChanges":

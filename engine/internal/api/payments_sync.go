@@ -430,10 +430,18 @@ func (r *paymentRun) apply(ctx context.Context, page connectors.PaymentPage, bac
 			if rec == "" {
 				continue // a payment with no customer, such as a one-off guest checkout
 			}
-			// Already in from the API or an order event: that one counts.
-			if dup, err := r.counted(ctx, tx, rec, ch); err != nil {
+			known, err := r.counted(ctx, tx, rec, ch)
+			if err != nil {
 				return err
-			} else if dup {
+			}
+			// The first report also supplies the amount and ID for commissions.
+			if known.id != "" {
+				if r.namespaceID != "" && partnerSales && known.status == "succeeded" {
+					if err := enqueueBillingConversion(ctx, tx, r.ws, partnerBillingConversion{Provider: r.provider, Brand: billingBrand, Type: "sale", RecordID: rec,
+						ExternalID: known.sourceID, AmountMinor: known.amountMinor, Currency: known.currency, At: known.occurredAt}); err != nil {
+						return err
+					}
+				}
 				continue
 			}
 			chargeID := r.transactionID(ch.ID)
@@ -476,6 +484,31 @@ func (r *paymentRun) apply(ctx context.Context, page connectors.PaymentPage, bac
 				return err
 			}
 			ledgerID := r.merchantKey(rf.ID, "rf", "rf256")
+			if r.namespaceID != "" {
+				if err := lockTransaction(ctx, tx, r.brand, "refund", rf.ID); err != nil {
+					return err
+				}
+				var reportedID, currency string
+				var amount int64
+				var at time.Time
+				err := tx.QueryRow(ctx, `SELECT source_id, amount_minor, currency, occurred_at FROM transactions
+					WHERE workspace_id=$1 AND brand_id=$2 AND record_id=$3 AND source IN ('api','events')
+					AND kind IN ('refund','chargeback') AND status='succeeded' AND refund_of=$4 AND source_id IN ($5,$6,$7)
+					ORDER BY created_at,id LIMIT 1`, r.ws, r.brand, rec, chargeID, rf.ID, ledgerID, r.transactionID(rf.ID)).
+					Scan(&reportedID, &amount, &currency, &at)
+				if err == nil {
+					if partnerSales {
+						if err := enqueueBillingConversion(ctx, tx, r.ws, partnerBillingConversion{Provider: r.provider, Brand: billingBrand, Type: "refund", RecordID: rec,
+							ExternalID: reportedID, RefundOf: chargeID, AmountMinor: amount, Currency: currency, At: at}); err != nil {
+							return err
+						}
+					}
+					continue
+				}
+				if !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+			}
 			mid, err := billingMessageID(ctx, tx, r.ws, r.brand, r.provider, "refund", ledgerID)
 			if err != nil {
 				return err
@@ -495,13 +528,8 @@ func (r *paymentRun) apply(ctx context.Context, page connectors.PaymentPage, bac
 				n.Refunds++
 				touched[rec] = true
 				if partnerSales {
-					merchantPaymentID := r.transactionID(rf.ChargeID)
-					var linkedPaymentID string
-					if chargeID != merchantPaymentID {
-						linkedPaymentID = chargeID
-					}
 					if err := enqueueBillingConversion(ctx, tx, r.ws, partnerBillingConversion{Provider: r.provider, Brand: billingBrand, Type: "refund", RecordID: rec,
-						ExternalID: r.transactionID(rf.ID), RefundOf: merchantPaymentID, LinkedPaymentID: linkedPaymentID,
+						ExternalID: r.transactionID(rf.ID), RefundOf: chargeID,
 						AmountMinor: rf.AmountMinor, Currency: rf.Currency, At: rf.Created}); err != nil {
 						return err
 					}
@@ -570,17 +598,15 @@ func (r *paymentRun) refundPaymentID(ctx context.Context, tx pgx.Tx, rawID strin
 	return linked, err
 }
 
-// counted reports whether a charge is a payment the payer's brand already
-// has from the API or an order event (docs/transactions.md, "One payment,
-// counted once"), so the sync neither saves nor counts it again.
-func (r *paymentRun) counted(ctx context.Context, tx pgx.Tx, rec string, ch connectors.PaymentCharge) (bool, error) {
+// counted returns the API or order payment that already counts for a charge.
+func (r *paymentRun) counted(ctx context.Context, tx pgx.Tx, rec string, ch connectors.PaymentCharge) (knownPayment, error) {
 	brand, err := r.payerBrand(ctx, tx, rec)
 	if err != nil || brand == "" {
-		return false, err
+		return knownPayment{}, err
 	}
 	sourceID := r.transactionID(ch.ID)
 	if err := lockTransaction(ctx, tx, brand, "payment", ch.ID); err != nil {
-		return false, err
+		return knownPayment{}, err
 	}
 	var rawID string
 	if plugins.IsID(r.provider) {
@@ -588,18 +614,18 @@ func (r *paymentRun) counted(ctx context.Context, tx pgx.Tx, rec string, ch conn
 	}
 	known, found, err := samePayment(ctx, tx, r.ws, brand, r.provider, sourceID, rawID, rec, ch.AmountMinor, strings.ToUpper(ch.Currency), ch.Created)
 	if err != nil || !found {
-		return false, err
+		return knownPayment{}, err
 	}
 	if known.source != "api" && known.source != orderSource {
-		return false, nil
+		return knownPayment{}, nil
 	}
 	if rawID != "" {
 		if err := addCopy(ctx, tx, known.id, r.provider, sourceID); err != nil {
-			return false, err
+			return knownPayment{}, err
 		}
 	}
 	metrics.TransactionSaved("connector", "merged", 0)
-	return true, nil
+	return known, nil
 }
 
 // payerBrand is the brand a payer's transactions belong to.

@@ -252,8 +252,12 @@ func (c *conversionRun) transaction(ctx context.Context, rec string, amount *int
 	if err := lockTransaction(ctx, c.tx, brand, n.Kind, n.SourceID); err != nil {
 		return false, err
 	}
-	if _, _, _, err := addTransaction(ctx, c.tx, c.p, c.ws, brand, n); err != nil && !errors.Is(err, errTransactionDeleted) {
+	kept, _, _, err := addTransaction(ctx, c.tx, c.p, c.ws, brand, n)
+	if err != nil && !errors.Is(err, errTransactionDeleted) {
 		return false, err
+	}
+	if in.Type == "sale" && kept.ID != "" {
+		c.in.ExternalID, c.in.AmountCents, c.in.Currency = kept.SourceID, &kept.AmountMinor, kept.Currency
 	}
 	return true, nil
 }
@@ -708,6 +712,7 @@ func (c *conversionRun) pluginConversionAlias(ctx context.Context, kind, program
 		AND ($3='' OR v.program_id=NULLIF($3,'')::uuid) AND ($4='' OR v.record_id=NULLIF($4,'')::uuid)
 		AND v.refund_of IS NOT DISTINCT FROM NULLIF($5,'')::uuid AND v.type=$6 AND v.source='billing' AND v.external_id<>''
 		AND plugin_payment_reference('plugin_',v.external_id,$7)
+		AND ($6<>'sale' OR $11='' OR v.currency=$11)
 		AND NOT EXISTS (SELECT 1 FROM partner_conversions exact
 			WHERE exact.workspace_id=v.workspace_id AND exact.program_id=v.program_id AND exact.type=v.type AND exact.external_id=$7)
 		AND EXISTS (SELECT 1 FROM customer_events e
@@ -716,7 +721,7 @@ func (c *conversionRun) pluginConversionAlias(ctx context.Context, kind, program
 			AND e.message_id IN (e.source || ':' || $10 || ':' || v.brand_id || ':' || v.external_id,
 				e.source || ':' || $10 || ':' || v.brand_id || ':' || plugin_refund_key(v.external_id)))
 		ORDER BY v.external_id,v.created_at DESC,v.id DESC
-		LIMIT 2`, c.ws, c.brand, program, rec, saleID, kind, reference, event, property, slot)
+		LIMIT 2`, c.ws, c.brand, program, rec, saleID, kind, reference, event, property, slot, c.in.Currency)
 	if err != nil {
 		return "", err
 	}
@@ -752,12 +757,8 @@ func (c *conversionRun) reportedPluginConversionID(ctx context.Context, kind, pr
 			AND t.kind IN ('refund','chargeback') AND t.source IN ('api','events') AND t.source_id=v.external_id
 			AND t.refund_of=billing_event_payment_key(e))))
 		AND ($5='refund' OR (v.currency=upper(e.properties->>'currency')
-			AND (v.amount_cents::text=e.properties->>'amount_minor' OR plugin_payment_single_merchant(v.workspace_id,v.brand_id,e.source,$11))
-			AND NOT EXISTS (SELECT 1 FROM customer_events other
-				WHERE other.workspace_id=e.workspace_id AND other.brand_id=e.brand_id AND other.record_id=e.record_id
-				AND other.name=e.name AND left(other.source,7)='plugin_' AND other.message_id<>e.message_id
-				AND other.properties->>'payment_id'=v.external_id AND upper(other.properties->>'currency')=v.currency
-				AND (other.properties->>'amount_minor'=v.amount_cents::text OR v.amount_cents::text<>e.properties->>'amount_minor'))))`,
+			AND NOT EXISTS (SELECT 1 FROM plugin_payment_namespaces(v.workspace_id,v.brand_id,v.record_id,v.currency,v.external_id) m(namespace)
+				WHERE m.namespace<>plugin_payment_namespace($11))))`,
 		c.ws, c.brand, program, rec, kind, saleID, property, event, c.in.billingPlugin, slot, scopedID).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
@@ -808,6 +809,15 @@ func (c *conversionRun) leadOrSale(ctx context.Context) error {
 	}
 	if m != nil && in.Type == "sale" && in.ExternalID != "" {
 		// The first report to credit this sale keeps its ID, whichever way it came in.
+		if (c.source == "api" || c.source == "postback") && m.brandID != nil {
+			currency := in.Currency
+			if currency == "" {
+				currency = m.currency
+			}
+			if err := checkPaymentReference(ctx, tx, c.ws, *m.brandID, rec, currency, in.ExternalID); err != nil {
+				return err
+			}
+		}
 		id, err := c.pluginConversionAlias(ctx, "sale", m.programID, rec, "", in.ExternalID)
 		if err != nil {
 			return err
@@ -819,6 +829,7 @@ func (c *conversionRun) leadOrSale(ctx context.Context) error {
 	if err := c.customerEvent(ctx, rec, in.AmountCents, ""); err != nil {
 		return err
 	}
+	in = c.in
 	switch {
 	case m == nil:
 		c.res.Reason = "no_partner"

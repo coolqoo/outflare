@@ -130,6 +130,11 @@ func TestLedgerPluginRefundUsesMerchantPayment(t *testing.T) {
 			t.Fatalf("refund matched the wrong merchant: got %d and %s, error %v", amount, campaign, err)
 		}
 	}
+	var net int64
+	if err := f.pool.QueryRow(ctx, `SELECT sum(value_minor) FROM ad_revenue WHERE workspace_id=$1 AND brand_id=$2 AND touch_campaign_entity_id=$3`,
+		f.ws, f.brand, f.spring).Scan(&net); err != nil || net != 8000 {
+		t.Fatalf("net ad revenue = %d, want 8000: %v", net, err)
+	}
 }
 
 func TestLedgerSignupPaymentRepeatRefund(t *testing.T) {

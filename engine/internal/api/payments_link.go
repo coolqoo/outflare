@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -108,6 +110,16 @@ func lockTransaction(ctx context.Context, tx pgx.Tx, brand, kind, sourceID strin
 	if kind == "chargeback" {
 		kind = "refund"
 	}
+	if kind == "payment" {
+		if form, charge, full := pluginChargeID(sourceID); full && form == "sha256" {
+			sourceID = charge
+		} else {
+			if full {
+				sourceID = charge
+			}
+			sourceID = fmt.Sprintf("%x", sha256.Sum256([]byte(sourceID)))
+		}
+	}
 	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('transaction:' || $1::uuid::text || ':' || $2 || ':' || $3, 0))`,
 		brand, kind, sourceID)
 	return err
@@ -117,55 +129,80 @@ func lockTransaction(ctx context.Context, tx pgx.Tx, brand, kind, sourceID strin
 // payment turned out to be.
 type knownPayment struct {
 	id, source, sourceID, currency string
+	status                         string
 	recordID                       *string
 	amountMinor                    int64
 	occurredAt                     time.Time
 	matchedByID                    bool
 }
 
-// samePayment finds the brand's payment transaction that is the payment
-// described: the one with the same source id from any source, or else, from
-// another source, a compatible merchant reference, or the same person's of
-// the same amount and currency within paymentWindow that has no copy from
-// source yet. Time disambiguates merchant references shared by several
-// payments. ok is false when there is none.
+// pluginChargeID unpacks the two forms of a full plugin payment ID.
+func pluginChargeID(id string) (kind, charge string, ok bool) {
+	merchant, suffix, scoped := strings.Cut(id, ":")
+	if !scoped || !validUUID(merchant) {
+		return "", "", false
+	}
+	kind, charge, scoped = strings.Cut(suffix, ":")
+	return kind, charge, scoped && charge != "" && (kind == "id" || kind == "sha256")
+}
+
+func checkPaymentReference(ctx context.Context, tx pgx.Tx, ws, brand, rec, currency, id string) error {
+	if _, _, full := pluginChargeID(id); id == "" || full {
+		return nil
+	}
+	var ambiguous bool
+	err := tx.QueryRow(ctx, `SELECT count(*) > 1 FROM plugin_payment_namespaces($1,$2,NULLIF($3,'')::uuid,$4,$5)`,
+		ws, brand, rec, currency, id).Scan(&ambiguous)
+	if err == nil && ambiguous {
+		return errInvalid("use the full source_id because several merchants can use this payment reference")
+	}
+	return err
+}
+
+// samePayment first matches shared IDs. A plugin aliases a raw ID only for
+// the same buyer and currency and only within one merchant. The time and
+// amount guess applies when no shared or conflicting merchant ID is present.
 func samePayment(ctx context.Context, tx pgx.Tx, ws, brand, source, sourceID, rawID, recordID string, amountMinor int64, currency string, at time.Time) (knownPayment, bool, error) {
 	var k knownPayment
+	if source == "api" || source == orderSource {
+		if err := checkPaymentReference(ctx, tx, ws, brand, recordID, currency, sourceID); err != nil {
+			return k, false, err
+		}
+	}
+	_, _, scoped := pluginChargeID(sourceID)
 	err := tx.QueryRow(ctx, `
 		WITH matches AS (
-			SELECT id,source,source_id,record_id,amount_minor,currency,occurred_at,
-				(record_id=NULLIF($4,'')::uuid AND amount_minor=$5 AND currency=$6
-				 AND occurred_at BETWEEN $7::timestamptz-$8::interval AND $7::timestamptz+$8::interval) AS same_purchase, CASE
-				WHEN $2 <> '' AND source_id=$2 THEN 4
-				WHEN $2 <> '' AND $3 || ':' || $2 = ANY(copies)
-					AND (NOT plugin_payment_reference(source,source_id,$2) OR (amount_minor=$5 AND currency=$6
-					 AND ($4='' OR record_id IS NULL OR record_id=NULLIF($4,'')::uuid)
-					 AND occurred_at BETWEEN $7::timestamptz-$8::interval AND $7::timestamptz+$8::interval)) THEN 3
-				WHEN $3 IN ('api','events') AND plugin_payment_reference(source,source_id,$2)
-					AND ($4='' OR record_id IS NULL OR record_id=NULLIF($4,'')::uuid)
-					AND amount_minor=$5 AND currency=$6 THEN 2
-				WHEN $9<>'' AND source IN ('api','events') AND source_id=$9
-					AND ($4='' OR record_id IS NULL OR record_id=NULLIF($4,'')::uuid)
-					AND currency=$6 AND (amount_minor=$5 OR (record_id=NULLIF($4,'')::uuid
-					 AND plugin_payment_single_merchant($10,$1,$3,$2)))
-					AND NOT EXISTS (SELECT 1 FROM unnest(copies) c WHERE starts_with(c,$3 || ':')) THEN 2
-				WHEN $4<>'' AND record_id=NULLIF($4,'')::uuid AND amount_minor=$5 AND currency=$6
-					AND occurred_at BETWEEN $7::timestamptz-$8::interval AND $7::timestamptz+$8::interval
-					AND NOT EXISTS (SELECT 1 FROM unnest(copies) c WHERE starts_with(c,$3 || ':')) THEN 1
-			END AS priority
-			FROM transactions WHERE workspace_id=$10 AND brand_id=$1 AND kind='payment' AND source<>$3
+			SELECT t.*, record_id=NULLIF($4,'')::uuid AND currency=$6 AS same_buyer_currency,
+				$2<>'' AND EXISTS (SELECT 1 FROM unnest(copies) c
+					WHERE starts_with(c,'plugin_') AND substring(c FROM strpos(c,':')+1)=$2) AS scoped_copy
+			FROM transactions t WHERE workspace_id=$10 AND brand_id=$1 AND kind='payment'
 		), ranked AS (
-			SELECT *,count(*) FILTER (WHERE priority=2) OVER () AS raw_matches,
-				count(*) FILTER (WHERE priority=2 AND same_purchase) OVER () AS purchase_matches,
-				count(*) FILTER (WHERE priority=2 AND record_id=NULLIF($4,'')::uuid) OVER () AS record_matches
-			FROM matches WHERE priority IS NOT NULL
+			SELECT *,CASE
+				WHEN $2<>'' AND source_id=$2 AND source<>$3 THEN 3
+				WHEN scoped_copy AND (source<>$3 OR source_id<>$2) THEN 3
+				WHEN $2<>'' AND source<>$3 AND $3 || ':' || $2=ANY(copies)
+					AND NOT plugin_payment_reference(source,source_id,$2) THEN 3
+				WHEN source<>$3 AND $3 IN ('api','events') AND same_buyer_currency
+					AND plugin_payment_reference(source,source_id,$2) THEN 2
+				WHEN $9<>'' AND source IN ('api','events') AND source_id=$9 AND same_buyer_currency
+					AND NOT EXISTS (SELECT 1 FROM plugin_payment_namespaces($10,$1,record_id,$6,$9) AS m(namespace)
+						WHERE m.namespace<>split_part($2,':',1))
+					AND NOT EXISTS (SELECT 1 FROM unnest(copies) c WHERE starts_with(c,'plugin_')) THEN 2
+				WHEN source<>$3 AND same_buyer_currency AND amount_minor=$5
+					AND occurred_at BETWEEN $7::timestamptz-$8::interval AND $7::timestamptz+$8::interval
+					AND NOT ($11 AND $3 IN ('api','events'))
+					AND NOT ($11 AND (plugin_payment_namespace(source_id) IS NOT NULL
+						OR EXISTS (SELECT 1 FROM unnest(copies) c WHERE starts_with(c,'plugin_'))))
+					AND NOT plugin_payment_reference(source,source_id,$2)
+					AND ($9='' OR source_id<>$9)
+					AND NOT EXISTS (SELECT 1 FROM unnest(copies) c WHERE starts_with(c,$3 || ':')) THEN 1
+			END AS priority FROM matches
 		)
-		SELECT id::text,source,source_id,record_id::text,amount_minor,currency,occurred_at,priority>=2 FROM ranked
-		WHERE priority<>2 OR (purchase_matches=1 AND same_purchase)
-			OR (purchase_matches=0 AND (raw_matches=1 OR (record_matches=1 AND record_id=NULLIF($4,'')::uuid)))
+		SELECT id::text,source,source_id,record_id::text,amount_minor,currency,occurred_at,status,priority>=2 FROM ranked
+		WHERE priority IS NOT NULL
 		ORDER BY priority DESC,abs(extract(epoch FROM occurred_at-$7::timestamptz)),id LIMIT 1`,
-		brand, sourceID, source, recordID, amountMinor, currency, at, paymentWindow.String(), rawID, ws).
-		Scan(&k.id, &k.source, &k.sourceID, &k.recordID, &k.amountMinor, &k.currency, &k.occurredAt, &k.matchedByID)
+		brand, sourceID, source, recordID, amountMinor, currency, at, paymentWindow.String(), rawID, ws, scoped).
+		Scan(&k.id, &k.source, &k.sourceID, &k.recordID, &k.amountMinor, &k.currency, &k.occurredAt, &k.status, &k.matchedByID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return k, false, nil
 	}
@@ -425,7 +462,8 @@ func findPayment(ctx context.Context, tx pgx.Tx, ws, brand, ref, recordID string
 	err := tx.QueryRow(ctx, `
 		WITH matches AS (
 		SELECT t.id,t.source_id,t.currency,t.amount_minor,t.created_at,t.record_id,CASE
-			WHEN t.source_id=$3 OR t.id::text=$3 THEN 3
+			WHEN t.source_id=$3 OR t.id::text=$3 OR EXISTS (SELECT 1 FROM unnest(t.copies) c
+				WHERE starts_with(c,'plugin_') AND substring(c FROM strpos(c,':')+1)=$3) THEN 3
 			WHEN t.source_id=regexp_replace($3, '^(order|payment|purchase|ord)[-_:]', '', 'i')
 			OR EXISTS (SELECT 1 FROM customer_events e WHERE e.workspace_id = $1 AND e.message_id IN ($3, 'browser:' || $3)
 				AND e.brand_id = t.brand_id
@@ -478,20 +516,31 @@ func moneyIn(props map[string]any, fallback string, keys ...string) (int64, stri
 	return 0, "", false
 }
 
-// orderKey is an order event's own id for the payment: its order_id, then
-// transaction_id, then payment_id, else its message id.
+// orderKey prefers a full merchant reference, then the explicit payment ID,
+// then the order's own ID or message ID.
 func orderKey(props map[string]any, messageID string) string {
-	for _, k := range []string{"order_id", "orderId", "transaction_id", "payment_id"} {
+	var key string
+	for _, k := range []string{"payment_id", "order_id", "orderId", "transaction_id"} {
+		var id string
 		switch v := props[k].(type) {
 		case string:
-			if s := strings.TrimSpace(v); s != "" && len(s) <= 200 {
-				return s
+			if s := strings.TrimSpace(v); len(s) <= 200 {
+				id = s
 			}
 		case float64:
 			if v == math.Trunc(v) {
-				return strconv.FormatInt(int64(v), 10)
+				id = strconv.FormatInt(int64(v), 10)
 			}
 		}
+		if _, _, full := pluginChargeID(id); full {
+			return id
+		}
+		if key == "" {
+			key = id
+		}
+	}
+	if key != "" {
+		return key
 	}
 	return messageID
 }
@@ -575,8 +624,8 @@ func orderPayment(ctx context.Context, tx pgx.Tx, ws, brand, rec string, product
 }
 
 // orderRefund saves an Order Refunded event (a server event from a known
-// person) as a refund of brand: its payment is found by any id the event
-// gives (order_id, then transaction_id or payment_id, see findPayment), its
+// person) as a refund of brand: its payment is found by the reference
+// orderKey reads and findPayment resolves. Its
 // amount is amount (or revenue, total, value) and is the whole payment when
 // none is given, and its own id is refund_id, else its messageId. It counts
 // as payment.refunded once its payment is known. It returns the refund's
