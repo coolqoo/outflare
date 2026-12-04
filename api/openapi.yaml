@@ -74049,9 +74049,9 @@ components:
       type: object
       required: [integration_id, model]
       properties:
-        integration_id: { type: string, format: uuid, description: "One of the workspace's AI model connections, or for surface screen one of its answer readers (DataForSEO)." }
+        integration_id: { type: string, format: uuid, description: "One of the workspace's AI model connections, or for surface screen one of its connected answer readers." }
         surface: { type: string, enum: [api, screen], description: "api (the default) asks the model's API; screen reads the assistant's own screen, as a signed-out person in the cohort's country sees it, through an answer reader. The settings list what each answer reader can ask under screens." }
-        model: { type: string, example: openai/gpt-5, description: "The model id, or for surface screen the assistant: chatgpt or gemini." }
+        model: { type: string, example: openai/gpt-5, description: "The model id, or for surface screen an assistant listed by the selected answer reader." }
         web_search: { type: boolean, description: "Let the model search the web before it answers (Claude, OpenRouter, OpenAI search models; for a screen, make the assistant search). Off when left out." }
         input_cents_per_million: { type: number, description: "What the model costs, when Outflare doesn't know and the provider doesn't say." }
         output_cents_per_million: { type: number }
@@ -74060,7 +74060,10 @@ components:
       required: [integration_id, provider, model, web_search]
       properties:
         integration_id: { type: string, format: uuid }
-        provider: { type: string, enum: [claude, openai, gemini, mistral, xai, deepseek, openrouter, vercel_ai_gateway, requesty, dataforseo] }
+        provider:
+          anyOf:
+            - { $ref: "#/components/schemas/AIModelConnectorID" }
+            - { type: string, enum: [dataforseo] }
         surface: { type: string, enum: [api, screen] }
         model: { type: string }
         web_search: { type: boolean }

@@ -94,35 +94,25 @@ type adAudienceAccount struct {
 	CanExclude bool `json:"can_exclude"`
 }
 
-type rowsQuerier interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
-
-func (s *Server) audienceConnector(id string) (name string, canSync bool) {
-	if s.integrations == nil || s.integrations.Registry == nil {
-		return id, false
+func (s *Server) audienceCapabilities(ctx context.Context, q connectors.Querier, ws, id string) (name string, canSync, canExclude bool, err error) {
+	if s.integrations == nil {
+		return id, false, false, nil
 	}
-	conn, ok := s.integrations.Registry.Get(id)
-	if !ok {
-		return id, false
+	conn, err := s.integrations.Resolve(ctx, q, ws, id)
+	if errors.Is(err, connectors.ErrPluginPaused) || (err == nil && conn == nil) {
+		return id, false, false, nil
+	}
+	if err != nil {
+		return id, false, false, err
 	}
 	_, creates := connectors.As[connectors.AudienceCreator](conn)
-	return conn.Definition().Name, creates && conn.Definition().Has(connectors.CapAdsAudiences)
-}
-
-// audienceCanExclude reports whether a network takes a customer list as
-// an exclusion on a campaign from here.
-func (s *Server) audienceCanExclude(id string) bool {
-	if s.integrations == nil || s.integrations.Registry == nil {
-		return false
-	}
-	conn, ok := s.integrations.Registry.Get(id)
-	return ok && adconv.CanExclude(conn)
+	d := conn.Definition()
+	return d.Name, creates && d.Has(connectors.CapAdsAudiences), adconv.CanExclude(conn), nil
 }
 
 // adAudiences reads the brand's audiences (one when id is set) with their
 // destinations.
-func (s *Server) adAudiences(ctx context.Context, q rowsQuerier, ws, brand, id string) ([]adAudienceOut, error) {
+func (s *Server) adAudiences(ctx context.Context, q connectors.Querier, ws, brand, id string) ([]adAudienceOut, error) {
 	rows, err := q.Query(ctx, `SELECT a.id, a.name, a.enabled, a.exclude, a.created_at, a.updated_at, l.id, coalesce(l.name, ''), coalesce(l.members, 0)
 		FROM ad_audiences a LEFT JOIN smart_lists l ON l.id = a.list_id AND l.workspace_id = a.workspace_id
 		WHERE a.workspace_id = $1 AND a.brand_id = $2 AND ($3 = '' OR a.id::text = $3)
@@ -175,8 +165,6 @@ func (s *Server) adAudiences(ctx context.Context, q rowsQuerier, ws, brand, id s
 			return nil, err
 		}
 		_ = json.Unmarshal(size, &d.Size)
-		d.ConnectorName, _ = s.audienceConnector(d.Connector)
-		d.CanExclude = s.audienceCanExclude(d.Connector)
 		switch {
 		case d.Error != "":
 			d.Status = "error"
@@ -189,11 +177,23 @@ func (s *Server) adAudiences(ctx context.Context, q rowsQuerier, ws, brand, id s
 			out[i].Destinations = append(out[i].Destinations, d)
 		}
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		for j := range out[i].Destinations {
+			d := &out[i].Destinations[j]
+			d.ConnectorName, _, d.CanExclude, err = s.audienceCapabilities(ctx, q, ws, d.Connector)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	return out, nil
 }
 
 // adAudienceAccounts lists the brand's active ad accounts.
-func (s *Server) adAudienceAccounts(ctx context.Context, q rowsQuerier, ws, brand string) ([]adAudienceAccount, error) {
+func (s *Server) adAudienceAccounts(ctx context.Context, q connectors.Querier, ws, brand string) ([]adAudienceAccount, error) {
 	rows, err := q.Query(ctx, `SELECT id, name, connector FROM ad_accounts
 		WHERE workspace_id = $1 AND status = 'active' AND (brand_id IS NULL OR brand_id::text = $2)
 		ORDER BY connector, lower(name), id`, ws, brand)
@@ -207,11 +207,19 @@ func (s *Server) adAudienceAccounts(ctx context.Context, q rowsQuerier, ws, bran
 		if err := rows.Scan(&a.ID, &a.Name, &a.Connector); err != nil {
 			return nil, err
 		}
-		a.ConnectorName, a.CanSync = s.audienceConnector(a.Connector)
-		a.CanExclude = s.audienceCanExclude(a.Connector)
 		out = append(out, a)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		a := &out[i]
+		a.ConnectorName, a.CanSync, a.CanExclude, err = s.audienceCapabilities(ctx, q, ws, a.Connector)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func (s *Server) listBrandAdAudiences(w http.ResponseWriter, r *http.Request) {

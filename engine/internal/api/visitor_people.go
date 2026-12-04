@@ -34,10 +34,17 @@ func (s *Server) visitorHookURL(integrationID string) string {
 	return s.publicURL + "/v1/visitor-hooks/" + integrationID + "/" + s.box.Sign(visitorHookPurpose, integrationID)
 }
 
-// canRevealPeople reports whether a connector names visitors.
-func (s *Server) canRevealPeople(connector string) bool {
-	d, ok := s.integrations.Registry.Definition(connector)
-	return ok && d.Has(connectors.CapRevealPerson)
+// peopleRevealer resolves both the settings option and the signed hook's parser.
+func (s *Server) peopleRevealer(ctx context.Context, ws, connector string) (connectors.PersonRevealer, error) {
+	c, err := s.integrations.Resolve(ctx, s.pool, ws, connector)
+	if errors.Is(err, connectors.ErrPluginPaused) {
+		return nil, nil
+	}
+	if err != nil || c == nil || !c.Definition().Has(connectors.CapRevealPerson) {
+		return nil, err
+	}
+	parser, _ := connectors.As[connectors.PersonRevealer](c)
+	return parser, nil
 }
 
 // peopleConnections lists the workspace's connections that name people,
@@ -52,7 +59,11 @@ func (s *Server) peopleConnections(ctx context.Context, ws string) ([]map[string
 		return nil, err
 	}
 	for _, i := range list {
-		if s.canRevealPeople(i.Connector) {
+		parser, err := s.peopleRevealer(ctx, ws, i.Connector)
+		if err != nil {
+			return nil, err
+		}
+		if parser != nil {
 			out = append(out, map[string]string{"id": i.ID, "name": i.Name, "connector": i.Connector, "status": i.Status, "webhook_url": s.visitorHookURL(i.ID)})
 		}
 	}
@@ -83,13 +94,20 @@ func (s *Server) visitorHook(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	conn, ok := s.integrations.Registry.Get(connector)
-	parser, can := connectors.As[connectors.PersonRevealer](conn)
-	if !ok || !can {
+	parser, err := s.peopleRevealer(ctx, ws, connector)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	if parser == nil {
 		writeError(w, r, http.StatusNotFound, "not_found", "no such webhook")
 		return
 	}
 	people, err := parser.ParsePeople(body)
+	if errors.Is(err, connectors.ErrPluginPaused) {
+		writeError(w, r, http.StatusNotFound, "not_found", "no such webhook")
+		return
+	}
 	if err != nil {
 		track.Emit(ctx, track.Event{Name: "visitor.people_rejected", WorkspaceID: ws, ActorType: "system", Surface: "api", Outcome: track.Failure,
 			ErrorCode: "invalid_request", Props: map[string]any{"connector": connector}})

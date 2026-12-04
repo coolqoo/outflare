@@ -111,3 +111,10 @@ ALTER TABLE ai_calls
 -- remote subscription stay pinned across later connection changes.
 ALTER TABLE brand_generations ADD COLUMN provider_account_id text;
 ALTER TABLE connection_hooks ADD COLUMN plugin_digest text;
+
+-- Social metrics plugins may read posts on any supported account channel.
+ALTER TABLE social_posts
+    DROP CONSTRAINT social_posts_channel_check,
+    ADD CONSTRAINT social_posts_channel_check CHECK (channel IN (
+        'x', 'linkedin', 'youtube', 'instagram', 'tiktok', 'facebook', 'reddit', 'github', 'discord',
+        'bluesky', 'threads', 'mastodon', 'dev_to', 'docker_hub'));

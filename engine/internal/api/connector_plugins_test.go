@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/outflareai/outflare/engine/internal/adconv"
 	"github.com/outflareai/outflare/engine/internal/adsync"
 	"github.com/outflareai/outflare/engine/internal/api"
 	"github.com/outflareai/outflare/engine/internal/connectors"
@@ -350,9 +351,13 @@ func TestConnectorPluginAdsSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := jobs.New(e.pool, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	q.Only = []string{adsync.JobSync, adsync.JobChangeEvents}
+	q.Only = []string{adsync.JobSync, adsync.JobChangeEvents, adconv.JobAudience, adconv.JobMatchQuality}
 	q.PollInterval = 25 * time.Millisecond
 	e.ads.Register(q)
+	now := time.Now().UTC()
+	sender := &adconv.Sender{Pool: e.pool, Store: e.integrations, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Now: func() time.Time { return now }}
+	sender.Register(q)
 	worker, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { defer close(done); _ = q.Run(worker, 1) }()
@@ -393,6 +398,67 @@ func TestConnectorPluginAdsSync(t *testing.T) {
 	var otherJobs int
 	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE workspace_id=$1 AND kind IN ($2,$3)`, other, adsync.JobSync, adsync.JobChangeEvents).Scan(&otherJobs); err != nil || otherJobs != 0 {
 		t.Fatalf("jobs for disabled plugin: %d, %v", otherJobs, err)
+	}
+
+	brand := owner.must(200, "GET", base+"/brands", nil)["data"].([]any)[0].(map[string]any)["id"].(string)
+	brandBase := "/v1/brands/" + brand
+	audiences := brandBase + "/ads/audiences"
+	accounts := owner.must(200, "GET", audiences, nil)["accounts"].([]any)
+	if len(accounts) != 1 || accounts[0].(map[string]any)["can_sync"] != true {
+		t.Fatalf("audience accounts: %v", accounts)
+	}
+	account := accounts[0].(map[string]any)["id"].(string)
+	var list string
+	if err := e.pool.QueryRow(ctx, `INSERT INTO smart_lists (workspace_id, brand_id, name, kind)
+		VALUES ($1, $2, 'Example customers', 'static') RETURNING id`, ws, brand).Scan(&list); err != nil {
+		t.Fatal(err)
+	}
+	audience := owner.must(201, "POST", audiences, map[string]any{"name": "Example audience", "list_id": list, "ad_account_ids": []string{account}})
+	waitFor(t, owner, audiences+"/"+audience["id"].(string), func(resp map[string]any) bool {
+		d := resp["destinations"].([]any)[0].(map[string]any)
+		return d["status"] == "synced" && d["external_id"] == "example-audience"
+	})
+
+	owner.must(201, "POST", base+"/ads/conversion-rules", map[string]any{
+		"account_id": account, "event_name": "order_completed", "target_id": "example-pixel", "event_type": "Purchase",
+	})
+	if err := sender.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, owner, brandBase+"/ads/match-quality", func(resp map[string]any) bool {
+		rows := resp["data"].([]any)
+		return len(rows) == 1 && rows[0].(map[string]any)["score"] == 8.0
+	})
+
+	cancel()
+	<-done
+	owner.must(200, "PATCH", base+"/plugins/"+plugin, map[string]any{"generation": 1, "status": "disabled"})
+	accounts = owner.must(200, "GET", audiences, nil)["accounts"].([]any)
+	if len(accounts) != 1 || accounts[0].(map[string]any)["can_sync"] != false {
+		t.Fatalf("paused audience accounts: %v", accounts)
+	}
+	owner.must(422, "POST", audiences, map[string]any{"name": "Another audience", "list_id": list, "ad_account_ids": []string{account}})
+	if _, err := e.pool.Exec(ctx, `UPDATE ad_audience_destinations SET synced_at = now() - interval '1 day' WHERE workspace_id = $1`, ws); err != nil {
+		t.Fatal(err)
+	}
+	countJobs := func(kind string) int {
+		t.Helper()
+		var n int
+		if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE workspace_id=$1 AND kind=$2`, ws, kind).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	audienceJobs := countJobs(adconv.JobAudience)
+	now = now.AddDate(0, 0, 1)
+	if err := sender.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := countJobs(adconv.JobMatchQuality); n != 1 {
+		t.Fatalf("daily match quality jobs after pause: %d", n)
+	}
+	if n := countJobs(adconv.JobAudience); n != audienceJobs {
+		t.Fatalf("daily audience jobs after pause: %d (was %d)", n, audienceJobs)
 	}
 }
 

@@ -60694,7 +60694,7 @@ export interface components {
         AISampleModelInput: {
             /**
              * Format: uuid
-             * @description One of the workspace's AI model connections, or for surface screen one of its answer readers (DataForSEO).
+             * @description One of the workspace's AI model connections, or for surface screen one of its connected answer readers.
              */
             integration_id: string;
             /**
@@ -60703,7 +60703,7 @@ export interface components {
              */
             surface?: "api" | "screen";
             /**
-             * @description The model id, or for surface screen the assistant: chatgpt or gemini.
+             * @description The model id, or for surface screen an assistant listed by the selected answer reader.
              * @example openai/gpt-5
              */
             model: string;
@@ -60716,8 +60716,7 @@ export interface components {
         AISampleModel: {
             /** Format: uuid */
             integration_id: string;
-            /** @enum {string} */
-            provider: "claude" | "openai" | "gemini" | "mistral" | "xai" | "deepseek" | "openrouter" | "vercel_ai_gateway" | "requesty" | "dataforseo";
+            provider: components["schemas"]["AIModelConnectorID"] | "dataforseo";
             /** @enum {string} */
             surface?: "api" | "screen";
             model: string;

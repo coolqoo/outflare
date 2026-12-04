@@ -1,0 +1,15 @@
+[
+  {"input":{"method":"Connector.Test","args":[{}]},"expect":{"values":[{"id":"example-account"}]}},
+  {"input":{"method":"SocialMetrics.SocialAccounts","args":[{}]},"expect":{"values":[[{"Channel":"linkedin","ExternalID":"example-profile","Kind":"profile","Name":"Example profile"},{"channel":"youtube","ExternalID":"example-profile","Kind":"page","Name":"Example channel"}]]}},
+  {"input":{"method":"SocialMetrics.SocialStats","args":[{},{"channel":"linkedin"}]},"expect":{"values":[{"Followers":42}]}},
+  {"input":{"method":"SocialMetrics.SocialPosts","args":[{},{"channel":"linkedin"},"2026-12-01T00:00:00Z",50]},"expect":{"values":[[{"ExternalID":"example-post","PostedAt":"2026-12-01T12:00:00Z","Metrics":{"Likes":5}}]]}},
+  {"input":{"method":"Observer.Observe","args":[{}]},"expect":{"values":[{}]}},
+  {"input":{"method":"Blocklist.Block","args":[{},[]]},"expect":{}},
+  {"input":{"method":"BlocklistReader.ListBlocked","args":[{}]},"expect":{"values":[[]]}},
+  {"input":{"method":"PersonRevealer.ParsePeople","args":["W10="]},"expect":{"values":[[]]}},
+  {"input":{"method":"PeopleSearcher.SearchFilters","args":[]},"expect":{"values":[["titles"]]}},
+  {"input":{"method":"PeopleSearcher.SearchPeople","args":[{},{},"",1]},"expect":{"values":[{"People":[{"provider_id":"example-person","title":"Designer"}],"Total":1}]}},
+  {"input":{"method":"AnswerReader.AnswerEngines","args":[]},"expect":{"values":[[{"id":"chatgpt","name":"ChatGPT"}]]}},
+  {"input":{"method":"AnswerReader.EstimateAnswer","args":["chatgpt"]},"expect":{"values":[{}]}},
+  {"input":{"method":"AnswerReader.Answer","args":[{},"chatgpt",{}]},"expect":{"values":[{"engine":"chatgpt","text":"Example answer"}]}}
+]

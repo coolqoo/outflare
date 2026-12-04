@@ -1,9 +1,9 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -30,28 +30,42 @@ type suppressionSyncView struct {
 	ErrorCode   *string    `json:"error_code"`
 }
 
-// blocklistConnectors are the connector ids that keep a blocklist.
-func (s *Server) blocklistConnectors() []string {
+// blocklistConnectors maps each available blocklist provider to whether it can pull.
+func (s *Server) blocklistConnectors(ctx context.Context, q connectors.Querier, ws string) ([]string, map[string]bool, error) {
+	defs, err := s.integrations.DefinitionsIn(ctx, q, ws)
+	if err != nil {
+		return nil, nil, err
+	}
 	var ids []string
-	for _, d := range s.integrations.Registry.All() {
-		if slices.Contains(d.Capabilities, connectors.CapBlocklist) {
+	canPull := map[string]bool{}
+	for _, d := range defs {
+		if !d.Has(connectors.CapBlocklist) {
+			continue
+		}
+		c, err := s.integrations.Resolve(ctx, q, ws, d.ID)
+		if errors.Is(err, connectors.ErrPluginPaused) {
+			continue
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		if _, ok := connectors.As[connectors.Blocklist](c); ok {
 			ids = append(ids, d.ID)
+			_, canPull[d.ID] = connectors.As[connectors.BlocklistReader](c)
 		}
 	}
-	return ids
+	return ids, canPull, nil
 }
 
 const suppressionSyncSelect = `SELECT i.id::text, i.connector, i.name, COALESCE(y.pull, true), COALESCE(y.push, true), y.pulled_at, y.pushed_at,
 	COALESCE(y.pulled_count, 0), COALESCE(y.pushed_count, 0), y.last_error, y.error_code
-	FROM integrations i LEFT JOIN suppression_syncs y ON y.integration_id = i.id
+	FROM integrations i LEFT JOIN suppression_syncs y ON y.integration_id = i.id AND y.workspace_id = i.workspace_id
 	WHERE i.workspace_id = $1 AND i.connector = ANY($2)`
 
-func (s *Server) scanSuppressionSync(row pgx.CollectableRow) (suppressionSyncView, error) {
+func scanSuppressionSync(row pgx.CollectableRow, canPull map[string]bool) (suppressionSyncView, error) {
 	var v suppressionSyncView
 	err := row.Scan(&v.IntegrationID, &v.Connector, &v.Name, &v.Pull, &v.Push, &v.PulledAt, &v.PushedAt, &v.PulledCount, &v.PushedCount, &v.LastError, &v.ErrorCode)
-	if c, ok := s.integrations.Registry.Get(v.Connector); ok {
-		_, v.CanPull = connectors.As[connectors.BlocklistReader](c)
-	}
+	v.CanPull = canPull[v.Connector]
 	if !v.CanPull {
 		v.Pull = false
 	}
@@ -60,12 +74,18 @@ func (s *Server) scanSuppressionSync(row pgx.CollectableRow) (suppressionSyncVie
 
 func (s *Server) listSuppressionSyncs(w http.ResponseWriter, r *http.Request) {
 	a := accessFrom(r.Context())
-	rows, err := s.pool.Query(r.Context(), suppressionSyncSelect+` ORDER BY i.name, i.id`, a.WorkspaceID, s.blocklistConnectors())
+	ctx := r.Context()
+	ids, canPull, err := s.blocklistConnectors(ctx, s.pool, a.WorkspaceID)
 	if err != nil {
 		s.internal(w, r, err)
 		return
 	}
-	list, err := pgx.CollectRows(rows, s.scanSuppressionSync)
+	rows, err := s.pool.Query(ctx, suppressionSyncSelect+` ORDER BY i.name, i.id`, a.WorkspaceID, ids)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (suppressionSyncView, error) { return scanSuppressionSync(row, canPull) })
 	if err != nil {
 		s.internal(w, r, err)
 		return
@@ -93,11 +113,15 @@ func (s *Server) updateSuppressionSync(w http.ResponseWriter, r *http.Request) {
 		if !validUUID(id) {
 			return errNotFound
 		}
-		rows, err := tx.Query(ctx, suppressionSyncSelect+` AND i.id = $3`, a.WorkspaceID, s.blocklistConnectors(), id)
+		ids, canPull, err := s.blocklistConnectors(ctx, tx, a.WorkspaceID)
 		if err != nil {
 			return err
 		}
-		if v, err = pgx.CollectExactlyOneRow(rows, s.scanSuppressionSync); errors.Is(err, pgx.ErrNoRows) {
+		rows, err := tx.Query(ctx, suppressionSyncSelect+` AND i.id = $3`, a.WorkspaceID, ids, id)
+		if err != nil {
+			return err
+		}
+		if v, err = pgx.CollectExactlyOneRow(rows, func(row pgx.CollectableRow) (suppressionSyncView, error) { return scanSuppressionSync(row, canPull) }); errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound
 		} else if err != nil {
 			return err

@@ -2,6 +2,6 @@
   "abi": 1, "publisher": "example", "id": "ads", "version": "1.0.0",
   "name": "Example ads", "category": "ads", "summary": "Offline advertising test.",
   "website": "https://acme.example", "docs_url": "https://acme.example/docs",
-  "capabilities": ["ads.read", "ads.create"], "interfaces": ["AdsReader", "AdChangeReader", "AdCreator"], "hosts": [],
+  "capabilities": ["ads.read", "ads.create", "ads.audiences", "ads.conversions"], "interfaces": ["AdsReader", "AdChangeReader", "AdCreator", "AudienceCreator", "MatchQualityReader"], "hosts": [],
   "fields": [{"name": "api_key", "label": "Example key", "secret": true, "optional": false}]
 }

@@ -51,6 +51,18 @@ func handle(in connectorplugin.Invocation) connectorplugin.Result {
 			return connectorplugin.Result{}
 		}
 		value, _ = json.Marshal(map[string]string{"ad_id": "example-ad", "ad_group_id": draft.AdGroupID, "campaign_id": draft.CampaignID})
+	case "AudienceSyncer.Audiences", "ConversionSender.SendConversions":
+		value = json.RawMessage(`[]`)
+	case "AudienceSyncer.SyncAudience":
+		return connectorplugin.Result{}
+	case "AudienceFeeder.IngestAudience":
+		value = json.RawMessage(`"example-audience-request"`)
+	case "AudienceCreator.CreateAudience":
+		value = json.RawMessage(`"example-audience"`)
+	case "ConversionSender.ConversionTargets":
+		value = json.RawMessage(`[{"id":"example-pixel","name":"Example pixel","event_types":["Purchase"]}]`)
+	case "MatchQualityReader.MatchQuality":
+		value = json.RawMessage(`[{"Event":"Purchase","Score":8}]`)
 	case "AdCreator.GoLive":
 		return connectorplugin.Result{}
 	default:

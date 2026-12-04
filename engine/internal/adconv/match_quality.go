@@ -99,14 +99,20 @@ func (s *Sender) matchQualityConnectors() []string {
 // sends to, on the platforms that report match quality.
 func (s *Sender) queueMatchQuality(ctx context.Context) error {
 	ids := s.matchQualityConnectors()
-	if len(ids) == 0 {
+	if s.Store == nil {
 		return nil
 	}
 	day := s.now().UTC().Format(time.DateOnly)
 	rows, err := s.Pool.Query(ctx, `SELECT DISTINCT r.workspace_id::text, r.ad_account_id::text, r.target_id FROM ad_conversion_rules r
 		JOIN ad_accounts c ON c.id = r.ad_account_id AND c.workspace_id = r.workspace_id
-		WHERE r.enabled AND c.status = 'active' AND c.connector = ANY($1)
-		  AND NOT EXISTS (SELECT 1 FROM ad_match_quality m WHERE m.ad_account_id = r.ad_account_id AND m.target_id = r.target_id AND m.day = $2::date)`, ids, day)
+		WHERE r.enabled AND c.status = 'active' AND (c.connector = ANY($1) OR EXISTS (
+			SELECT 1 FROM integrations i
+			JOIN connector_plugins pi ON pi.workspace_id = i.workspace_id AND pi.connector = i.connector AND pi.status = 'enabled'
+			JOIN connector_plugin_packages pp ON pp.workspace_id = pi.workspace_id AND pp.digest = pi.digest
+			WHERE i.id = c.integration_id AND i.workspace_id = c.workspace_id AND i.connector = c.connector AND i.status = 'connected'
+			  AND pp.metadata->'interfaces' ?| $3
+		  ))
+		  AND NOT EXISTS (SELECT 1 FROM ad_match_quality m WHERE m.ad_account_id = r.ad_account_id AND m.target_id = r.target_id AND m.day = $2::date)`, ids, day, connectors.PluginImplementers("MatchQualityReader"))
 	if err != nil {
 		return err
 	}
@@ -149,6 +155,8 @@ func (s *Sender) matchQualityJob(ctx context.Context, job jobs.Job) error {
 		return nil
 	case errors.Is(err, connectors.ErrNotFound):
 		return nil
+	case errors.Is(err, connectors.ErrPluginPaused):
+		return err
 	case errors.As(err, &db):
 		track.Fail(ctx, s.Log, ev, "internal", err)
 		return err

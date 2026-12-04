@@ -7,5 +7,12 @@
   {"input":{"method":"AdCreator.DraftKinds"},"expect":{"values":[["ad","ad_group"]]}},
   {"input":{"method":"AdCreator.CheckDraft","args":[{"kind":"ad","name":"Example draft","ad_group_id":"example-ad-group"}]},"expect":{}},
   {"input":{"method":"AdCreator.CreateAds","args":[{},{},{"kind":"ad_group","name":"Example draft","campaign_id":"example-campaign"}]},"expect":{"values":[{"ad_id":"example-ad","ad_group_id":"","campaign_id":"example-campaign"}]}},
-  {"input":{"method":"AdCreator.GoLive","args":[{},{},{}]},"expect":{}}
+  {"input":{"method":"AdCreator.GoLive","args":[{},{},{}]},"expect":{}},
+  {"input":{"method":"AudienceSyncer.Audiences","args":[{},{}]},"expect":{"values":[[]]}},
+  {"input":{"method":"AudienceSyncer.SyncAudience","args":[{},{},"example-audience","add",{}]},"expect":{}},
+  {"input":{"method":"AudienceFeeder.IngestAudience","args":[{},{},"example-audience","add",[]]},"expect":{"values":["example-audience-request"]}},
+  {"input":{"method":"AudienceCreator.CreateAudience","args":[{},{},"Example audience",""]},"expect":{"values":["example-audience"]}},
+  {"input":{"method":"ConversionSender.ConversionTargets","args":[{},{}]},"expect":{"values":[[{"id":"example-pixel","name":"Example pixel","event_types":["Purchase"]}]]}},
+  {"input":{"method":"ConversionSender.SendConversions","args":[{},{},"example-pixel",[]]},"expect":{"values":[[]]}},
+  {"input":{"method":"MatchQualityReader.MatchQuality","args":[{},{},"example-pixel"]},"expect":{"values":[[{"Event":"Purchase","Score":8}]]}}
 ]
