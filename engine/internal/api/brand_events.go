@@ -470,6 +470,12 @@ func (s *Server) processInboxRow(ctx context.Context, tx pgx.Tx, ws, brand strin
 		if err := sp.Rollback(ctx); err != nil {
 			return inboxOutcome{}, err
 		}
+		var paymentConflict *paymentReferenceConflict
+		if errors.As(err, &paymentConflict) {
+			if err := paymentConflict.audit(rctx, tx, &p, ws); err != nil {
+				return inboxOutcome{}, err
+			}
+		}
 		out, _ := reject(code, msg)
 		out.name = res.Name
 		return out, nil

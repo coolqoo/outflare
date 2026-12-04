@@ -40,10 +40,10 @@ func MatchAdjustments(ctx context.Context, q conversions.Querier, ws string) (in
 			x.currency, f.occurred_at
 		FROM customer_events f
 		JOIN transactions p ON p.workspace_id = f.workspace_id AND p.brand_id = f.brand_id AND p.kind = 'payment'
-			AND p.source_id=billing_refund_payment_key(f,f.brand_id)
+			AND billing_event_payment_matches(f,p)
 		CROSS JOIN LATERAL (SELECT COALESCE(sum(CASE WHEN (r.properties->>'amount_minor') ~ '^[0-9]+$' THEN (r.properties->>'amount_minor')::bigint END), 0) AS refunded
 			FROM customer_events r WHERE r.workspace_id = f.workspace_id AND r.brand_id = f.brand_id AND r.name = 'payment.refunded'
-			  AND p.source_id=billing_refund_payment_key(r,r.brand_id) AND (r.occurred_at, r.id) <= (f.occurred_at, f.id)) rf
+			  AND billing_event_payment_matches(r,p) AND (r.occurred_at, r.id) <= (f.occurred_at, f.id)) rf
 		JOIN customer_events o ON o.workspace_id = f.workspace_id AND o.brand_id = p.brand_id
 			AND (billing_event_payment_matches(o,p) OR o.properties->>'order_id' = p.source_id
 				OR o.properties->>'outflare_payment' IN ('payment:' || p.brand_id::text || ':' || p.source_id,

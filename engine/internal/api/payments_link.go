@@ -2,9 +2,8 @@ package api
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
-	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -51,11 +50,6 @@ var (
 // refundLink is the property an Order Refunded event carries once it is
 // saved as a refund: that refund's transaction id.
 const refundLink = "outflare_refund"
-
-// The IDs on a stored order and the payment event keys it can point to.
-const orderReferencesSQL = `e.properties->>'order_id',e.properties->>'orderId',e.properties->>'payment_id',e.properties->>'transaction_id'`
-const orderPaymentLinksSQL = `'payment:' || t.brand_id::text || ':' || t.source_id,
-	t.source || ':charge:' || t.source_id, t.source || ':charge:' || t.brand_id::text || ':' || t.source_id`
 
 // paymentMessageID is the message id of the payment.succeeded (or, for a
 // refund, payment.refunded) event of a transaction: a billing
@@ -108,29 +102,6 @@ func billingMessageID(ctx context.Context, tx pgx.Tx, ws, brand, source, slot, s
 	return scoped, err
 }
 
-// lockTransaction makes the saves of one payment or refund id take turns until tx ends.
-func lockTransaction(ctx context.Context, tx pgx.Tx, brand, kind, sourceID string) error {
-	if brand == "" || sourceID == "" {
-		return nil
-	}
-	if kind == "chargeback" {
-		kind = "refund"
-	}
-	if kind == "payment" {
-		if form, charge, full := pluginChargeID(sourceID); full && form == "sha256" {
-			sourceID = charge
-		} else {
-			if full {
-				sourceID = charge
-			}
-			sourceID = fmt.Sprintf("%x", sha256.Sum256([]byte(sourceID)))
-		}
-	}
-	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('transaction:' || $1::uuid::text || ':' || $2 || ':' || $3, 0))`,
-		brand, kind, sourceID)
-	return err
-}
-
 // knownPayment is a brand's payment transaction that another source's
 // payment turned out to be.
 type knownPayment struct {
@@ -150,81 +121,6 @@ func pluginChargeID(id string) (kind, charge string, ok bool) {
 	}
 	kind, charge, scoped = strings.Cut(suffix, ":")
 	return kind, charge, scoped && charge != "" && (kind == "id" || kind == "sha256")
-}
-
-// checkPaymentReference returns true for an existing payment from this source.
-// Only a cross-source match or a new report needs merchant disambiguation.
-func checkPaymentReference(ctx context.Context, tx pgx.Tx, ws, brand, rec, currency, source, id string) (bool, error) {
-	if id == "" {
-		return false, nil
-	}
-	_, _, full := pluginChargeID(id)
-	var exact, ambiguous bool
-	err := tx.QueryRow(ctx, `SELECT exact, CASE WHEN exact OR $7 THEN false ELSE (
-		SELECT count(*) > 1 FROM plugin_payment_namespaces($1,$2,NULLIF($3,'')::uuid,$4,$5)) END
-		FROM (SELECT EXISTS (SELECT 1 FROM transactions WHERE workspace_id=$1 AND brand_id=$2
-			AND kind='payment' AND source=$6 AND source_id=$5) AS exact) found`,
-		ws, brand, rec, currency, id, source, full).Scan(&exact, &ambiguous)
-	if err == nil && ambiguous {
-		return false, errInvalid("use the full source_id because several merchants can use this payment reference")
-	}
-	return exact, err
-}
-
-// samePayment first matches shared IDs. A plugin aliases a raw ID only for
-// the same buyer and currency and only within one merchant. The time and
-// amount guess applies when no shared or conflicting merchant ID is present.
-func samePayment(ctx context.Context, tx pgx.Tx, ws, brand, source, sourceID, rawID, recordID string, amountMinor int64, currency string, at time.Time, orderRefs ...string) (knownPayment, bool, error) {
-	var k knownPayment
-	if source == "api" || source == orderSource {
-		if exact, err := checkPaymentReference(ctx, tx, ws, brand, recordID, currency, source, sourceID); err != nil || exact {
-			return k, false, err
-		}
-	}
-	_, _, scoped := pluginChargeID(sourceID)
-	err := tx.QueryRow(ctx, `
-		WITH matches AS (
-			SELECT t.*, record_id=NULLIF($4,'')::uuid AND currency=$6 AS same_buyer_currency,
-				$2<>'' AND EXISTS (SELECT 1 FROM unnest(copies) c
-					WHERE starts_with(c,'plugin_') AND substring(c FROM strpos(c,':')+1)=$2) AS scoped_copy,
-				$2<>'' AND ('events:' || $2=ANY(copies) OR EXISTS (SELECT 1 FROM customer_events e
-					WHERE e.workspace_id=$10 AND e.brand_id=$1 AND e.name='order_completed' AND $2 IN (`+orderReferencesSQL+`)
-					AND e.properties->>'outflare_payment' IN (`+orderPaymentLinksSQL+`))) AS order_copy
-			FROM transactions t WHERE workspace_id=$10 AND brand_id=$1 AND kind='payment'
-		), ranked AS (
-			SELECT *,CASE
-				WHEN $2<>'' AND source_id=$2 AND source<>$3 THEN 3
-				WHEN scoped_copy AND (source<>$3 OR source_id<>$2) THEN 3
-				WHEN $2<>'' AND source<>$3 AND $3 || ':' || $2=ANY(copies)
-					AND NOT plugin_payment_reference(source,source_id,$2) THEN 3
-				WHEN $3 IN ('api','events') AND same_buyer_currency AND order_copy THEN 2
-				WHEN $3='events' AND NOT $11 AND same_buyer_currency AND source_id=ANY($12::text[]) THEN 2
-				WHEN source<>$3 AND $3 IN ('api','events') AND same_buyer_currency
-					AND plugin_payment_reference(source,source_id,$2) THEN 2
-				WHEN $9<>'' AND source IN ('api','events') AND source_id=$9 AND same_buyer_currency
-					AND NOT EXISTS (SELECT 1 FROM plugin_payment_namespaces($10,$1,record_id,$6,$9) AS m(namespace)
-						WHERE m.namespace<>split_part($2,':',1))
-					AND NOT EXISTS (SELECT 1 FROM unnest(copies) c WHERE starts_with(c,'plugin_')) THEN 2
-				WHEN source<>$3 AND same_buyer_currency AND amount_minor=$5
-					AND occurred_at BETWEEN $7::timestamptz-$8::interval AND $7::timestamptz+$8::interval
-					AND NOT ($11 AND $3 IN ('api','events'))
-					AND NOT ($11 AND (plugin_payment_namespace(source_id) IS NOT NULL
-						OR EXISTS (SELECT 1 FROM unnest(copies) c WHERE starts_with(c,'plugin_'))))
-					AND NOT plugin_payment_reference(source,source_id,$2)
-					AND ($9='' OR source_id<>$9)
-					AND NOT EXISTS (SELECT 1 FROM unnest(copies) c WHERE starts_with(c,$3 || ':')) THEN 1
-			END AS priority FROM matches
-		)
-		SELECT id::text,source,source_id,record_id::text,amount_minor,currency,occurred_at,status,priority>=2 FROM ranked
-		WHERE priority IS NOT NULL AND (priority<>2 OR (SELECT count(*) FROM ranked WHERE priority=2)=1)
-		AND (priority<>1 OR NOT EXISTS (SELECT 1 FROM ranked WHERE priority>=2))
-		ORDER BY priority DESC,abs(extract(epoch FROM occurred_at-$7::timestamptz)),id LIMIT 1`,
-		brand, sourceID, source, recordID, amountMinor, currency, at, paymentWindow.String(), rawID, ws, scoped, orderRefs).
-		Scan(&k.id, &k.source, &k.sourceID, &k.recordID, &k.amountMinor, &k.currency, &k.occurredAt, &k.status, &k.matchedByID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return k, false, nil
-	}
-	return k, err == nil, err
 }
 
 // paymentMerged records that a payment sent one way (source, sourceID)
@@ -275,6 +171,10 @@ func paymentResent(ctx context.Context, tx pgx.Tx, p *principal, ws string, v tr
 // with the same transaction stores nothing. A transaction that hasn't
 // succeeded, has no person or company, or is a credit counts nothing.
 func countPayment(ctx context.Context, tx pgx.Tx, ws string, t transactionView) (string, error) {
+	return countPaymentWithProperties(ctx, tx, ws, t, nil)
+}
+
+func countPaymentWithProperties(ctx context.Context, tx pgx.Tx, ws string, t transactionView, supplied map[string]any) (string, error) {
 	if err := notePaymentTrouble(ctx, tx, ws, t); err != nil {
 		return "", err
 	}
@@ -282,34 +182,38 @@ func countPayment(ctx context.Context, tx pgx.Tx, ws string, t transactionView) 
 		return "", nil
 	}
 	refund := t.Kind == "refund" || t.Kind == "chargeback"
+	paymentID := t.ID
 	if refund {
-		// A refund counts once its payment is known, so it always comes
-		// off a payment (and that conversion); until then it waits in
-		// Developer setup's refunds to match.
-		var known bool
-		if t.RefundOf != nil {
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transactions WHERE workspace_id=$1 AND brand_id=$2 AND kind='payment' AND source_id=$3)`,
-				ws, t.BrandID, *t.RefundOf).Scan(&known); err != nil {
-				return "", err
-			}
-		}
-		if !known {
+		if t.PaymentID == nil {
 			return "", nil
 		}
+		var settled bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transactions WHERE workspace_id=$1 AND brand_id=$2
+			AND kind='payment' AND id=$3 AND status='succeeded' AND record_id IS NOT NULL)`, ws, t.BrandID, t.PaymentID).Scan(&settled); err != nil {
+			return "", err
+		}
+		if !settled {
+			return "", nil
+		}
+		paymentID = *t.PaymentID
 	}
-	props := map[string]any{"amount_minor": t.AmountMinor, "currency": t.Currency, "transaction_id": t.ID, "source": t.Source}
+	props := map[string]any{"amount_minor": t.AmountMinor, "currency": t.Currency, "transaction_id": t.ID,
+		"payment_transaction_id": paymentID, "source": t.Source}
 	name := evPaymentSucceeded
-	if t.Kind == "refund" || t.Kind == "chargeback" {
+	if refund {
 		name = evPaymentRefunded
 		props["refund_id"] = t.SourceID
-		if t.RefundOf != nil {
-			props["payment_id"] = *t.RefundOf
-		}
+		props["payment_id"] = deref(t.RefundOf)
+		props["payment_source_id"] = deref(t.RefundOf)
 	} else {
 		props["payment_id"] = t.SourceID
+		props["payment_source_id"] = t.SourceID
 	}
+	maps.Copy(props, supplied)
 	mid := paymentMessageID(t.BrandID, t.Source, t.Kind, t.SourceID)
+	source := "transactions"
 	if t.Source != "api" && t.Source != orderSource {
+		source = t.Source
 		slot := "charge"
 		if refund {
 			slot = "refund"
@@ -320,23 +224,14 @@ func countPayment(ctx context.Context, tx pgx.Tx, ws string, t transactionView) 
 			return "", err
 		}
 	}
-	ev := customers.Event{RecordID: *t.RecordID, Name: name, Source: "transactions", OccurredAt: t.OccurredAt,
-		MessageID: mid, RequestID: RequestID(ctx), Properties: props}
-	if t.ProductID != nil {
-		ev.ProductID = *t.ProductID
-	}
+	ev := customers.Event{RecordID: *t.RecordID, Name: name, Source: source, OccurredAt: t.OccurredAt,
+		MessageID: mid, RequestID: RequestID(ctx), Properties: props, ProductID: deref(t.ProductID)}
 	added, err := customers.Record(ctx, tx, ws, ev)
 	if err != nil {
 		return "", err
 	}
 	if added {
 		if err := partnerSalesFromPayment(ctx, tx, ws, t); err != nil {
-			return "", err
-		}
-	}
-	if !refund {
-		// Refunds that arrived before this payment count now.
-		if err := countWaitingRefunds(ctx, tx, ws, t.BrandID, t.SourceID); err != nil {
 			return "", err
 		}
 	}
@@ -380,133 +275,20 @@ func notePaymentTrouble(ctx context.Context, tx pgx.Tx, ws string, t transaction
 	return err
 }
 
-// linkUnresolvedRefund resolves the stored reference on retry without
-// changing a refund that already points to a ledger payment.
-func linkUnresolvedRefund(ctx context.Context, tx pgx.Tx, p *principal, ws string, t *transactionView) error {
-	if t.RefundOf == nil {
-		return nil
-	}
-	ref := *t.RefundOf
-	paid, found, err := findPayment(ctx, tx, ws, t.BrandID, ref, deref(t.RecordID))
-	if err != nil || !found || paid.sourceID == ref {
-		return err
-	}
-	err = tx.QueryRow(ctx, `UPDATE transactions t SET refund_of=$5,updated_at=now()
-		WHERE t.workspace_id=$1 AND t.brand_id=$2 AND t.id=$3 AND t.refund_of=$4
-		AND NOT EXISTS (SELECT 1 FROM transactions o WHERE o.workspace_id=t.workspace_id AND o.brand_id=t.brand_id
-			AND o.kind='payment' AND o.source_id=t.refund_of)
-		RETURNING t.updated_at`, ws, t.BrandID, t.ID, ref, paid.sourceID).Scan(&t.UpdatedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	t.RefundOf = &paid.sourceID
-	return record(ctx, tx, p, ws, "transaction.refund_linked", "transaction", t.ID,
-		map[string]any{"brand_id": t.BrandID, "payment_id": paid.id, "refund_of": paid.sourceID, "from_refund_of": ref})
-}
-
-// countWaitingRefunds counts refunds waiting for the payment or its order
-// references. Counting is idempotent.
-func countWaitingRefunds(ctx context.Context, tx pgx.Tx, ws, brand, sourceID string, orderRefs ...string) error {
-	rows, err := tx.Query(ctx, `SELECT `+transactionColumns+` FROM transactions t
-		WHERE t.workspace_id=$1 AND t.brand_id=$2 AND t.kind IN ('refund','chargeback') AND t.source IN ('api','events')
-		  AND t.refund_of=ANY($3) AND t.status='succeeded' AND t.record_id IS NOT NULL`, ws, brand, append([]string{sourceID}, orderRefs...))
-	if err != nil {
-		return err
-	}
-	var waiting []transactionView
-	for rows.Next() {
-		v, err := scanTransaction(rows)
-		if err != nil {
-			rows.Close()
-			return err
-		}
-		waiting = append(waiting, v)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for _, v := range waiting {
-		if *v.RefundOf != sourceID {
-			if err := linkUnresolvedRefund(ctx, tx, nil, ws, &v); err != nil {
-				return err
-			}
-			if *v.RefundOf != sourceID {
-				continue
-			}
-		}
-		if _, err := countPayment(ctx, tx, ws, v); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// sameRefund finds the brand's refund that is the refund described, sent
-// another way: the same refund id from another source, or else, from
-// another source, a refund of the same payment of the same amount and
-// currency within paymentWindow. It returns the transaction id, "" when none.
-func sameRefund(ctx context.Context, tx pgx.Tx, ws, brand, source, sourceID, refundOf string, amountMinor int64, currency string, at time.Time) (string, error) {
-	var id string
-	err := tx.QueryRow(ctx, `
-		SELECT id::text FROM transactions
-		WHERE workspace_id=$9 AND brand_id = $1 AND kind IN ('refund', 'chargeback') AND source <> $3 AND (
-			($2 <> '' AND source_id = $2)
-			OR ($2 <> '' AND left(source,7)='plugin_' AND source_id=plugin_refund_key($2))
-			OR ($4 <> '' AND refund_of = $4 AND plugin_payment_reference(source,source_id,$2))
-			OR ($4 <> '' AND refund_of = $4 AND amount_minor = $5 AND currency = $6
-				AND occurred_at BETWEEN $7::timestamptz - $8::interval AND $7::timestamptz + $8::interval))
-		ORDER BY source_id = $2 DESC, plugin_payment_reference(source,source_id,$2) DESC,
-			abs(extract(epoch FROM occurred_at - $7::timestamptz)), id LIMIT 1`,
-		brand, sourceID, source, refundOf, amountMinor, currency, at, paymentWindow.String(), ws).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	return id, err
-}
-
 // paidRef is the payment a refund gives back.
 type paidRef struct {
 	id, sourceID, currency string
 	amountMinor            int64
 }
 
-// findPayment finds the brand's payment a refund names, by any id its
-// sender has for it: the payment's source_id, Outflare's transaction id,
-// an order or message ID, or a matched copy. ok is false when none matches.
+// findPayment is the Developer setup lookup. Ledger writers use the same
+// resolver and can supply more than one reference.
 func findPayment(ctx context.Context, tx pgx.Tx, ws, brand, ref, recordID string) (paidRef, bool, error) {
-	var p paidRef
-	ref = strings.TrimSpace(ref)
-	if ref == "" || len(ref) > 200 {
-		return p, false, nil
+	payment, err := resolveLedgerPayment(ctx, tx, ws, brand, recordID, references(ref, nil), nil)
+	if errors.Is(err, errPaymentReferencesConflict) {
+		return paidRef{}, false, nil
 	}
-	err := tx.QueryRow(ctx, `
-		WITH matches AS (
-		SELECT t.id,t.source_id,t.currency,t.amount_minor,t.created_at,t.record_id,CASE
-			WHEN t.source_id=$3 OR t.id::text=$3 OR EXISTS (SELECT 1 FROM unnest(t.copies) c
-				WHERE starts_with(c,'plugin_') AND substring(c FROM strpos(c,':')+1)=$3) THEN 3
-			WHEN t.source_id=regexp_replace($3, '^(order|payment|purchase|ord)[-_:]', '', 'i')
-			OR EXISTS (SELECT 1 FROM customer_events e WHERE e.workspace_id = $1 AND e.message_id IN ($3, 'browser:' || $3)
-				AND e.brand_id = t.brand_id
-				AND e.properties->>'outflare_payment' IN (`+orderPaymentLinksSQL+`)) THEN 2
-			WHEN ($4='' OR t.record_id=NULLIF($4,'')::uuid OR t.record_id IS NULL) AND (
-				plugin_payment_reference(t.source,t.source_id,$3) OR 'api:' || $3=ANY(t.copies) OR 'events:' || $3=ANY(t.copies)
-				OR EXISTS (SELECT 1 FROM customer_events e
-					WHERE e.workspace_id=$1 AND e.brand_id=t.brand_id AND e.name='order_completed'
-					AND $3 IN (`+orderReferencesSQL+`)
-					AND e.properties->>'outflare_payment' IN (`+orderPaymentLinksSQL+`))) THEN 1 END AS priority
-		FROM transactions t WHERE t.workspace_id=$1 AND t.brand_id=$2 AND t.kind='payment'
-		), ranked AS (SELECT *,count(*) FILTER (WHERE priority=1) OVER () AS raw_matches FROM matches WHERE priority IS NOT NULL)
-		SELECT id::text,source_id,currency,amount_minor FROM ranked WHERE priority<>1 OR raw_matches=1
-		ORDER BY (id::text=$3) DESC,(record_id=NULLIF($4,'')::uuid) DESC NULLS LAST,priority DESC,created_at,id LIMIT 1`, ws, brand, ref, recordID).
-		Scan(&p.id, &p.sourceID, &p.currency, &p.amountMinor)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return p, false, nil
-	}
-	return p, err == nil, err
+	return paidRef{payment.ID, payment.SourceID, payment.Currency, payment.AmountMinor}, payment.ID != "", err
 }
 
 // orderAmount is an order event's money in minor units of its currency:
@@ -545,18 +327,8 @@ func moneyIn(props map[string]any, fallback string, keys ...string) (int64, stri
 
 func orderReferences(props map[string]any) []string {
 	var refs []string
-	for _, k := range []string{"payment_id", "order_id", "orderId", "transaction_id"} {
-		var id string
-		switch v := props[k].(type) {
-		case string:
-			if s := strings.TrimSpace(v); len(s) <= 200 {
-				id = s
-			}
-		case float64:
-			if v == math.Trunc(v) {
-				id = strconv.FormatInt(int64(v), 10)
-			}
-		}
+	for _, k := range []string{"order_id", "orderId", "transaction_id", "payment_id"} {
+		id := orderReference(props[k])
 		if id != "" && !slices.Contains(refs, id) {
 			refs = append(refs, id)
 		}
@@ -564,200 +336,143 @@ func orderReferences(props map[string]any) []string {
 	return refs
 }
 
-// orderKey prefers a full merchant reference, otherwise the first order ID.
-func orderKey(refs []string, messageID string) string {
-	for _, id := range refs {
-		if _, _, full := pluginChargeID(id); full {
+func orderReference(raw any) string {
+	switch v := raw.(type) {
+	case string:
+		if id := strings.TrimSpace(v); len(id) <= 200 {
 			return id
 		}
+	case float64:
+		if v == math.Trunc(v) {
+			return strconv.FormatInt(int64(v), 10)
+		}
 	}
+	return ""
+}
+
+// orderKey keeps the native order ID preference. All IDs still reach the ledger.
+func orderKey(refs []string, messageID string) string {
 	if len(refs) > 0 {
 		return refs[0]
 	}
 	return messageID
 }
 
-// rememberOrderReferences keeps the order's other IDs on the same payment and
-// links refunds that were waiting for one of those IDs.
-func rememberOrderReferences(ctx context.Context, tx pgx.Tx, ws, brand, id, sourceID, status string, refs []string) error {
-	var aliases []string
-	for _, ref := range refs {
-		if ref != sourceID {
-			if err := addCopy(ctx, tx, id, orderSource, ref); err != nil {
-				return err
-			}
-			aliases = append(aliases, ref)
-		}
-	}
-	if status == "succeeded" && len(aliases) > 0 {
-		return countWaitingRefunds(ctx, tx, ws, brand, sourceID, aliases...)
-	}
-	return nil
-}
-
-func countOrderPayment(ctx context.Context, tx pgx.Tx, ws string, t transactionView, refs []string) (string, error) {
-	link, err := countPayment(ctx, tx, ws, t)
-	if err != nil {
-		return "", err
-	}
-	return link, rememberOrderReferences(ctx, tx, ws, t.BrandID, t.ID, t.SourceID, t.Status, refs)
-}
-
-// orderPayment counts a completed order (a server event with revenue, from
-// a known person) as a payment of brand, unless it is one already: the
-// same order id, or the same person, amount and currency within
-// paymentWindow, from the API or a billing connector. product is the
-// product the order names (its id), or nil: the payment is about that
-// product too, so its payment.succeeded moves lifecycle stages, and a
-// matching payment that names none learns it. It returns the message id of
-// the payment.succeeded event the order is counted as, or "" when the
-// order holds no payment.
 func orderPayment(ctx context.Context, tx pgx.Tx, ws, brand, rec string, product *string, props map[string]any, messageID string, at time.Time) (string, error) {
-	var brandCurrency string
-	if err := tx.QueryRow(ctx, `SELECT currency FROM brands WHERE id = $1 AND workspace_id = $2`, brand, ws).Scan(&brandCurrency); err != nil {
+	var currency string
+	if err := tx.QueryRow(ctx, `SELECT currency FROM brands WHERE workspace_id=$1 AND id=$2`, ws, brand).Scan(&currency); err != nil {
 		return "", err
 	}
-	amount, cur, ok := orderAmount(props, brandCurrency)
+	amount, currency, ok := orderAmount(props, currency)
 	if !ok {
 		return "", nil
 	}
 	refs := orderReferences(props)
 	key := orderKey(refs, messageID)
-	locks := slices.Clone(refs)
-	if len(locks) == 0 {
-		locks = []string{key}
-	}
-	slices.Sort(locks)
-	for _, ref := range locks {
-		if err := lockTransaction(ctx, tx, brand, "payment", ref); err != nil {
-			return "", err
-		}
-	}
-	known, found, err := samePayment(ctx, tx, ws, brand, orderSource, key, "", rec, amount, cur, at, refs...)
-	if err != nil {
-		return "", err
-	}
-	if found {
-		if err := paymentMerged(ctx, tx, nil, ws, brand, orderSource, key, amount, cur, at, known); err != nil {
-			return "", err
-		}
-		// A payment that names no product learns it from the order.
-		if product != nil {
-			if _, err := tx.Exec(ctx, `UPDATE transactions SET product_id = $2, updated_at = now() WHERE id = $1 AND workspace_id = $3 AND brand_id = $4 AND product_id IS NULL`, known.id, *product, ws, brand); err != nil {
-				return "", err
-			}
-		}
-		if known.recordID != nil {
-			if err := rememberOrderReferences(ctx, tx, ws, brand, known.id, known.sourceID, known.status, refs); err != nil {
-				return "", err
-			}
-			if known.source != "api" && known.source != orderSource {
-				return billingMessageID(ctx, tx, ws, brand, known.source, "charge", known.sourceID)
-			}
-			return paymentMessageID(brand, known.source, "payment", known.sourceID), nil
-		}
-		// One sent to the API without its person learns it from the order,
-		// and counts from then on.
-		if _, err := tx.Exec(ctx, `UPDATE transactions SET record_id = $2, updated_at = now() WHERE id = $1`, known.id, rec); err != nil {
-			return "", err
-		}
-		t, err := scanTransaction(tx.QueryRow(ctx, `SELECT `+transactionColumns+` FROM transactions t WHERE t.id = $1`, known.id))
-		if err != nil {
-			return "", err
-		}
-		return countOrderPayment(ctx, tx, ws, t, refs)
-	}
 	if key == "" {
 		if err := tx.QueryRow(ctx, `SELECT 'event:' || gen_random_uuid()::text`).Scan(&key); err != nil {
 			return "", err
 		}
 	}
-	productID := ""
-	if product != nil {
-		productID = *product
-	}
-	t, created, err := saveTransaction(ctx, tx, nil, ws, brand, newTransaction{RecordID: rec, Kind: "payment", Status: "succeeded", AmountMinor: amount,
-		Currency: cur, ProductID: productID, Source: orderSource, SourceID: key, Description: "Order Completed", OccurredAt: at})
+	t, _, _, err := addTransaction(ctx, tx, nil, ws, brand, newTransaction{Kind: "payment", Source: orderSource, SourceID: key,
+		RecordID: rec, ProductID: deref(product), AmountMinor: amount, Currency: currency, OccurredAt: at,
+		Status: "succeeded", Description: "Order Completed", ReferenceIDs: references(messageID, refs), MerchantReference: orderReference(props["payment_id"])})
 	if errors.Is(err, errTransactionDeleted) {
 		return "", nil
 	}
 	if err != nil {
 		return "", err
 	}
-	if !created {
-		if err := paymentResent(ctx, tx, nil, ws, t, at); err != nil {
-			return "", err
-		}
-	}
-	return countOrderPayment(ctx, tx, ws, t, refs)
+	return ledgerPaymentMessageID(ctx, tx, ws, t)
 }
 
-// orderRefund saves an Order Refunded event (a server event from a known
-// person) as a refund of brand: its payment is found by the reference
-// orderKey reads and findPayment resolves. Its
-// amount is amount (or revenue, total, value) and is the whole payment when
-// none is given, and its own id is refund_id, else its messageId. It counts
-// as payment.refunded once its payment is known. It returns the refund's
-// transaction id.
+func ledgerPaymentMessageID(ctx context.Context, tx pgx.Tx, ws string, t transactionView) (string, error) {
+	if t.Source == "api" || t.Source == orderSource {
+		return paymentMessageID(t.BrandID, t.Source, "payment", t.SourceID), nil
+	}
+	return billingMessageID(ctx, tx, ws, t.BrandID, t.Source, "charge", t.SourceID)
+}
+
 func orderRefund(ctx context.Context, tx pgx.Tx, ws, brand, rec string, props map[string]any, messageID string, at time.Time) (string, error) {
-	var brandCurrency string
-	if err := tx.QueryRow(ctx, `SELECT currency FROM brands WHERE id = $1 AND workspace_id = $2`, brand, ws).Scan(&brandCurrency); err != nil {
+	if err := lockPaymentLedger(ctx, tx, brand); err != nil {
 		return "", err
 	}
-	ref := orderKey(orderReferences(props), "")
-	paid, found, err := findPayment(ctx, tx, ws, brand, ref, rec)
-	if err != nil {
+	var currency string
+	if err := tx.QueryRow(ctx, `SELECT currency FROM brands WHERE workspace_id=$1 AND id=$2`, ws, brand).Scan(&currency); err != nil {
 		return "", err
 	}
-	fallback := brandCurrency
-	if found {
-		fallback = paid.currency
+	refs := orderReferences(props)
+	payment, err := resolveLedgerPayment(ctx, tx, ws, brand, rec, refs, nil)
+	if err != nil && !errors.Is(err, errPaymentReferencesConflict) {
+		return "", err
 	}
-	amount, cur, ok := moneyIn(props, fallback, "amount", "revenue", "total", "value")
+	if payment.ID != "" {
+		currency = payment.Currency
+	}
+	amount, cur, ok := moneyIn(props, currency, "amount", "revenue", "total", "value")
 	if !ok {
-		amount, cur = 0, fallback
-		if found {
-			amount = paid.amountMinor
-		}
+		amount, cur = payment.AmountMinor, currency
 	}
-	refundOf := ref
-	if found {
-		refundOf = paid.sourceID
-	}
-	key := ""
-	if v, ok := props["refund_id"].(string); ok && len(strings.TrimSpace(v)) <= 200 {
-		key = strings.TrimSpace(v)
-	}
-	if key == "" {
+	key, _ := props["refund_id"].(string)
+	key = strings.TrimSpace(key)
+	guess := key == "" || len(key) > 200
+	if guess {
 		key = messageID
-	}
-	if err := lockTransaction(ctx, tx, brand, "refund", key); err != nil {
-		return "", err
 	}
 	if key == "" {
 		if err := tx.QueryRow(ctx, `SELECT 'event:' || gen_random_uuid()::text`).Scan(&key); err != nil {
 			return "", err
 		}
 	}
-	// The same refund already sent as a transaction is that one.
-	if known, err := sameRefund(ctx, tx, ws, brand, orderSource, key, refundOf, amount, cur, at); err != nil || known != "" {
-		return known, err
-	}
-	t, created, err := saveTransaction(ctx, tx, nil, ws, brand, newTransaction{RecordID: rec, Kind: "refund", Status: "succeeded", AmountMinor: amount,
-		Currency: cur, Source: orderSource, SourceID: key, RefundOf: refundOf, Description: "Order Refunded", OccurredAt: at})
+	t, _, _, err := addTransaction(ctx, tx, nil, ws, brand, newTransaction{Kind: "refund", Source: orderSource, SourceID: key,
+		Status: "succeeded", RecordID: rec, AmountMinor: amount, Currency: cur, OccurredAt: at, Description: "Order Refunded",
+		RefundOf: orderKey(refs, ""), PaymentReferences: refs, GuessRefund: guess})
 	if errors.Is(err, errTransactionDeleted) {
 		return "", nil
 	}
-	if err != nil {
+	return t.ID, err
+}
+
+// Server reports using the billing event name also book a ledger refund.
+// Keep legacy, timeline-only payments on their original reporting path.
+func reportedPaymentRefund(ctx context.Context, tx pgx.Tx, ws, brand, rec string, props map[string]any, messageID string, at time.Time) (string, error) {
+	id, _ := props["refund_id"].(string)
+	ids := references(id, []string{messageID})
+	paymentID, _ := props["payment_id"].(string)
+	sourceID, _ := props["payment_source_id"].(string)
+	refs := references(sourceID, []string{paymentID})
+	amount, _ := props["amount_minor"].(float64)
+	if len(ids) == 0 || len(refs) == 0 || amount <= 0 || amount >= math.MaxInt64 || math.Trunc(amount) != amount {
+		return "", nil
+	}
+	if err := lockPaymentLedger(ctx, tx, brand); err != nil {
 		return "", err
 	}
-	if !created && t.RefundOf != nil && *t.RefundOf != refundOf {
-		if err := linkUnresolvedRefund(ctx, tx, nil, ws, &t); err != nil {
+	paid, err := resolveLedgerPayment(ctx, tx, ws, brand, rec, refs, nil)
+	if err != nil && !errors.Is(err, errPaymentReferencesConflict) {
+		return "", err
+	}
+	currency, _ := props["currency"].(string)
+	currency = strings.ToUpper(strings.TrimSpace(currency))
+	if paid.ID == "" && err == nil {
+		var historical bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM customer_events e
+			WHERE e.workspace_id=$1 AND e.brand_id=$2 AND e.record_id=$3 AND e.name='payment.succeeded'
+			AND (billing_event_payment_key(e)=ANY($4) OR e.properties->>'payment_id'=ANY($4)))`,
+			ws, brand, rec, refs).Scan(&historical); err != nil || historical {
 			return "", err
 		}
 	}
-	if _, err := countPayment(ctx, tx, ws, t); err != nil {
-		return "", err
+	if !currencyCode.MatchString(currency) {
+		currency = paid.Currency
+		if currency == "" {
+			if err := tx.QueryRow(ctx, `SELECT currency FROM brands WHERE workspace_id=$1 AND id=$2`, ws, brand).Scan(&currency); err != nil {
+				return "", err
+			}
+		}
 	}
-	return t.ID, nil
+	v, _, _, err := addTransaction(ctx, tx, nil, ws, brand, newTransaction{Kind: "refund", Status: "succeeded", Source: orderSource,
+		SourceID: ids[0], ReferenceIDs: ids, RecordID: rec, Currency: currency, AmountMinor: int64(amount), OccurredAt: at,
+		RefundOf: refs[0], PaymentID: paid.ID, PaymentReferences: refs, Description: "Payment refunded"})
+	return v.ID, err
 }

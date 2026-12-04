@@ -430,7 +430,7 @@ func creditRefund(ctx context.Context, tx pgx.Tx, ws string, c conversion) (done
 			AND a.brand_id IS NOT DISTINCT FROM $3::uuid
 		WHERE o.workspace_id=$1 AND o.name='payment.succeeded'
 		AND COALESCE(o.brand_id,outflare_first_brand(o.workspace_id)) IS NOT DISTINCT FROM $3::uuid
-		AND billing_event_payment_key(o)=(SELECT billing_refund_payment_key(f,$3) FROM customer_events f
+		AND billing_event_payment_identity(o,$3)=(SELECT billing_event_payment_identity(f,$3) FROM customer_events f
 			WHERE f.workspace_id=$1 AND f.id=$2)
 		ORDER BY credited DESC, o.id LIMIT 1`, ws, c.id, c.brandID).Scan(&orig, &credited)
 	if errors.Is(err, pgx.ErrNoRows) {

@@ -110,6 +110,8 @@ func merchant(in connectorplugin.Invocation) string {
 		return "tax"
 	case "test_merchant_paid":
 		return "paid"
+	case "test_merchant_charge":
+		return "charge"
 	}
 	return ""
 }
@@ -122,7 +124,7 @@ func paymentPage(in connectorplugin.Invocation) connectorplugin.Result {
 	_ = json.Unmarshal(in.Args[1], &arg)
 	account := merchant(in)
 	buyer := account
-	if account == "tax" || account == "paid" {
+	if account == "tax" || account == "paid" || account == "charge" {
 		buyer = "one"
 	}
 	var value = "{}"
@@ -145,6 +147,8 @@ func paymentPage(in connectorplugin.Invocation) connectorplugin.Result {
 		value = `{"Cursor":"example-cursor-three"}`
 	case in.Method == "PaymentReader.PaymentChanges" && account == "tax" && arg == "example-cursor":
 		value = `{"Cursor":"example-cursor","Charges":[{"ID":"123","CustomerID":"123","AmountMinor":10800,"Currency":"USD","Created":"2026-11-30T12:00:00Z"}]}`
+	case in.Method == "PaymentReader.PaymentChanges" && account == "charge" && arg == "example-cursor":
+		value = `{"Cursor":"example-cursor","Charges":[{"ID":"123","CustomerID":"123","AmountMinor":10000,"Currency":"USD","Created":"2026-11-30T12:00:00Z"}]}`
 	case in.Method == "PaymentReader.PaymentChanges" && account == "paid" && arg == "example-cursor":
 		value = `{"Cursor":"example-cursor","Charges":[{"ID":"123","CustomerID":"123","AmountMinor":10000,"Currency":"USD","Created":"2026-11-30T12:00:00Z"}],"Refunds":[{"ID":"refund-123","CustomerID":"123","ChargeID":"123","AmountMinor":2000,"Currency":"USD","Created":"2026-11-30T13:00:00Z"}]}`
 	case in.Method == "PaymentReader.PaymentChanges" && account != "" && (arg == "example-cursor" || arg == "example-cursor-three"):

@@ -268,3 +268,122 @@ LANGUAGE sql STABLE AS $$
         ), reference.key) END
     FROM reference
 $$;
+
+-- Keep source-facing references and the ledger identity independently.
+ALTER TABLE transactions
+    ADD COLUMN reference_ids text[] NOT NULL DEFAULT '{}',
+    ADD COLUMN payment_references text[] NOT NULL DEFAULT '{}',
+    ADD COLUMN payment_id uuid REFERENCES transactions(id) ON DELETE SET NULL;
+ALTER TABLE partner_conversions
+    ADD COLUMN payment_id uuid REFERENCES transactions(id) ON DELETE SET NULL,
+    ADD COLUMN refund_transaction_id uuid REFERENCES transactions(id) ON DELETE SET NULL;
+
+UPDATE transactions t SET reference_ids=ARRAY(
+    SELECT DISTINCT ref FROM (
+        SELECT t.source_id AS ref
+        UNION ALL SELECT substring(c FROM strpos(c,':')+1) FROM unnest(t.copies) c
+        UNION ALL SELECT x.ref FROM customer_events e CROSS JOIN LATERAL unnest(ARRAY[
+            e.properties->>'order_id',e.properties->>'orderId',e.properties->>'payment_id',
+            e.properties->>'transaction_id',e.message_id]) x(ref)
+        WHERE t.kind='payment' AND e.workspace_id=t.workspace_id AND e.brand_id=t.brand_id AND e.name='order_completed'
+          AND e.properties->>'outflare_payment' IN ('payment:' || t.brand_id || ':' || t.source_id,
+              t.source || ':charge:' || t.source_id, t.source || ':charge:' || t.brand_id || ':' || t.source_id)
+    ) refs WHERE btrim(ref)<>''
+), payment_references=CASE WHEN t.refund_of IS NULL THEN '{}' ELSE ARRAY[t.refund_of] END;
+
+CREATE INDEX transactions_reference_ids_idx ON transactions USING gin (reference_ids) WHERE kind='payment';
+CREATE INDEX transactions_waiting_payment_refs_idx ON transactions USING gin (payment_references)
+    WHERE payment_id IS NULL AND kind IN ('refund','chargeback');
+CREATE INDEX transactions_payment_id_idx ON transactions(workspace_id,brand_id,payment_id) WHERE payment_id IS NOT NULL;
+CREATE UNIQUE INDEX partner_sales_payment_idx ON partner_conversions(program_id,payment_id)
+    WHERE type='sale' AND payment_id IS NOT NULL;
+CREATE UNIQUE INDEX partner_refunds_transaction_idx ON partner_conversions(program_id,refund_transaction_id)
+    WHERE type='refund' AND refund_transaction_id IS NOT NULL;
+
+-- A merchant-qualified report can claim an unscoped payment. A different
+-- qualified charge that shares a local number stays a separate payment.
+CREATE FUNCTION payment_reference_hits(w uuid, b uuid, refs text[], buyer uuid) RETURNS SETOF uuid
+LANGUAGE sql STABLE AS $$
+    WITH qualified AS (SELECT array_agg(r) AS ids FROM unnest(refs) r WHERE plugin_payment_namespace(r) IS NOT NULL)
+    SELECT t.id FROM transactions t CROSS JOIN qualified q
+    WHERE t.workspace_id=w AND t.brand_id=b AND t.kind='payment'
+      AND (buyer IS NULL OR t.record_id IS NULL OR t.record_id=buyer)
+      AND (t.reference_ids && refs OR t.source_id=ANY(refs) OR t.id::text=ANY(refs)
+          OR EXISTS (SELECT 1 FROM unnest(t.copies) c WHERE substring(c FROM strpos(c,':')+1)=ANY(refs))
+          OR (q.ids IS NULL AND EXISTS (SELECT 1 FROM unnest(refs) r WHERE plugin_payment_reference(t.source,t.source_id,r))))
+      AND (q.ids IS NULL OR t.reference_ids && q.ids OR t.source_id=ANY(q.ids)
+          OR NOT EXISTS (SELECT 1 FROM unnest(t.reference_ids || ARRAY[t.source_id]) r WHERE plugin_payment_namespace(r) IS NOT NULL))
+$$;
+
+WITH matched AS (
+    SELECT r.id, (array_agg(p.id))[1] AS payment_id
+    FROM transactions r CROSS JOIN LATERAL payment_reference_hits(r.workspace_id,r.brand_id,r.payment_references,r.record_id) h(id)
+    JOIN transactions p ON p.id=h.id AND p.workspace_id=r.workspace_id AND p.brand_id=r.brand_id
+    WHERE r.kind IN ('refund','chargeback') GROUP BY r.id HAVING count(*)=1
+)
+UPDATE transactions r SET payment_id=m.payment_id, refund_of=p.source_id FROM matched m
+JOIN transactions p ON p.id=m.payment_id WHERE r.id=m.id;
+
+WITH hits AS (
+    SELECT v.id,v.program_id,(array_agg(h.id))[1] AS payment_id
+    FROM partner_conversions v CROSS JOIN LATERAL payment_reference_hits(v.workspace_id,v.brand_id,ARRAY[v.external_id],v.record_id) h(id)
+    WHERE v.type='sale' AND v.external_id<>'' GROUP BY v.id,v.program_id HAVING count(*)=1
+), first_sales AS (
+    SELECT DISTINCT ON (h.program_id,h.payment_id) h.id,h.payment_id FROM hits h
+    JOIN partner_conversions v ON v.id=h.id
+    ORDER BY h.program_id,h.payment_id,v.created_at,v.id
+)
+UPDATE partner_conversions v SET payment_id=s.payment_id FROM first_sales s WHERE s.id=v.id;
+
+UPDATE partner_conversions r SET payment_id=s.payment_id FROM partner_conversions s
+WHERE r.refund_of=s.id AND r.workspace_id=s.workspace_id AND r.brand_id=s.brand_id AND s.payment_id IS NOT NULL;
+
+WITH linked AS (
+    SELECT DISTINCT ON (v.program_id,t.id) v.id,t.id AS transaction_id FROM partner_conversions v
+    JOIN transactions t ON t.workspace_id=v.workspace_id AND t.brand_id=v.brand_id AND t.payment_id=v.payment_id
+        AND t.kind IN ('refund','chargeback') AND t.reference_ids @> ARRAY[v.external_id]
+    WHERE v.type='refund' AND v.external_id<>''
+    ORDER BY v.program_id,t.id,v.created_at,v.id
+), single_match AS (
+    SELECT id,(array_agg(transaction_id))[1] AS transaction_id FROM linked GROUP BY id HAVING count(*)=1
+)
+UPDATE partner_conversions v SET refund_transaction_id=l.transaction_id FROM single_match l WHERE l.id=v.id;
+
+CREATE OR REPLACE VIEW query.transactions WITH (security_barrier) AS
+SELECT t.id, t.brand_id, t.record_id, t.kind, t.status, t.amount_minor, t.currency, t.brand_amount_minor, t.brand_currency,
+    t.product_id, t.source, t.source_id, t.refund_of, t.description, t.occurred_at, t.created_at, t.updated_at,
+    t.payment_id, t.reference_ids, t.payment_references
+FROM transactions t JOIN query_scopes s ON s.pid=pg_backend_pid() AND t.workspace_id=s.workspace_id
+WHERE 'customers.read'=ANY(s.scopes) AND (s.brands IS NULL OR t.brand_id=ANY(s.brands))
+    AND (s.brand IS NULL OR t.brand_id=s.brand);
+
+CREATE OR REPLACE VIEW query.partner_conversions WITH (security_barrier) AS
+SELECT x.id, x.program_id, x.referral_id, x.record_id, x.type, x.event_name, x.recurring, x.external_id,
+    x.refund_of, x.amount_cents, x.currency, x.product_id, x.source, x.occurred_at, x.created_at,
+    x.payment_source, x.billing_interval, x.brand_id, x.payment_id, x.refund_transaction_id
+FROM partner_conversions x JOIN query_scopes s ON s.pid=pg_backend_pid() AND x.workspace_id=s.workspace_id
+WHERE 'partners.read'=ANY(s.scopes) AND (s.brands IS NULL OR x.brand_id=ANY(s.brands))
+    AND (s.brand IS NULL OR x.brand_id=s.brand);
+
+-- Reporting uses the ledger identity. Old timeline-only events still carry
+-- their historical payment key.
+CREATE FUNCTION billing_event_payment_identity(e customer_events, b uuid) RETURNS text
+LANGUAGE sql STABLE AS $$
+    WITH known AS (
+        SELECT p.id FROM transactions p WHERE p.workspace_id=e.workspace_id AND p.brand_id=b AND p.kind='payment'
+          AND p.id::text=e.properties->>'payment_transaction_id'
+    ), candidates AS (
+        SELECT id FROM payment_reference_hits(e.workspace_id,b,ARRAY[billing_event_payment_key(e)],e.record_id) h(id)
+        WHERE NOT EXISTS (SELECT 1 FROM known)
+        UNION ALL SELECT id FROM known
+    )
+    SELECT CASE count(*) WHEN 1 THEN 'transaction:' || min(id::text)
+        WHEN 0 THEN CASE WHEN e.name='payment.refunded' THEN billing_refund_payment_key(e,b)
+            ELSE billing_event_payment_key(e) END END
+    FROM candidates
+$$;
+
+CREATE OR REPLACE FUNCTION billing_event_payment_matches(e customer_events, p transactions) RETURNS boolean
+LANGUAGE sql STABLE AS $$
+    SELECT billing_event_payment_identity(e,p.brand_id) IN ('transaction:' || p.id,p.source_id)
+$$;

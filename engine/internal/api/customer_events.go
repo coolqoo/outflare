@@ -300,6 +300,8 @@ func eventRejection(err error) (code, detail, msg string, ok bool) {
 	switch {
 	case errors.Is(err, errSharedRecord):
 		return "forbidden", "other_brand", "this person belongs to a brand you are not limited to", true
+	case errors.Is(err, errPaymentReferencesConflict):
+		return "invalid_request", "payment_reference_conflict", err.Error(), true
 	case errors.As(err, &conflict):
 		return conflict.code, conflict.code, conflict.msg, true
 	case errors.As(err, &ev):
@@ -373,6 +375,8 @@ func (s *Server) ingestCustomerEvents(w http.ResponseWriter, r *http.Request) {
 			}
 			before := totals
 			err = s.ingestOne(ctx, sp, a, c, brand, source, shared, m, now, &res, &totals)
+			var paymentConflict *paymentReferenceConflict
+			errors.As(err, &paymentConflict)
 			switch code, _, msg, rejected := eventRejection(err); {
 			case err == nil && res.Status == "duplicate":
 				err = sp.Rollback(ctx)
@@ -386,6 +390,9 @@ func (s *Server) ingestCustomerEvents(w http.ResponseWriter, r *http.Request) {
 				}{code, msg}}
 				totals.created, totals.identities, totals.duplicates, totals.merged = before.created, before.identities, before.duplicates, before.merged
 				err = sp.Rollback(ctx)
+				if err == nil && paymentConflict != nil {
+					err = paymentConflict.audit(ctx, tx, &a.principal, a.WorkspaceID)
+				}
 			}
 			if err != nil {
 				return err
@@ -642,7 +649,7 @@ func (s *Server) ingestOne(ctx context.Context, tx pgx.Tx, a *access, c *catalog
 		}
 	}
 	// A refunded order from the server is a refund of that payment.
-	if kind == "track" && refundEvents[name] && rec != nil && source != siteSource {
+	if kind == "track" && (refundEvents[name] || name == evPaymentRefunded) && rec != nil && source != siteSource {
 		var pb string
 		if err := tx.QueryRow(ctx, `SELECT COALESCE($2::uuid, (SELECT r.brand_id FROM records r WHERE r.id = $3), outflare_first_brand($1))::text`,
 			a.WorkspaceID, brand, rec).Scan(&pb); err != nil {
@@ -650,13 +657,20 @@ func (s *Server) ingestOne(ctx context.Context, tx pgx.Tx, a *access, c *catalog
 		}
 		if pb != "" {
 			start := time.Now()
-			id, err := orderRefund(ctx, tx, a.WorkspaceID, pb, *rec, props, messageID, at)
+			book := orderRefund
+			if name == evPaymentRefunded {
+				book = reportedPaymentRefund
+			}
+			id, err := book(ctx, tx, a.WorkspaceID, pb, *rec, props, messageID, at)
 			if err != nil {
 				metrics.TransactionSaved(orderSource, "error", time.Since(start))
 				return err
 			}
 			if id != "" {
 				props[refundLink] = id
+				if name == evPaymentRefunded {
+					name = "payment.refund_reported"
+				}
 				metrics.TransactionSaved(orderSource, "refund", time.Since(start))
 			}
 		}

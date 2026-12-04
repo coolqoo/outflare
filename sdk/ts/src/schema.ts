@@ -49955,6 +49955,16 @@ export interface components {
              * @description A refund's sale (its conversion id).
              */
             refund_of: string | null;
+            /**
+             * Format: uuid
+             * @description The linked Outflare payment transaction ID.
+             */
+            payment_id?: string | null;
+            /**
+             * Format: uuid
+             * @description The linked Outflare refund transaction ID.
+             */
+            refund_transaction_id?: string | null;
             /** Format: int64 */
             amount_cents: number;
             currency: string;
@@ -50002,6 +50012,8 @@ export interface components {
             external_id?: string;
             /** @description Refunds: the sale's external_id. */
             refund_of?: string;
+            /** @description Additional references of the payment for a sale or refund. */
+            payment_references?: string[];
             /**
              * Format: int64
              * @description Required for a sale. A refund without it refunds what is left of the sale.
@@ -72646,6 +72658,15 @@ export interface components {
             source_id: string;
             /** @description A refund or chargeback: the source_id of the payment it gives back. */
             refund_of: string | null;
+            /**
+             * Format: uuid
+             * @description The Outflare transaction ID of the original payment for a linked refund or chargeback.
+             */
+            payment_id?: string | null;
+            /** @description The known references of this transaction. */
+            reference_ids?: string[];
+            /** @description The payment references reported with a refund or chargeback. */
+            payment_references?: string[];
             description: string;
             /** Format: date-time */
             occurred_at: string;
@@ -72682,6 +72703,10 @@ export interface components {
             product?: string;
             /** @description A refund or chargeback: the payment it gives back, by any id it has: its source_id (an order's order_id), its Order Completed event's messageId, or Outflare's transaction id. It is saved as the payment's source_id. A refund whose payment isn't in yet waits (Developer setup lists it) and counts when the payment arrives. */
             refund_of?: string;
+            /** @description Additional IDs of this transaction. */
+            reference_ids?: string[];
+            /** @description Additional references of the original payment for a refund or chargeback. */
+            payment_references?: string[];
             description?: string;
             /**
              * Format: date-time

@@ -41,15 +41,18 @@ const salesFromTransactions = "transactions"
 type partnerBillingConversion struct {
 	Provider string `json:"provider"`
 	// Brand limits a counted payment to its brand's programs.
-	Brand           string    `json:"brand,omitempty"`
-	Type            string    `json:"type"` // sale or refund
-	RecordID        string    `json:"record_id"`
-	ExternalID      string    `json:"external_id"` // the payment's or refund's id
-	RefundOf        string    `json:"refund_of"`   // a refund's payment
-	LinkedPaymentID string    `json:"linked_payment_id,omitempty"`
-	AmountMinor     int64     `json:"amount_minor"`
-	Currency        string    `json:"currency"`
-	At              time.Time `json:"at"`
+	Brand               string    `json:"brand,omitempty"`
+	Type                string    `json:"type"` // sale or refund
+	RecordID            string    `json:"record_id"`
+	ExternalID          string    `json:"external_id"` // the payment's or refund's id
+	RefundOf            string    `json:"refund_of"`   // a refund's payment
+	LinkedPaymentID     string    `json:"linked_payment_id,omitempty"`
+	PaymentID           string    `json:"payment_id,omitempty"`
+	RefundTransactionID string    `json:"refund_transaction_id,omitempty"`
+	Program             string    `json:"program,omitempty"`
+	AmountMinor         int64     `json:"amount_minor"`
+	Currency            string    `json:"currency"`
+	At                  time.Time `json:"at"`
 }
 
 // billingSalesOn reports whether a program takes sales from the provider.
@@ -68,6 +71,12 @@ func enqueueBillingConversion(ctx context.Context, tx pgx.Tx, ws string, c partn
 }
 
 func billingConversionKey(c partnerBillingConversion) string {
+	if c.RefundTransactionID != "" {
+		return "partner-ledger-refund:" + c.RefundTransactionID + ":" + c.Program
+	}
+	if c.PaymentID != "" && c.Type == "sale" {
+		return "partner-ledger-sale:" + c.Provider + ":" + c.PaymentID
+	}
 	if c.Brand != "" {
 		return "partner-billing:" + c.Provider + ":" + c.Brand + ":" + c.Type + ":" + c.ExternalID
 	}
@@ -82,20 +91,82 @@ func partnerSalesFromPayment(ctx context.Context, tx pgx.Tx, ws string, t transa
 	if t.BrandID == "" || t.RecordID == nil || t.SourceID == "" {
 		return nil
 	}
-	var on bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM partner_programs WHERE workspace_id = $1 AND brand_id = $2 AND sales_source = $3 AND status = 'active')`,
-		ws, t.BrandID, salesFromTransactions).Scan(&on); err != nil || !on {
+	if t.Kind == "refund" || t.Kind == "chargeback" {
+		if t.PaymentID != nil {
+			return queueLedgerRefund(ctx, tx, ws, t, "")
+		}
+		return nil
+	}
+	if t.Source == "api" || t.Source == orderSource {
+		return queueProviderPayment(ctx, tx, ws, salesFromTransactions, t)
+	}
+	return nil
+}
+
+func queueProviderPayment(ctx context.Context, tx pgx.Tx, ws, provider string, t transactionView) error {
+	if t.RecordID == nil || t.Status != "succeeded" || t.Kind != "payment" {
+		return nil
+	}
+	on, err := billingSalesOn(ctx, tx, ws, provider, t.BrandID)
+	if err != nil || !on {
 		return err
 	}
-	c := partnerBillingConversion{Provider: salesFromTransactions, Brand: t.BrandID, Type: "sale", RecordID: *t.RecordID, ExternalID: t.SourceID,
-		AmountMinor: t.AmountMinor, Currency: t.Currency, At: t.OccurredAt}
-	if t.Kind == "refund" || t.Kind == "chargeback" {
-		c.Type = "refund"
-		if t.RefundOf != nil {
-			c.RefundOf = *t.RefundOf
+	return enqueueBillingConversion(ctx, tx, ws, partnerBillingConversion{
+		Provider: provider, Brand: t.BrandID, Type: "sale", RecordID: *t.RecordID, ExternalID: t.SourceID,
+		PaymentID: t.ID, AmountMinor: t.AmountMinor, Currency: t.Currency, At: t.OccurredAt})
+}
+
+// A payment can arrive without its buyer. When the buyer is identified,
+// the canonical source and its recorded copies tell us which programs to credit.
+func queuePaymentProviders(ctx context.Context, tx pgx.Tx, ws string, t transactionView) error {
+	rows, err := tx.Query(ctx, `SELECT DISTINCT p.sales_source FROM transactions t
+		JOIN partner_programs p ON p.workspace_id=t.workspace_id AND p.brand_id=t.brand_id AND p.status='active'
+		WHERE t.workspace_id=$1 AND t.brand_id=$2 AND t.id=$3
+		AND p.sales_source NOT IN ('api','events','manual','transactions')
+		AND (p.sales_source=t.source OR EXISTS (SELECT 1 FROM unnest(t.copies) c WHERE starts_with(c,p.sales_source || ':')))`, ws, t.BrandID, t.ID)
+	if err != nil {
+		return err
+	}
+	providers, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	for _, provider := range providers {
+		if err := queueProviderPayment(ctx, tx, ws, provider, t); err != nil {
+			return err
 		}
 	}
-	return enqueueBillingConversion(ctx, tx, ws, c)
+	return nil
+}
+
+func queueLedgerRefund(ctx context.Context, tx pgx.Tx, ws string, t transactionView, program string) error {
+	if t.RecordID == nil || t.PaymentID == nil {
+		return nil
+	}
+	return enqueueBillingConversion(ctx, tx, ws, partnerBillingConversion{
+		Brand: t.BrandID, Type: "refund", RecordID: *t.RecordID, ExternalID: t.SourceID, RefundOf: deref(t.RefundOf),
+		PaymentID: *t.PaymentID, RefundTransactionID: t.ID, Program: program, AmountMinor: t.AmountMinor, Currency: t.Currency, At: t.OccurredAt})
+}
+
+// A sale can be credited after its refunds have already reached the ledger.
+func queueRecordedRefunds(ctx context.Context, tx pgx.Tx, ws, paymentID, program string) error {
+	rows, err := tx.Query(ctx, `SELECT `+transactionColumns+` FROM transactions t JOIN partner_programs p
+		ON p.workspace_id=t.workspace_id AND p.brand_id=t.brand_id AND p.id=$3
+		WHERE t.workspace_id=$1 AND t.payment_id=$2 AND t.kind IN ('refund','chargeback') AND t.status='succeeded'`,
+		ws, paymentID, program)
+	if err != nil {
+		return err
+	}
+	refunds, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (transactionView, error) { return scanTransaction(row) })
+	if err != nil {
+		return err
+	}
+	for _, t := range refunds {
+		if err := queueLedgerRefund(ctx, tx, ws, t, program); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // referredPaymentLead is how long before a referral was made a payment of
@@ -108,22 +179,23 @@ const referredPaymentLead = time.Hour
 // a payment counted just before (it arrived before the sign-up) found no
 // partner then. Each payment is still credited once (its external id).
 func requeueReferredPayments(ctx context.Context, tx pgx.Tx, ws, program, rec, referral string, at time.Time) error {
-	rows, err := tx.Query(ctx, `SELECT t.brand_id::text, t.source_id, t.amount_minor, t.currency, t.occurred_at FROM transactions t
+	rows, err := tx.Query(ctx, `SELECT t.brand_id::text, t.id::text, t.source_id, t.amount_minor, t.currency, t.occurred_at FROM transactions t
 		JOIN partner_programs p ON p.id = $2 AND p.brand_id = t.brand_id AND p.sales_source = $5 AND p.status = 'active'
-		WHERE t.workspace_id = $1 AND t.record_id = $3 AND t.kind = 'payment' AND t.status = 'succeeded' AND t.source IN ('api', 'events')
+		WHERE t.workspace_id = $1 AND t.record_id = $3 AND t.kind = 'payment' AND t.status = 'succeeded'
+			AND (t.source IN ('api', 'events') OR EXISTS (SELECT 1 FROM unnest(t.copies) c WHERE split_part(c,':',1) IN ('api','events')))
 			AND t.occurred_at >= $4::timestamptz - $6::interval
 		ORDER BY t.occurred_at LIMIT 100`, ws, program, rec, at, salesFromTransactions, referredPaymentLead.String())
 	if err != nil {
 		return err
 	}
 	type payment struct {
-		brand, id, currency string
-		amount              int64
-		at                  time.Time
+		brand, paymentID, id, currency string
+		amount                         int64
+		at                             time.Time
 	}
 	paid, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (payment, error) {
 		var p payment
-		err := r.Scan(&p.brand, &p.id, &p.amount, &p.currency, &p.at)
+		err := r.Scan(&p.brand, &p.paymentID, &p.id, &p.amount, &p.currency, &p.at)
 		return p, err
 	})
 	if err != nil {
@@ -131,7 +203,7 @@ func requeueReferredPayments(ctx context.Context, tx pgx.Tx, ws, program, rec, r
 	}
 	for _, p := range paid {
 		c := partnerBillingConversion{Provider: salesFromTransactions, Brand: p.brand, Type: "sale", RecordID: rec, ExternalID: p.id,
-			AmountMinor: p.amount, Currency: p.currency, At: p.at}
+			AmountMinor: p.amount, Currency: p.currency, At: p.at, PaymentID: p.paymentID}
 		if _, err := jobs.Enqueue(ctx, tx, jobs.NewJob{Kind: jobPartnerBillingConversion, WorkspaceID: &ws, Payload: c, MaxAttempts: 5,
 			IdempotencyKey: billingConversionKey(c) + ":referral:" + referral}); err != nil {
 			return err
@@ -147,10 +219,9 @@ func partnerSaleDeleted(ctx context.Context, tx pgx.Tx, ws string, t transaction
 	if t.Kind != "payment" || t.Status != "succeeded" || (t.Source != "api" && t.Source != orderSource) {
 		return nil
 	}
-	refund := t
-	refund.Kind, refund.ID = "refund", ""
-	refund.RefundOf, refund.SourceID, refund.OccurredAt = &t.SourceID, "deleted:"+t.SourceID, time.Now().UTC()
-	return partnerSalesFromPayment(ctx, tx, ws, refund)
+	return enqueueBillingConversion(ctx, tx, ws, partnerBillingConversion{Provider: salesFromTransactions, Brand: t.BrandID,
+		Type: "refund", RecordID: deref(t.RecordID), ExternalID: "deleted:" + t.SourceID, RefundOf: t.SourceID,
+		AmountMinor: t.AmountMinor, Currency: t.Currency, At: time.Now().UTC()})
 }
 
 // partnerBillingConversionJob credits one synced payment or refund in
@@ -161,8 +232,33 @@ func (s *Server) partnerBillingConversionJob(ctx context.Context, job jobs.Job) 
 		return fmt.Errorf("%w: bad payload", jobs.ErrPermanent)
 	}
 	ws := *job.WorkspaceID
-	rows, err := s.pool.Query(ctx, `SELECT id::text FROM partner_programs WHERE workspace_id = $1 AND sales_source = $2 AND status = 'active'
-		AND ($3 = '' OR brand_id = NULLIF($3, '')::uuid)`, ws, c.Provider, c.Brand)
+	// Jobs queued before the ledger ID was included use the same resolver.
+	if c.PaymentID == "" && c.Brand != "" && c.Type == "sale" {
+		if err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			payment, err := resolveLedgerPayment(ctx, tx, ws, c.Brand, c.RecordID, []string{c.ExternalID}, nil)
+			if errors.Is(err, errPaymentReferencesConflict) {
+				return nil
+			}
+			if err == nil && payment.ID != "" {
+				c.PaymentID, c.AmountMinor, c.Currency = payment.ID, payment.AmountMinor, payment.Currency
+			}
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+	var rows pgx.Rows
+	var err error
+	if c.RefundTransactionID != "" {
+		rows, err = s.pool.Query(ctx, `SELECT DISTINCT v.program_id::text FROM partner_conversions v
+			JOIN transactions r ON r.workspace_id=v.workspace_id AND r.brand_id=v.brand_id
+				AND r.id=$4 AND r.payment_id=v.payment_id AND r.status='succeeded'
+			WHERE v.workspace_id=$1 AND v.brand_id=$2 AND v.type='sale' AND v.payment_id=$3
+			  AND ($5='' OR v.program_id=NULLIF($5,'')::uuid)`, ws, c.Brand, c.PaymentID, c.RefundTransactionID, c.Program)
+	} else {
+		rows, err = s.pool.Query(ctx, `SELECT id::text FROM partner_programs WHERE workspace_id=$1 AND sales_source=$2 AND status='active'
+			AND ($3='' OR brand_id=NULLIF($3,'')::uuid)`, ws, c.Provider, c.Brand)
+	}
 	if err != nil {
 		return err
 	}
@@ -170,7 +266,7 @@ func (s *Server) partnerBillingConversionJob(ctx context.Context, job jobs.Job) 
 	if err != nil {
 		return err
 	}
-	if c.Type == "refund" && c.RefundOf != "" {
+	if c.Type == "refund" && c.RefundOf != "" && c.RefundTransactionID == "" {
 		// The sale's job, queued by the same sync, may not have run yet:
 		// a refund before its sale would find nothing to take back.
 		var waiting bool
@@ -187,7 +283,8 @@ func (s *Server) partnerBillingConversionJob(ctx context.Context, job jobs.Job) 
 	for _, p := range programs {
 		amount := c.AmountMinor
 		in := conversionInput{Type: c.Type, Program: p, RecordID: c.RecordID, ExternalID: c.ExternalID, RefundOf: c.RefundOf,
-			AmountCents: &amount, Currency: c.Currency, OccurredAt: &at, linkedPaymentID: c.LinkedPaymentID}
+			AmountCents: &amount, Currency: c.Currency, OccurredAt: &at, linkedPaymentID: c.LinkedPaymentID,
+			billingBrand: c.Brand, paymentID: c.PaymentID, refundTransactionID: c.RefundTransactionID}
 		if plugins.IsID(c.Provider) {
 			in.billingPlugin, in.billingBrand = c.Provider, c.Brand
 		}

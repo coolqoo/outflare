@@ -1,6 +1,6 @@
 # Transactions
 
-A brand's transactions are its payments, refunds, chargebacks and credits, one row each. They come from two places:
+A brand's transactions are its payments, refunds, chargebacks and credits, one row each. They come from these sources:
 
 - **Billing connectors** (Stripe and the others under Settings → Connections). Each charge and refund the sync reads after its first full read becomes a transaction of the payer's brand. Transactions start when the connection does: nothing from before is rebuilt.
 - **The API**, for your own billing: `POST /v1/brands/{brand}/transactions` (MCP `record_transaction`).
@@ -31,7 +31,7 @@ POST /v1/brands/{brand}/transactions
 Revenue, [attribution](attribution.md) and the [conversions sent back to ad networks](paid-media.md#sending-conversions-back) count payments as `payment.succeeded` events, and refunds as `payment.refunded`. Every payment becomes exactly one of them, whichever way it arrives:
 
 - **A transaction from the API.** A `succeeded` payment with a person (`record_id` or `user_id`) is a `payment.succeeded` event, and a refund or chargeback is a `payment.refunded` for the payment it names in `refund_of`. One that is `pending` counts when it is sent again as `succeeded`. Credits never count.
-- **An Order Completed event.** A track event named `Order Completed` (stored as `order_completed`), sent from your servers for a known person, with `revenue` (or `total`, or `value`) above zero in major units (`49.00`) and a `currency` (the brand's when left out), is a payment. It is saved as a transaction (`source` `events`) and counted as a `payment.succeeded` event. The transaction uses the full merchant-qualified ID if provided, otherwise `payment_id`, `order_id`, `transaction_id` or the message ID, in that order. When the order names one of the brand's [products](product-lifecycle.md) in `product`, the payment is about that product too, so it moves the company's lifecycle stage for it; a payment sent first without a product learns it from its order. Events from the website snippet never count as money, since anyone can send them.
+- **An Order Completed event.** A track event named `Order Completed` (stored as `order_completed`), sent from your servers for a known person, with `revenue` (or `total`, or `value`) above zero in major units (`49.00`) and a `currency` (the brand's when left out), is a payment. It is saved as a transaction (`source` `events`) and counted as a `payment.succeeded` event. An order uses `order_id`, `orderId`, `transaction_id`, `payment_id` or the message ID as its source ID, in that order. The ledger records every supplied reference against the same Outflare payment ID. When the order names one of the brand's [products](product-lifecycle.md) in `product`, the payment is about that product too, so it moves the company's lifecycle stage for it; a payment sent first without a product learns it from its order. Events from the website snippet never count as money, since anyone can send them.
 - **A billing connector**, such as Stripe, as before.
 
 **When the same payment arrives twice**, from two of these, it is kept once and counted once. Outflare takes them as the same payment when:
@@ -43,9 +43,9 @@ Payment plugins scope charge IDs to the merchant. For the same brand, buyer and 
 
 When the raw ID could name more than one merchant, send the full merchant-qualified `source_id` shown in the transaction ledger. Use it as `source_id` in the transactions API, as the order's payment reference (for example, `payment_id`), or as `external_id` in a partner sale report. Each merchant's full ID identifies a separate payment, even if the buyer, amount and time are the same. To update the status of an existing API payment, resend its original `source_id`.
 
-A partner sale keeps the first accepted `external_id` in its program. You can retry or refund the sale using that ID. Once it is linked to a plugin payment, that payment's full ID can also identify the sale.
+A partner sale keeps the first accepted `external_id` in its program. Once a ledger payment is linked, every accepted reference for that payment identifies the same sale and the program credits it once. A linked refund credits the reversal of that sale, using its own refund transaction ID.
 
-The two can arrive at the same moment: each way takes turns on the payment's id, so the second waits for the first and is kept as it, with its person. A guess (2) can miss, when the amounts or currencies differ or the two come more than 15 minutes apart, or join two real payments of the same amount, so [Developer setup](developer-setup.md#payments-sent-from-your-server) shows every payment matched by a guess, and every one whose two copies disagree on the amount.
+Outflare resolves shared references, records any new aliases and books the payment in the same transaction. If different references point to different payments, the audit log records the conflicting submission for review. Use `reference_ids` to send additional transaction IDs through the API and `payment_references` to send additional references of a refund's original payment. The ledger keeps a refund's references while it waits for the original payment.
 
 The one that arrives second is answered as the first: the API returns the transaction already saved (`200`), a billing sync skips the charge, and the order event gets the property `outflare_payment`, the message id of the `payment.succeeded` it is counted as. A transaction sent without a person learns it from its order event, and counts from then on.
 
@@ -72,6 +72,7 @@ Refunds follow the same rule as payments: send them as a transaction, as an even
 
 - **A refund transaction** has `kind` `refund` (or `chargeback`) and names its payment in `refund_of`. Use the payment's `source_id`, the original `order_id` or `messageId` from Order Completed, or Outflare's transaction ID. The refund stores the payment's `source_id`.
 - **An Order Refunded event**, from your server for a known person, uses the same references in `order_id`, `transaction_id`, or `payment_id`. Its amount is `amount` (or `revenue`, `total`, `value`) in major units, and the whole payment when none is given. Its own id is `refund_id`, else its `messageId`, and its properties get `outflare_refund`, the refund's transaction id.
+- **A server report named `payment.refunded`** uses `payment_id` or `payment_source_id`, and `amount_minor` in minor units. Send a stable `refund_id` (or `messageId`). The original report is stored as `payment.refund_reported` when the ledger handles the refund. The ledger emits the financial `payment.refunded` once.
 - **When the same refund arrives both ways**, it is kept once: the same refund id (`source_id` = `refund_id`), or else a refund of the same payment of the same amount and currency within 15 minutes.
 
 A refund counts as `payment.refunded` once its payment is known. One that arrives before its payment waits and counts when the payment comes. One that names an id no payment has is listed on [Developer setup](developer-setup.md) under **Refunds to match**, to link to its payment by hand (`POST /v1/brands/{brand}/transactions/{transaction}/refund-of`). A counted refund comes off its payment's revenue and [lowers its conversion in ad networks](paid-media.md#refunds).

@@ -943,7 +943,7 @@ func TestPluginSyncDeduplicatesReportedPayments(t *testing.T) {
 		{name: "backend first", merchant: "tax", order: "backend", payments: 1, revenue: 10000, net: 2000},
 		{name: "plugin first", merchant: "tax", order: "plugin", payments: 1, revenue: 10800, net: 2160},
 		{name: "refund before sales source switch", merchant: "paid", order: "switch", payments: 1, revenue: 10000, refunds: 2000, net: 1600},
-		{name: "two merchants with the same raw ID", merchant: "tax", order: "two", payments: 2, revenue: 20800, refunds: 2000, net: 3760},
+		{name: "two merchants with the same raw ID", merchant: "charge", order: "two", payments: 2, revenue: 20000, refunds: 2000, net: 3600},
 		{name: "pending API payment before connecting merchants", merchant: "tax", order: "pending"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1052,10 +1052,10 @@ func TestPluginSyncDeduplicatesReportedPayments(t *testing.T) {
 				waitBilling(source, 1)
 				owner.must(201, "POST", brandPath+"/transactions", map[string]any{"kind": "refund", "amount_minor": 2000,
 					"currency": "USD", "source_id": "refund-123", "refund_of": "123", "user_id": buyer})
-				waitBilling(source, 2)
+				waitBilling("", 1)
 				owner.must(200, "PATCH", brandPath+"/partner-programs/"+program, map[string]any{"sales_source": provider})
 				sync(connection)
-				waitBilling(provider, 2)
+				waitBilling(provider, 1)
 			case "pending":
 				path := brandPath + "/transactions"
 				body := map[string]any{"kind": "payment", "status": "pending", "amount_minor": 10000,
@@ -1081,7 +1081,8 @@ func TestPluginSyncDeduplicatesReportedPayments(t *testing.T) {
 				payment(400, "123")
 				sync(connection)
 				sync(other)
-				waitBilling(provider, 3)
+				waitBilling(provider, 2)
+				waitBilling("", 1)
 				payment(400, "123")
 				order("123", true)
 				sale(400, "123")

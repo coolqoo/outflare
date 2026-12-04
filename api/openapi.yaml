@@ -65741,6 +65741,8 @@ components:
         recurring: { type: boolean, description: A renewal of a subscription rather than a new purchase. }
         external_id: { type: string }
         refund_of: { type: [string, "null"], format: uuid, description: "A refund's sale (its conversion id)." }
+        payment_id: { type: [string, "null"], format: uuid, description: The linked Outflare payment transaction ID. }
+        refund_transaction_id: { type: [string, "null"], format: uuid, description: The linked Outflare refund transaction ID. }
         amount_cents: { type: integer, format: int64 }
         currency: { type: string }
         product_id: { type: string }
@@ -65765,6 +65767,7 @@ components:
         record_id: { type: string, format: uuid }
         external_id: { type: string, maxLength: 200, description: "Your charge or order id; a retry with the same one is stored once." }
         refund_of: { type: string, maxLength: 200, description: "Refunds: the sale's external_id." }
+        payment_references: { type: array, maxItems: 20, items: { type: string, minLength: 1, maxLength: 200 }, description: Additional references of the payment for a sale or refund. }
         amount_cents: { type: integer, format: int64, minimum: 0, description: "Required for a sale. A refund without it refunds what is left of the sale." }
         currency: { type: string, description: "The program's currency when left out; a sale in another is not credited." }
         product_id: { type: string, maxLength: 200 }
@@ -83862,6 +83865,9 @@ components:
         source: { type: string, description: "api, or the billing connector it came from, such as stripe." }
         source_id: { type: string, description: The transaction's id at its source. }
         refund_of: { type: [string, "null"], description: "A refund or chargeback: the source_id of the payment it gives back." }
+        payment_id: { type: [string, "null"], format: uuid, description: The Outflare transaction ID of the original payment for a linked refund or chargeback. }
+        reference_ids: { type: array, items: { type: string }, description: The known references of this transaction. }
+        payment_references: { type: array, items: { type: string }, description: The payment references reported with a refund or chargeback. }
         description: { type: string }
         occurred_at: { type: string, format: date-time }
         created_at: { type: string, format: date-time }
@@ -83880,6 +83886,8 @@ components:
         user_id: { type: string, maxLength: 200, description: "Your own id for the person who paid, the userId your events send, when you don't have record_id. A payment with a person counts as a payment.succeeded event, for revenue, attribution and conversions sent to ad networks." }
         product: { type: string, description: "One of the brand's products, by id or key." }
         refund_of: { type: string, maxLength: 200, description: "A refund or chargeback: the payment it gives back, by any id it has: its source_id (an order's order_id), its Order Completed event's messageId, or Outflare's transaction id. It is saved as the payment's source_id. A refund whose payment isn't in yet waits (Developer setup lists it) and counts when the payment arrives." }
+        reference_ids: { type: array, maxItems: 20, items: { type: string, minLength: 1, maxLength: 200 }, description: Additional IDs of this transaction. }
+        payment_references: { type: array, maxItems: 20, items: { type: string, minLength: 1, maxLength: 200 }, description: Additional references of the original payment for a refund or chargeback. }
         description: { type: string, maxLength: 500 }
         occurred_at: { type: string, format: date-time, description: "When it happened; now by default." }
     FieldSourceValue:

@@ -172,9 +172,8 @@ func developerSetupFor(ctx context.Context, q setupQuerier, ws, brand string) (d
 
 	// Refunds, and the ones whose payment isn't known.
 	rows, err := q.Query(ctx, `SELECT `+transactionColumns+` FROM transactions t
-		WHERE t.brand_id = $1 AND t.kind IN ('refund', 'chargeback') AND t.source IN ('api', 'events')
-		  AND NOT EXISTS (SELECT 1 FROM transactions p WHERE p.brand_id = t.brand_id AND p.kind = 'payment' AND p.source_id = t.refund_of)
-		ORDER BY t.occurred_at DESC, t.id LIMIT 50`, brand)
+		WHERE t.brand_id=$1 AND t.workspace_id=$2 AND t.kind IN ('refund','chargeback') AND t.payment_id IS NULL
+		ORDER BY t.occurred_at DESC, t.id LIMIT 50`, brand, ws)
 	if err != nil {
 		return out, err
 	}
@@ -418,6 +417,9 @@ func (s *Server) linkRefund(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	var v transactionView
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := lockPaymentLedger(ctx, tx, a.Brand); err != nil {
+			return err
+		}
 		var kind string
 		var amount int64
 		var old *string
@@ -437,9 +439,9 @@ func (s *Server) linkRefund(w http.ResponseWriter, r *http.Request) {
 		if !found {
 			return errInvalid("no payment of this brand has that id: use its order_id or source_id, its order's messageId, or Outflare's transaction id")
 		}
-		if _, err := tx.Exec(ctx, `UPDATE transactions SET refund_of = $2, amount_minor = CASE WHEN amount_minor = 0 THEN $3 ELSE amount_minor END,
-			brand_amount_minor = CASE WHEN amount_minor = 0 THEN $3 ELSE brand_amount_minor END, updated_at = now() WHERE id = $1`,
-			r.PathValue("transaction"), paid.sourceID, paid.amountMinor); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE transactions SET refund_of = $2, payment_id=$4, amount_minor = CASE WHEN amount_minor = 0 THEN $3 ELSE amount_minor END,
+			brand_amount_minor = CASE WHEN amount_minor = 0 THEN $3 ELSE brand_amount_minor END, updated_at = now() WHERE id = $1 AND workspace_id=$5 AND brand_id=$6`,
+			r.PathValue("transaction"), paid.sourceID, paid.amountMinor, paid.id, a.WorkspaceID, a.Brand); err != nil {
 			return err
 		}
 		if err := record(ctx, tx, &a.principal, a.WorkspaceID, "transaction.refund_linked", "transaction", r.PathValue("transaction"),
@@ -526,7 +528,7 @@ func (s *Server) mergeDuplicatePayments(w http.ResponseWriter, r *http.Request) 
 // sourceID, as mergeDuplicatePayments says. It returns how many copies it
 // removed and the person of the one kept.
 func mergeDuplicate(ctx context.Context, tx pgx.Tx, a *access, class, sourceID string) (int, string, error) {
-	if err := lockTransaction(ctx, tx, a.Brand, class, sourceID); err != nil {
+	if err := lockPaymentLedger(ctx, tx, a.Brand); err != nil {
 		return 0, "", err
 	}
 	kinds := []string{"payment"}

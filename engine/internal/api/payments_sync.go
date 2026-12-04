@@ -427,48 +427,23 @@ func (r *paymentRun) apply(ctx context.Context, page connectors.PaymentPage, bac
 			if err != nil {
 				return err
 			}
-			if rec == "" {
-				continue // a payment with no customer, such as a one-off guest checkout
-			}
-			known, err := r.counted(ctx, tx, rec, ch)
-			if err != nil {
-				return err
-			}
-			// The first report also supplies the amount and ID for commissions.
-			if known.id != "" {
-				if r.namespaceID != "" && partnerSales && known.status == "succeeded" {
-					if err := enqueueBillingConversion(ctx, tx, r.ws, partnerBillingConversion{Provider: r.provider, Brand: billingBrand, Type: "sale", RecordID: rec,
-						ExternalID: known.sourceID, AmountMinor: known.amountMinor, Currency: known.currency, At: known.occurredAt}); err != nil {
-						return err
-					}
+			ref := r.transactionID(ch.ID)
+			props := map[string]any{"provider": r.provider, "payment_id": ch.ID, "payment_source_id": ref,
+				"invoice_id": ch.InvoiceID, "customer_id": ch.CustomerID}
+			if r.booksTransaction(backfill, ch.Created) {
+				if _, created, _, err := r.bookTransaction(ctx, tx, newTransaction{Kind: "payment", SourceID: ref, ReferenceIDs: references(ch.ID, nil),
+					RecordID: rec, AmountMinor: ch.AmountMinor, Currency: ch.Currency, OccurredAt: ch.Created, BillingProperties: props}); err != nil {
+					return err
+				} else if created {
+					n.Payments++
 				}
-				continue
+			} else if rec != "" {
+				if err := r.historicalPayment(ctx, tx, rec, ref, "", ch.AmountMinor, ch.Currency, ch.Created, props, partnerSales, &n); err != nil {
+					return err
+				}
 			}
-			chargeID := r.transactionID(ch.ID)
-			mid, err := billingMessageID(ctx, tx, r.ws, r.brand, r.provider, "charge", chargeID)
-			if err != nil {
-				return err
-			}
-			added, err := customers.Record(ctx, tx, r.ws, customers.Event{RecordID: rec, Name: evPaymentSucceeded, Source: r.provider,
-				OccurredAt: ch.Created, MessageID: mid, RequestID: RequestID(ctx),
-				Properties: map[string]any{"amount_minor": ch.AmountMinor, "currency": ch.Currency, "provider": r.provider,
-					"payment_id": ch.ID, "payment_source_id": chargeID, "invoice_id": ch.InvoiceID, "customer_id": ch.CustomerID}})
-			if err != nil {
-				return err
-			}
-			if err := r.transaction(ctx, tx, rec, backfill, newTransaction{Kind: "payment", AmountMinor: ch.AmountMinor, Currency: ch.Currency,
-				SourceID: chargeID, OccurredAt: ch.Created}); err != nil {
-				return err
-			}
-			if added {
-				n.Payments++
+			if rec != "" {
 				touched[rec] = true
-				if partnerSales {
-					if err := enqueueBillingConversion(ctx, tx, r.ws, partnerBillingConversion{Provider: r.provider, Brand: billingBrand, Type: "sale", RecordID: rec,
-						ExternalID: chargeID, AmountMinor: ch.AmountMinor, Currency: ch.Currency, At: ch.Created}); err != nil {
-						return err
-					}
-				}
 			}
 		}
 		for _, rf := range page.Refunds {
@@ -476,64 +451,44 @@ func (r *paymentRun) apply(ctx context.Context, page connectors.PaymentPage, bac
 			if err != nil {
 				return err
 			}
-			if rec == "" {
-				continue
-			}
-			chargeID, err := r.refundPaymentID(ctx, tx, rf.ChargeID)
-			if err != nil {
-				return err
-			}
-			ledgerID := r.merchantKey(rf.ID, "rf", "rf256")
-			if r.namespaceID != "" {
-				if err := lockTransaction(ctx, tx, r.brand, "refund", rf.ID); err != nil {
+			charge := r.transactionID(rf.ChargeID)
+			ref := r.merchantKey(rf.ID, "rf", "rf256")
+			props := map[string]any{"provider": r.provider, "payment_id": rf.ChargeID, "refund_id": rf.ID, "customer_id": rf.CustomerID}
+			if r.booksTransaction(backfill, rf.Created) {
+				if saved, created, _, err := r.bookTransaction(ctx, tx, newTransaction{Kind: "refund", SourceID: ref,
+					ReferenceIDs: references(rf.ID, []string{r.transactionID(rf.ID)}), RefundOf: charge, PaymentReferences: references(rf.ChargeID, nil),
+					RecordID: rec, AmountMinor: rf.AmountMinor, Currency: rf.Currency, OccurredAt: rf.Created, BillingProperties: props}); err != nil {
 					return err
-				}
-				var reportedID, currency string
-				var amount int64
-				var at time.Time
-				err := tx.QueryRow(ctx, `SELECT source_id, amount_minor, currency, occurred_at FROM transactions
-					WHERE workspace_id=$1 AND brand_id=$2 AND record_id=$3 AND source IN ('api','events')
-					AND kind IN ('refund','chargeback') AND status='succeeded' AND refund_of=$4 AND source_id IN ($5,$6,$7)
-					ORDER BY created_at,id LIMIT 1`, r.ws, r.brand, rec, chargeID, rf.ID, ledgerID, r.transactionID(rf.ID)).
-					Scan(&reportedID, &amount, &currency, &at)
-				if err == nil {
-					if partnerSales {
-						if err := enqueueBillingConversion(ctx, tx, r.ws, partnerBillingConversion{Provider: r.provider, Brand: billingBrand, Type: "refund", RecordID: rec,
-							ExternalID: reportedID, RefundOf: chargeID, AmountMinor: amount, Currency: currency, At: at}); err != nil {
+				} else if created {
+					if saved.PaymentID != nil {
+						n.Refunds++
+					} else if rec != "" {
+						// This charge may belong to the original timeline-only import.
+						chargeMessage, err := billingMessageID(ctx, tx, r.ws, r.brand, r.provider, "charge", charge)
+						if err != nil {
 							return err
 						}
+						var historical bool
+						if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM customer_events WHERE workspace_id=$1
+							AND brand_id=$2 AND record_id=$3 AND message_id=$4 AND name='payment.succeeded')`, r.ws, r.brand, rec, chargeMessage).Scan(&historical); err != nil {
+							return err
+						}
+						if historical {
+							props["payment_source_id"] = charge
+							if err := r.historicalPayment(ctx, tx, rec, ref, charge, rf.AmountMinor, rf.Currency, rf.Created, props, partnerSales, &n); err != nil {
+								return err
+							}
+						}
 					}
-					continue
 				}
-				if !errors.Is(err, pgx.ErrNoRows) {
+			} else if rec != "" {
+				props["payment_source_id"] = charge
+				if err := r.historicalPayment(ctx, tx, rec, ref, charge, rf.AmountMinor, rf.Currency, rf.Created, props, partnerSales, &n); err != nil {
 					return err
 				}
 			}
-			mid, err := billingMessageID(ctx, tx, r.ws, r.brand, r.provider, "refund", ledgerID)
-			if err != nil {
-				return err
-			}
-			added, err := customers.Record(ctx, tx, r.ws, customers.Event{RecordID: rec, Name: evPaymentRefunded, Source: r.provider,
-				OccurredAt: rf.Created, MessageID: mid, RequestID: RequestID(ctx),
-				Properties: map[string]any{"amount_minor": rf.AmountMinor, "currency": rf.Currency, "provider": r.provider,
-					"refund_id": rf.ID, "payment_id": rf.ChargeID, "payment_source_id": chargeID, "customer_id": rf.CustomerID}})
-			if err != nil {
-				return err
-			}
-			if err := r.transaction(ctx, tx, rec, backfill, newTransaction{Kind: "refund", AmountMinor: rf.AmountMinor, Currency: rf.Currency,
-				SourceID: ledgerID, RefundOf: chargeID, OccurredAt: rf.Created}); err != nil {
-				return err
-			}
-			if added {
-				n.Refunds++
+			if rec != "" {
 				touched[rec] = true
-				if partnerSales {
-					if err := enqueueBillingConversion(ctx, tx, r.ws, partnerBillingConversion{Provider: r.provider, Brand: billingBrand, Type: "refund", RecordID: rec,
-						ExternalID: r.transactionID(rf.ID), RefundOf: chargeID,
-						AmountMinor: rf.AmountMinor, Currency: rf.Currency, At: rf.Created}); err != nil {
-						return err
-					}
-				}
 			}
 		}
 		if len(touched) > 0 {
@@ -582,92 +537,82 @@ func (r *paymentRun) merchantKey(id, idKind, hashKind string) string {
 	return fmt.Sprintf("%s:%s:%x", r.namespaceID, hashKind, sha256.Sum256([]byte(id)))
 }
 
-// refundPaymentID is the existing ledger key when a first-party source
-// already reported the charge, or the merchant's own scoped key otherwise.
-func (r *paymentRun) refundPaymentID(ctx context.Context, tx pgx.Tx, rawID string) (string, error) {
-	id := r.transactionID(rawID)
-	if id == "" || r.namespaceID == "" {
-		return id, nil
-	}
-	var linked string
-	err := tx.QueryRow(ctx, `SELECT source_id FROM transactions WHERE workspace_id=$1 AND brand_id=$2
-		AND kind='payment' AND source IN ('api','events') AND $3=ANY(copies) LIMIT 1`, r.ws, r.brand, r.provider+":"+id).Scan(&linked)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return id, nil
-	}
-	return linked, err
+// Initial backfill is a customer timeline import. Cursor recovery also
+// books activity since the ledger started.
+func (r *paymentRun) booksTransaction(backfill bool, at time.Time) bool {
+	return !backfill || r.st.Recovering && !at.Before(r.st.LedgerFrom)
 }
 
-// counted returns the API or order payment that already counts for a charge.
-func (r *paymentRun) counted(ctx context.Context, tx pgx.Tx, rec string, ch connectors.PaymentCharge) (knownPayment, error) {
-	brand, err := r.payerBrand(ctx, tx, rec)
-	if err != nil || brand == "" {
-		return knownPayment{}, err
-	}
-	sourceID := r.transactionID(ch.ID)
-	if err := lockTransaction(ctx, tx, brand, "payment", ch.ID); err != nil {
-		return knownPayment{}, err
-	}
-	var rawID string
-	if plugins.IsID(r.provider) {
-		rawID = ch.ID
-	}
-	known, found, err := samePayment(ctx, tx, r.ws, brand, r.provider, sourceID, rawID, rec, ch.AmountMinor, strings.ToUpper(ch.Currency), ch.Created)
-	if err != nil || !found {
-		return knownPayment{}, err
-	}
-	if known.source != "api" && known.source != orderSource {
-		return knownPayment{}, nil
-	}
-	if rawID != "" {
-		if err := addCopy(ctx, tx, known.id, r.provider, sourceID); err != nil {
-			return knownPayment{}, err
-		}
-	}
-	metrics.TransactionSaved("connector", "merged", 0)
-	return known, nil
-}
-
-// payerBrand is the brand a payer's transactions belong to.
-func (r *paymentRun) payerBrand(ctx context.Context, tx pgx.Tx, rec string) (string, error) {
-	var brand *string
-	if err := tx.QueryRow(ctx, `SELECT r.brand_id::text
-		FROM records r WHERE r.id=$2 AND r.workspace_id=$1 AND r.brand_id=$3::uuid`,
-		r.ws, rec, r.brand).Scan(&brand); err != nil || brand == nil {
-		return "", err
-	}
-	return *brand, nil
-}
-
-// transaction saves incremental payments and refunds. When a cursor expires,
-// recovery also saves transactions since the start of this brand's ledger.
-// Initial backfill only populates the customer timeline (docs/transactions.md).
-func (r *paymentRun) transaction(ctx context.Context, tx pgx.Tx, rec string, backfill bool, t newTransaction) error {
-	if backfill && (!r.st.Recovering || t.OccurredAt.Before(r.st.LedgerFrom)) {
-		return nil
-	}
-	brand, err := r.payerBrand(ctx, tx, rec)
-	if err != nil || brand == "" {
-		return err
-	}
-	t.RecordID, t.Status, t.Source = rec, "succeeded", r.provider
-	t.Currency = strings.ToUpper(t.Currency)
+func (r *paymentRun) bookTransaction(ctx context.Context, tx pgx.Tx, t newTransaction) (transactionView, bool, bool, error) {
+	t.Status, t.Source, t.Currency = "succeeded", r.provider, strings.ToUpper(t.Currency)
 	if !currencyCode.MatchString(t.Currency) || t.AmountMinor < 0 || t.SourceID == "" {
 		metrics.TransactionSaved("connector", "invalid", 0)
-		return nil
+		return transactionView{}, false, false, nil
 	}
-	start := time.Now()
-	_, created, err := saveTransaction(ctx, tx, nil, r.ws, brand, t)
-	outcome := map[bool]string{true: "created", false: "duplicate"}[created]
-	if errors.Is(err, errTransactionDeleted) {
-		// Deleted by someone in this brand: the sync leaves it deleted.
-		outcome, err = "deleted", nil
+	v, created, merged, err := addTransaction(ctx, tx, nil, r.ws, r.brand, t)
+	if errors.Is(err, errTransactionDeleted) || errors.Is(err, errPaymentReferencesConflict) {
+		return v, false, false, nil
+	}
+	return v, created, merged, err
+}
+
+func (r *paymentRun) historicalPayment(ctx context.Context, tx pgx.Tx, rec, id, refundOf string, amount int64, currency string, at time.Time,
+	props map[string]any, partnerSales bool, n *paymentTotals) error {
+	if err := lockPaymentLedger(ctx, tx, r.brand); err != nil {
+		return err
+	}
+	rawPayment, _ := props["payment_id"].(string)
+	t := newTransaction{Kind: "payment", Source: r.provider, SourceID: id, ReferenceIDs: references(id, []string{rawPayment}),
+		RecordID: rec, AmountMinor: amount, Currency: currency, OccurredAt: at, BillingProperties: props}
+	name, slot, kind, refs := evPaymentSucceeded, "charge", "sale", t.ReferenceIDs
+	if refundOf != "" {
+		name, slot, kind = evPaymentRefunded, "refund", "refund"
+		rawRefund, _ := props["refund_id"].(string)
+		t.Kind, t.RefundOf, t.ReferenceIDs = "refund", refundOf, references(id, []string{rawRefund})
+		t.PaymentReferences = references(refundOf, []string{rawPayment})
+		refs = t.PaymentReferences
+	}
+	paid, err := resolveLedgerPayment(ctx, tx, r.ws, r.brand, rec, refs, nil)
+	if errors.Is(err, errPaymentReferencesConflict) {
+		if err = ledgerConflict(ctx, tx, nil, r.ws, r.brand, t); errors.Is(err, errPaymentReferencesConflict) {
+			err = nil
+		}
+		return err
 	}
 	if err != nil {
-		outcome = "error"
+		return err
 	}
-	metrics.TransactionSaved("connector", outcome, time.Since(start))
-	return err
+	if paid.ID != "" {
+		_, created, _, err := r.bookTransaction(ctx, tx, t)
+		if created && t.Kind == "refund" {
+			n.Refunds++
+		}
+		return err
+	}
+	mid, err := billingMessageID(ctx, tx, r.ws, r.brand, r.provider, slot, id)
+	if err != nil {
+		return err
+	}
+	props["amount_minor"], props["currency"] = amount, currency
+	added, err := customers.Record(ctx, tx, r.ws, customers.Event{RecordID: rec, Name: name, Source: r.provider,
+		OccurredAt: at, MessageID: mid, RequestID: RequestID(ctx), Properties: props})
+	if err != nil || !added {
+		return err
+	}
+	if kind == "sale" {
+		n.Payments++
+	} else {
+		n.Refunds++
+	}
+	if !partnerSales {
+		return nil
+	}
+	brand := ""
+	if r.namespaceID != "" {
+		brand = r.brand
+	}
+	return enqueueBillingConversion(ctx, tx, r.ws, partnerBillingConversion{Provider: r.provider, Brand: brand, Type: kind, RecordID: rec,
+		ExternalID: id, RefundOf: refundOf, AmountMinor: amount, Currency: currency, At: at})
 }
 
 // fetchMissing reads the customers a page's subscriptions, payments and

@@ -43,22 +43,23 @@ var paymentSourceRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,39}$`)
 // conversionInput is a conversion as the API, a postback or an import
 // reports it.
 type conversionInput struct {
-	Type        string `json:"type"`
-	EventName   string `json:"event_name"`
-	Recurring   bool   `json:"recurring"`
-	Program     string `json:"program"`
-	Ref         string `json:"ref"`
-	ClickID     string `json:"click_id"`
-	PromoCode   string `json:"promo_code"`
-	CustomerID  string `json:"customer_id"`
-	Email       string `json:"email"`
-	RecordID    string `json:"record_id"`
-	ExternalID  string `json:"external_id"`
-	RefundOf    string `json:"refund_of"`
-	AmountCents *int64 `json:"amount_cents"`
-	Currency    string `json:"currency"`
-	ProductID   string `json:"product_id"`
-	SubID       string `json:"sub_id"`
+	Type              string   `json:"type"`
+	EventName         string   `json:"event_name"`
+	Recurring         bool     `json:"recurring"`
+	Program           string   `json:"program"`
+	Ref               string   `json:"ref"`
+	ClickID           string   `json:"click_id"`
+	PromoCode         string   `json:"promo_code"`
+	CustomerID        string   `json:"customer_id"`
+	Email             string   `json:"email"`
+	RecordID          string   `json:"record_id"`
+	ExternalID        string   `json:"external_id"`
+	RefundOf          string   `json:"refund_of"`
+	PaymentReferences []string `json:"payment_references"`
+	AmountCents       *int64   `json:"amount_cents"`
+	Currency          string   `json:"currency"`
+	ProductID         string   `json:"product_id"`
+	SubID             string   `json:"sub_id"`
 	// AnonymousID is the website visitor's id (outflare.anonymousId()):
 	// their visits with a partner's ref credit the partner, as the
 	// customer's own visits do once the product identifies them.
@@ -75,9 +76,11 @@ type conversionInput struct {
 	Country string `json:"country"`
 	at      time.Time
 	// A billing job knows when its payment already lives under a first-party ID.
-	linkedPaymentID string
-	billingPlugin   string
-	billingBrand    string
+	linkedPaymentID     string
+	billingPlugin       string
+	billingBrand        string
+	paymentID           string
+	refundTransactionID string
 }
 
 func (in *conversionInput) check(now time.Time) error {
@@ -113,6 +116,8 @@ func (in *conversionInput) check(now time.Time) error {
 		return errInvalid("amount_cents can't be negative; report a refund with type refund")
 	case in.Type == "refund" && in.RefundOf == "":
 		return errInvalid("refund_of is required for a refund: the external_id of the sale it refunds")
+	case !validPaymentReferences(in.PaymentReferences) || len(in.PaymentReferences) > 0 && in.Type != "sale" && in.Type != "refund":
+		return errInvalid("payment_references takes up to 20 IDs of 1 to 200 characters for a sale or refund")
 	case in.Type != "refund" && in.CustomerID == "" && in.Email == "" && in.RecordID == "":
 		return errInvalid("customer_id, email or record_id is required, so the customer can be found again for later sales and refunds")
 	case in.Currency != "" && !currencyRE.MatchString(in.Currency):
@@ -247,10 +252,10 @@ func (c *conversionRun) transaction(ctx context.Context, rec string, amount *int
 	n := newTransaction{RecordID: rec, Kind: "payment", Status: "succeeded", AmountMinor: *amount, Currency: currency, Source: "api",
 		SourceID: in.ExternalID, Description: "Partner conversion", OccurredAt: in.at}
 	if in.Type == "refund" {
-		n.Kind, n.RefundOf = "refund", in.RefundOf
-	}
-	if err := lockTransaction(ctx, c.tx, brand, n.Kind, n.SourceID); err != nil {
-		return false, err
+		n.Kind, n.RefundOf, n.PaymentID = "refund", in.RefundOf, in.paymentID
+		n.PaymentReferences = in.PaymentReferences
+	} else {
+		n.ReferenceIDs = in.PaymentReferences
 	}
 	kept, _, _, err := addTransaction(ctx, c.tx, c.p, c.ws, brand, n)
 	if err != nil && !errors.Is(err, errTransactionDeleted) {
@@ -259,6 +264,9 @@ func (c *conversionRun) transaction(ctx context.Context, rec string, amount *int
 	if in.Type == "sale" && kept.ID != "" {
 		c.in.AmountCents, c.in.Currency = &kept.AmountMinor, kept.Currency
 		c.salePaymentID = kept.ID
+	} else if in.Type == "refund" && kept.ID != "" {
+		c.in.refundTransactionID = kept.ID
+		c.in.AmountCents = &kept.AmountMinor
 	}
 	return true, nil
 }
@@ -297,24 +305,26 @@ func scanPartnerReward(row pgx.Row) (partnerRewardView, error) {
 }
 
 type partnerConversionView struct {
-	ID            string  `json:"id"`
-	ProgramID     string  `json:"program_id"`
-	PartnerID     string  `json:"partner_id"`
-	ReferralID    string  `json:"referral_id"`
-	RecordID      string  `json:"record_id"`
-	CustomerName  string  `json:"customer_name"`
-	CustomerEmail string  `json:"customer_email"`
-	PartnerCode   string  `json:"partner_code"`
-	PartnerName   string  `json:"partner_name"`
-	Type          string  `json:"type"`
-	EventName     string  `json:"event_name"`
-	Recurring     bool    `json:"recurring"`
-	ExternalID    string  `json:"external_id"`
-	RefundOf      *string `json:"refund_of"`
-	AmountCents   int64   `json:"amount_cents"`
-	Currency      string  `json:"currency"`
-	ProductID     string  `json:"product_id"`
-	Source        string  `json:"source"`
+	ID                  string  `json:"id"`
+	ProgramID           string  `json:"program_id"`
+	PartnerID           string  `json:"partner_id"`
+	ReferralID          string  `json:"referral_id"`
+	RecordID            string  `json:"record_id"`
+	CustomerName        string  `json:"customer_name"`
+	CustomerEmail       string  `json:"customer_email"`
+	PartnerCode         string  `json:"partner_code"`
+	PartnerName         string  `json:"partner_name"`
+	Type                string  `json:"type"`
+	EventName           string  `json:"event_name"`
+	Recurring           bool    `json:"recurring"`
+	ExternalID          string  `json:"external_id"`
+	RefundOf            *string `json:"refund_of"`
+	PaymentID           *string `json:"payment_id"`
+	RefundTransactionID *string `json:"refund_transaction_id"`
+	AmountCents         int64   `json:"amount_cents"`
+	Currency            string  `json:"currency"`
+	ProductID           string  `json:"product_id"`
+	Source              string  `json:"source"`
 	// PaymentSource and Interval are what the backend said: the payment
 	// provider and the billing interval, "" when it didn't.
 	PaymentSource string    `json:"payment_source"`
@@ -326,7 +336,7 @@ type partnerConversionView struct {
 var partnerConversionSelect = `SELECT v.id::text, v.program_id::text, f.membership_id::text, v.referral_id::text, v.record_id::text,
 	COALESCE(vc.name, ''), ` + recordEmailSQL("v.record_id") + `, vm.code, COALESCE(vp.name, ''), v.type,
 	v.event_name, v.recurring, v.external_id, v.refund_of::text, v.amount_cents, v.currency, v.product_id, v.source, v.payment_source,
-	v.billing_interval, v.occurred_at, v.created_at
+	v.billing_interval, v.occurred_at, v.created_at, v.payment_id::text, v.refund_transaction_id::text
 	FROM partner_conversions v JOIN partner_referrals f ON f.id = v.referral_id JOIN partner_memberships vm ON vm.id = f.membership_id
 	LEFT JOIN records vc ON vc.id = v.record_id LEFT JOIN records vp ON vp.id = vm.record_id`
 
@@ -358,7 +368,7 @@ func recordEmailSQL(record string) string {
 func scanPartnerConversion(row pgx.Row) (partnerConversionView, error) {
 	var v partnerConversionView
 	err := row.Scan(&v.ID, &v.ProgramID, &v.PartnerID, &v.ReferralID, &v.RecordID, &v.CustomerName, &v.CustomerEmail, &v.PartnerCode, &v.PartnerName, &v.Type, &v.EventName, &v.Recurring, &v.ExternalID, &v.RefundOf, &v.AmountCents,
-		&v.Currency, &v.ProductID, &v.Source, &v.PaymentSource, &v.Interval, &v.OccurredAt, &v.CreatedAt)
+		&v.Currency, &v.ProductID, &v.Source, &v.PaymentSource, &v.Interval, &v.OccurredAt, &v.CreatedAt, &v.PaymentID, &v.RefundTransactionID)
 	return v, err
 }
 
@@ -430,10 +440,11 @@ func (c *conversionRun) audit(ctx context.Context, action, targetType, id string
 
 // recordPartnerConversion records a conversion and the rewards it earns.
 func (s *Server) recordPartnerConversion(ctx context.Context, ws string, p *principal, in conversionInput, source string) (conversionResult, error) {
-	c := &conversionRun{s: s, p: p, ws: ws, in: in, source: source, brand: in.billingBrand, res: conversionResult{Rewards: []partnerRewardView{}}}
+	c := &conversionRun{s: s, p: p, ws: ws, in: in, source: source, brand: in.billingBrand, salePaymentID: in.paymentID, res: conversionResult{Rewards: []partnerRewardView{}}}
 	if a := accessFrom(ctx); a != nil {
 		c.brand = a.Brand
 	}
+	var conflict error
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		c.tx = tx
 		c.res = conversionResult{Rewards: []partnerRewardView{}}
@@ -451,8 +462,16 @@ func (s *Server) recordPartnerConversion(ctx context.Context, ws string, p *prin
 		if in.Type == "refund" {
 			return c.refund(ctx)
 		}
-		return c.leadOrSale(ctx)
+		err := c.leadOrSale(ctx)
+		if errors.Is(err, errPaymentReferencesConflict) {
+			conflict = err
+			return nil
+		}
+		return err
 	})
+	if err == nil && conflict != nil {
+		err = errInvalid(conflict.Error())
+	}
 	// The same conversion sent twice at once: the second sees the first's.
 	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "23505" {
 		err = errConflict
@@ -768,32 +787,6 @@ func (c *conversionRun) reportedPluginConversionID(ctx context.Context, kind, pr
 	return id, err
 }
 
-// pluginLedgerSaleID finds a sale through the payment's recorded IDs. Keeping
-// the reported external ID on the sale lets the caller retry or refund it.
-func (c *conversionRun) pluginLedgerSaleID(ctx context.Context, program, rec, reference string) (string, error) {
-	if reference == "" || (c.in.billingPlugin == "" && c.source != "api" && c.source != "postback") {
-		return "", nil
-	}
-	var id string
-	err := c.tx.QueryRow(ctx, `WITH payments AS (
-		SELECT t.* FROM transactions t WHERE t.workspace_id=$1 AND t.kind='payment'
-		AND ($2='' OR t.brand_id=NULLIF($2,'')::uuid) AND ($4='' OR t.record_id=NULLIF($4,'')::uuid)
-		AND (left(t.source,7)='plugin_' OR EXISTS (SELECT 1 FROM unnest(t.copies) c WHERE starts_with(c,'plugin_')))
-		AND (t.id=NULLIF($6,'')::uuid OR ($6='' AND (t.source_id=$5 OR plugin_payment_reference(t.source,t.source_id,$5)
-			OR EXISTS (SELECT 1 FROM unnest(t.copies) c WHERE substring(c FROM strpos(c,':')+1)=$5))))
-	), unique_payment AS (SELECT * FROM payments WHERE (SELECT count(*) FROM payments)=1)
-	SELECT v.id::text FROM unique_payment t JOIN partner_conversions v
-		ON v.workspace_id=t.workspace_id AND v.brand_id=t.brand_id AND v.record_id=t.record_id AND v.currency=t.currency
-	WHERE v.type='sale' AND v.external_id<>'' AND ($3='' OR v.program_id=NULLIF($3,'')::uuid)
-	AND (v.external_id=t.source_id OR EXISTS (SELECT 1 FROM unnest(t.copies) c
-		WHERE substring(c FROM strpos(c,':')+1)=v.external_id))
-	ORDER BY v.created_at,v.id LIMIT 1`, c.ws, c.brand, program, rec, reference, c.salePaymentID).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	return id, err
-}
-
 func (c *conversionRun) leadOrSale(ctx context.Context) error {
 	in, tx := c.in, c.tx
 	rec, err := c.customer(ctx)
@@ -846,15 +839,12 @@ func (c *conversionRun) leadOrSale(ctx context.Context) error {
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if (c.source == "api" || c.source == "postback") && m.brandID != nil {
-			currency := in.Currency
-			if currency == "" {
-				currency = m.currency
-			}
-			if _, err := checkPaymentReference(ctx, tx, c.ws, *m.brandID, rec, currency, "api", in.ExternalID); err != nil {
-				return err
-			}
-		}
+	}
+	if err := c.customerEvent(ctx, rec, in.AmountCents, ""); err != nil {
+		return err
+	}
+	in = c.in
+	if m != nil && in.Type == "sale" && c.salePaymentID == "" {
 		id, err := c.pluginConversionAlias(ctx, "sale", m.programID, rec, "", in.ExternalID)
 		if err != nil {
 			return err
@@ -863,19 +853,7 @@ func (c *conversionRun) leadOrSale(ctx context.Context) error {
 			return c.duplicate(ctx, id)
 		}
 	}
-	if err := c.customerEvent(ctx, rec, in.AmountCents, ""); err != nil {
-		return err
-	}
-	in = c.in
-	if m != nil && in.Type == "sale" && (c.salePaymentID != "" || in.billingPlugin != "") {
-		id, err := c.pluginLedgerSaleID(ctx, m.programID, rec, in.ExternalID)
-		if err != nil {
-			return err
-		}
-		if id != "" {
-			return c.duplicate(ctx, id)
-		}
-	}
+
 	switch {
 	case m == nil:
 		c.res.Reason = "no_partner"
@@ -971,9 +949,10 @@ func (c *conversionRun) leadOrSale(ctx context.Context) error {
 	var dup string
 	if in.Type == "signup" {
 		err = tx.QueryRow(ctx, `SELECT id::text FROM partner_conversions WHERE referral_id = $1 AND type = 'signup' ORDER BY created_at LIMIT 1`, f.id).Scan(&dup)
-	} else if in.ExternalID != "" {
-		err = tx.QueryRow(ctx, `SELECT id::text FROM partner_conversions WHERE program_id = $1 AND type = $2 AND external_id = $3`,
-			m.programID, in.Type, in.ExternalID).Scan(&dup)
+	} else if in.ExternalID != "" || c.salePaymentID != "" {
+		err = tx.QueryRow(ctx, `SELECT id::text FROM partner_conversions WHERE workspace_id=$1 AND program_id=$2 AND type=$3
+			AND (($4<>'' AND external_id=$4) OR ($3='sale' AND payment_id=NULLIF($5,'')::uuid))
+			ORDER BY (external_id=$4) DESC LIMIT 1`, c.ws, m.programID, in.Type, in.ExternalID, c.salePaymentID).Scan(&dup)
 	} else {
 		err = pgx.ErrNoRows
 	}
@@ -996,10 +975,10 @@ func (c *conversionRun) leadOrSale(ctx context.Context) error {
 	}
 	var conv string
 	if err := tx.QueryRow(ctx, `INSERT INTO partner_conversions (workspace_id, program_id, referral_id, record_id, type, event_name, recurring,
-		external_id, amount_cents, currency, product_id, source, occurred_at, payment_source, billing_interval)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id::text`,
+		external_id, amount_cents, currency, product_id, source, occurred_at, payment_source, billing_interval, payment_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,NULLIF($16,'')::uuid) RETURNING id::text`,
 		c.ws, m.programID, f.id, rec, in.Type, in.EventName, in.Recurring, in.ExternalID, amount, m.currency, in.ProductID, c.source, in.at,
-		in.PaymentSource, in.Interval).Scan(&conv); err != nil {
+		in.PaymentSource, in.Interval, c.salePaymentID).Scan(&conv); err != nil {
 		return err
 	}
 	if in.Type == "sale" {
@@ -1009,6 +988,11 @@ func (c *conversionRun) leadOrSale(ctx context.Context) error {
 		}
 	}
 	if in.Type == "sale" {
+		if c.salePaymentID != "" {
+			if err := queueRecordedRefunds(ctx, tx, c.ws, c.salePaymentID, m.programID); err != nil {
+				return err
+			}
+		}
 		if err := enqueueAffiliateSync(ctx, tx, c.ws, m.id, "conversion:"+conv); err != nil {
 			return err
 		}
@@ -1144,20 +1128,33 @@ func rewardData(ctx context.Context, tx pgx.Tx, m *membershipRow, side, kind, re
 func (c *conversionRun) refund(ctx context.Context) error {
 	in, tx := c.in, c.tx
 	var sale partnerConversionView
-	sale, err := scanPartnerConversion(tx.QueryRow(ctx, partnerConversionSelect+`
-		WHERE v.workspace_id = $1 AND v.type = 'sale' AND v.external_id = $2 AND ($3 = '' OR v.program_id::text = $3)
-		  AND ($4 = '' OR v.brand_id = $4::uuid)
-		ORDER BY v.created_at DESC LIMIT 1 FOR UPDATE OF v`, c.ws, in.RefundOf, c.program, c.brand))
-	if errors.Is(err, pgx.ErrNoRows) && in.linkedPaymentID != "" && in.linkedPaymentID != in.RefundOf {
+	var err error = pgx.ErrNoRows
+	if in.paymentID == "" {
 		sale, err = scanPartnerConversion(tx.QueryRow(ctx, partnerConversionSelect+`
-			WHERE v.workspace_id=$1 AND v.type='sale' AND v.external_id=$2 AND v.program_id=$3 AND v.record_id=$4
-			AND ($5='' OR v.brand_id=NULLIF($5,'')::uuid) FOR UPDATE OF v`, c.ws, in.linkedPaymentID, c.program, in.RecordID, c.brand))
+			WHERE v.workspace_id=$1 AND v.type='sale' AND v.external_id=$2 AND ($3='' OR v.program_id=NULLIF($3,'')::uuid)
+			AND ($4='' OR v.brand_id=NULLIF($4,'')::uuid) ORDER BY v.created_at DESC LIMIT 1 FOR UPDATE OF v`, c.ws, in.RefundOf, c.program, c.brand))
 	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		id, aliasErr := c.pluginLedgerSaleID(ctx, c.program, in.RecordID, in.RefundOf)
-		if aliasErr == nil && id == "" {
-			id, aliasErr = c.pluginConversionAlias(ctx, "sale", c.program, in.RecordID, "", in.RefundOf)
+	if errors.Is(err, pgx.ErrNoRows) && in.paymentID == "" {
+		brand, brandErr := c.refundBrand(ctx)
+		if brandErr != nil {
+			return brandErr
 		}
+		if brand != "" {
+			paid, resolveErr := resolveLedgerPayment(ctx, tx, c.ws, brand, in.RecordID, references(in.RefundOf, references(in.linkedPaymentID, in.PaymentReferences)), nil)
+			if resolveErr != nil && !errors.Is(resolveErr, errPaymentReferencesConflict) {
+				return resolveErr
+			}
+			in.paymentID = paid.ID
+		}
+	}
+	if errors.Is(err, pgx.ErrNoRows) && in.paymentID != "" {
+		sale, err = scanPartnerConversion(tx.QueryRow(ctx, partnerConversionSelect+`
+			WHERE v.workspace_id=$1 AND v.type='sale' AND v.payment_id=$2
+			AND ($3='' OR v.program_id=NULLIF($3,'')::uuid) AND ($4='' OR v.brand_id=NULLIF($4,'')::uuid)
+			ORDER BY v.created_at DESC LIMIT 1 FOR UPDATE OF v`, c.ws, in.paymentID, c.program, c.brand))
+	}
+	if errors.Is(err, pgx.ErrNoRows) && in.paymentID == "" {
+		id, aliasErr := c.pluginConversionAlias(ctx, "sale", c.program, in.RecordID, "", in.RefundOf)
 		if aliasErr != nil {
 			return aliasErr
 		}
@@ -1166,8 +1163,12 @@ func (c *conversionRun) refund(ctx context.Context) error {
 				WHERE v.workspace_id=$1 AND v.id=$2 AND ($3='' OR v.brand_id=NULLIF($3,'')::uuid) FOR UPDATE OF v`, c.ws, id, c.brand))
 		}
 	}
+
 	if errors.Is(err, pgx.ErrNoRows) {
 		c.res.Reason = "sale_not_found"
+		if (c.source == "api" || c.source == "postback") && in.ExternalID != "" && in.AmountCents != nil {
+			return c.bookUncreditedRefund(ctx, in)
+		}
 		// Not a referred sale, but still a refund for attribution.
 		if in.CustomerID == "" && in.Email == "" && in.RecordID == "" {
 			return nil
@@ -1182,22 +1183,26 @@ func (c *conversionRun) refund(ctx context.Context) error {
 		return err
 	}
 	c.res.PartnerID, c.res.ReferralID = &sale.PartnerID, &sale.ReferralID
-	if in.ExternalID != "" {
+	if in.ExternalID != "" || in.refundTransactionID != "" {
 		var dup string
-		err := tx.QueryRow(ctx, `SELECT id::text FROM partner_conversions WHERE program_id = $1 AND type = 'refund' AND external_id = $2`,
-			sale.ProgramID, in.ExternalID).Scan(&dup)
+		err := tx.QueryRow(ctx, `SELECT id::text FROM partner_conversions WHERE workspace_id=$1 AND program_id=$2 AND type='refund'
+			AND (($3<>'' AND external_id=$3) OR refund_transaction_id=NULLIF($4,'')::uuid)
+			ORDER BY (external_id=$3) DESC LIMIT 1`,
+			c.ws, sale.ProgramID, in.ExternalID, in.refundTransactionID).Scan(&dup)
 		if err == nil {
 			return c.duplicate(ctx, dup)
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		id, err := c.pluginConversionAlias(ctx, "refund", sale.ProgramID, sale.RecordID, sale.ID, in.ExternalID)
-		if err != nil {
-			return err
-		}
-		if id != "" {
-			return c.duplicate(ctx, id)
+		if in.refundTransactionID == "" && (sale.PaymentID == nil || c.source == "billing") {
+			id, err := c.pluginConversionAlias(ctx, "refund", sale.ProgramID, sale.RecordID, sale.ID, in.ExternalID)
+			if err != nil {
+				return err
+			}
+			if id != "" {
+				return c.duplicate(ctx, id)
+			}
 		}
 	}
 	var already int64
@@ -1213,8 +1218,23 @@ func (c *conversionRun) refund(ctx context.Context) error {
 		amount = 0
 	}
 	c.in.RefundOf = sale.ExternalID
+	c.in.paymentID = deref(sale.PaymentID)
 	if err := c.customerEvent(ctx, sale.RecordID, &amount, sale.Currency); err != nil {
 		return err
+	}
+	if c.in.refundTransactionID != "" {
+		var dup string
+		err := tx.QueryRow(ctx, `SELECT id::text FROM partner_conversions WHERE workspace_id=$1 AND program_id=$2
+			AND type='refund' AND refund_transaction_id=$3`, c.ws, sale.ProgramID, c.in.refundTransactionID).Scan(&dup)
+		if err == nil {
+			return c.duplicate(ctx, dup)
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if c.in.AmountCents != nil {
+			amount = max(0, min(left, *c.in.AmountCents))
+		}
 	}
 	m, err := optMembership(tx.QueryRow(ctx, `SELECT `+membershipCols+` WHERE m.id = $1`, sale.PartnerID))
 	if err != nil || m == nil {
@@ -1222,8 +1242,9 @@ func (c *conversionRun) refund(ctx context.Context) error {
 	}
 	var conv string
 	if err := tx.QueryRow(ctx, `INSERT INTO partner_conversions (workspace_id, program_id, referral_id, record_id, type, external_id, refund_of,
-		amount_cents, currency, product_id, source, occurred_at) VALUES ($1, $2, $3, $4, 'refund', $5, $6, $7, $8, $9, $10, $11) RETURNING id::text`,
-		c.ws, sale.ProgramID, sale.ReferralID, sale.RecordID, in.ExternalID, sale.ID, amount, sale.Currency, sale.ProductID, c.source, in.at).Scan(&conv); err != nil {
+		amount_cents, currency, product_id, source, occurred_at,payment_id,refund_transaction_id)
+		VALUES ($1, $2, $3, $4, 'refund', $5, $6, $7, $8, $9, $10, $11,NULLIF($12,'')::uuid,NULLIF($13,'')::uuid) RETURNING id::text`,
+		c.ws, sale.ProgramID, sale.ReferralID, sale.RecordID, in.ExternalID, sale.ID, amount, sale.Currency, sale.ProductID, c.source, in.at, c.in.paymentID, c.in.refundTransactionID).Scan(&conv); err != nil {
 		return err
 	}
 	if err := enqueueAffiliateSync(ctx, tx, c.ws, sale.PartnerID, "conversion:"+conv); err != nil {
@@ -1278,6 +1299,45 @@ func (c *conversionRun) refund(ctx context.Context) error {
 		return err
 	}
 	return c.finish(ctx, conv)
+}
+
+func (c *conversionRun) refundBrand(ctx context.Context) (string, error) {
+	if c.brand != "" {
+		return c.brand, nil
+	}
+	var brand *string
+	err := c.tx.QueryRow(ctx, `SELECT COALESCE((SELECT brand_id FROM partner_programs WHERE workspace_id=$1
+		AND id=NULLIF($2,'')::uuid),outflare_first_brand($1))::text`, c.ws, c.program).Scan(&brand)
+	return deref(brand), err
+}
+
+// The financial refund can arrive before a partner sale or before its payment.
+// Once the sale is credited its linked ledger refunds are applied by UUID.
+func (c *conversionRun) bookUncreditedRefund(ctx context.Context, in conversionInput) error {
+	brand, err := c.refundBrand(ctx)
+	if err != nil || brand == "" {
+		return err
+	}
+	rec := ""
+	if in.RecordID != "" || in.Email != "" || in.CustomerID != "" {
+		rec, err = c.customer(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	currency := in.Currency
+	if currency == "" {
+		if err := c.tx.QueryRow(ctx, `SELECT currency FROM brands WHERE workspace_id=$1 AND id=$2`, c.ws, brand).Scan(&currency); err != nil {
+			return err
+		}
+	}
+	_, _, _, err = addTransaction(ctx, c.tx, c.p, c.ws, brand, newTransaction{Kind: "refund", Status: "succeeded", Source: "api",
+		SourceID: in.ExternalID, RefundOf: in.RefundOf, PaymentReferences: in.PaymentReferences, PaymentID: in.paymentID,
+		RecordID: rec, Currency: currency, AmountMinor: *in.AmountCents, OccurredAt: in.at, Description: "Partner conversion"})
+	if errors.Is(err, errTransactionDeleted) || errors.Is(err, errPaymentReferencesConflict) {
+		return nil
+	}
+	return err
 }
 
 // reverse adds a ledger entry that corrects w: amount (negative or 0) of
