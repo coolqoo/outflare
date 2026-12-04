@@ -9028,7 +9028,6 @@ class Operations(_Mixin):
         external_id: str | None = None,
         interval: Literal["day", "week", "month", "year", "one_time", "monthly", "yearly", "annual"] | None = None,
         occurred_at: str | None = None,
-        payment_references: list[str] | None = None,
         payment_source: str | None = None,
         product_id: str | None = None,
         program: str | None = None,
@@ -9082,7 +9081,6 @@ class Operations(_Mixin):
                 "external_id": external_id,
                 "interval": interval,
                 "occurred_at": occurred_at,
-                "payment_references": payment_references,
                 "payment_source": payment_source,
                 "product_id": product_id,
                 "program": program,
@@ -11208,10 +11206,8 @@ class Operations(_Mixin):
         description: str | None = None,
         kind: Literal["payment", "refund", "chargeback", "credit"],
         occurred_at: str | None = None,
-        payment_references: list[str] | None = None,
         product: str | None = None,
         record_id: str | None = None,
-        reference_ids: list[str] | None = None,
         refund_of: str | None = None,
         source_id: str,
         status: Literal["succeeded", "pending", "failed", "reversed"] | None = None,
@@ -11250,10 +11246,8 @@ class Operations(_Mixin):
                 "description": description,
                 "kind": kind,
                 "occurred_at": occurred_at,
-                "payment_references": payment_references,
                 "product": product,
                 "record_id": record_id,
-                "reference_ids": reference_ids,
                 "refund_of": refund_of,
                 "source_id": source_id,
                 "status": status,
@@ -35971,25 +35965,6 @@ class Operations(_Mixin):
             path={"brand": brand},
         )
 
-    def list_workspace_refund_reviews(
-        self,
-        *,
-        ws: str | None = None,
-        limit: int | None = None,
-        cursor: str | None = None,
-    ) -> Any:
-        """List partner refund reports awaiting brand resolution.
-
-        Needs: the partners.read scope.
-        GET /v1/workspaces/{ws}/partner-refunds
-        """
-        return self._call(
-            "GET",
-            "/v1/workspaces/{ws}/partner-refunds",
-            path={"ws": ws},
-            query={"limit": limit, "cursor": cursor},
-        )
-
     def lock_mailboxes(
         self,
         *,
@@ -36274,9 +36249,6 @@ class Operations(_Mixin):
         self,
         *,
         brand: str | None = None,
-        candidate_id: str | None = None,
-        report_id: str | None = None,
-        extra_body: dict[str, Any] | None = None,
         idempotency_key: str | None = None,
     ) -> Any:
         """Merge payments saved twice.
@@ -36287,7 +36259,6 @@ class Operations(_Mixin):
         the one with a person, else the first), takes the other's person when it has none, and counts once; the
         other goes to Recently deleted for 7 days. No partner commission is taken back. Sends transaction.deleted
         and transaction.merged for each.
-        Supply both IDs to resolve a report in match_reviews by matching it to one of its candidates.
 
         Needs: the customers.manage scope.
         POST /v1/brands/{brand}/developer-setup/merge-duplicates
@@ -36296,8 +36267,6 @@ class Operations(_Mixin):
             "POST",
             "/v1/brands/{brand}/developer-setup/merge-duplicates",
             path={"brand": brand},
-            body={"candidate_id": candidate_id, "report_id": report_id},
-            extra_body=extra_body,
             idempotency_key=idempotency_key,
         )
 
@@ -40326,74 +40295,6 @@ class Operations(_Mixin):
             "/v1/brands/{brand}/tracking-domains/{id}/dns/approved",
             path={"id": id, "brand": brand},
             body={"error": error, "provider": provider},
-            extra_body=extra_body,
-            idempotency_key=idempotency_key,
-        )
-
-    def report_workspace_partner_refund(
-        self,
-        *,
-        ws: str | None = None,
-        amount_cents: int | None = None,
-        anonymous_id: str | None = None,
-        click_id: str | None = None,
-        country: str | None = None,
-        currency: str | None = None,
-        customer_id: str | None = None,
-        email: str | None = None,
-        event_name: str | None = None,
-        external_id: str | None = None,
-        interval: Literal["day", "week", "month", "year", "one_time", "monthly", "yearly", "annual"] | None = None,
-        occurred_at: str | None = None,
-        payment_references: list[str] | None = None,
-        payment_source: str | None = None,
-        product_id: str | None = None,
-        program: str | None = None,
-        promo_code: str | None = None,
-        record_id: str | None = None,
-        recurring: bool | None = None,
-        ref: str | None = None,
-        refund_of: str | None = None,
-        sub_id: str | None = None,
-        type: Literal["signup", "lead", "sale", "refund", "custom"],
-        extra_body: dict[str, Any] | None = None,
-        idempotency_key: str | None = None,
-    ) -> Any:
-        """Report a partner refund before its brand is known.
-
-        Outflare resolves the brand from the buyer, payment references or a named program. Ambiguous or conflicting ownership returns payment_review and keeps the report for review.
-
-        Needs: the partners.conversions scope.
-        POST /v1/workspaces/{ws}/partner-refunds
-        """
-        return self._call(
-            "POST",
-            "/v1/workspaces/{ws}/partner-refunds",
-            path={"ws": ws},
-            body={
-                "amount_cents": amount_cents,
-                "anonymous_id": anonymous_id,
-                "click_id": click_id,
-                "country": country,
-                "currency": currency,
-                "customer_id": customer_id,
-                "email": email,
-                "event_name": event_name,
-                "external_id": external_id,
-                "interval": interval,
-                "occurred_at": occurred_at,
-                "payment_references": payment_references,
-                "payment_source": payment_source,
-                "product_id": product_id,
-                "program": program,
-                "promo_code": promo_code,
-                "record_id": record_id,
-                "recurring": recurring,
-                "ref": ref,
-                "refund_of": refund_of,
-                "sub_id": sub_id,
-                "type": type,
-            },
             extra_body=extra_body,
             idempotency_key=idempotency_key,
         )

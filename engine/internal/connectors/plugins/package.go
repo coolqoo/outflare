@@ -52,7 +52,7 @@ type Metadata struct {
 	Fields       []connectors.Field `json:"fields"`
 }
 
-var categories = strings.Fields("email_verification email_sending sequencer mailbox_provider dns tags crm data signals analytics seo social cms code ads payments partners calendar registrar warehouse notification messaging knowledge support model media fraud custom")
+var categories = strings.Fields("email_verification email_sending sequencer mailbox_provider dns tags crm data signals analytics seo social cms code ads partners calendar registrar warehouse notification messaging knowledge support model media fraud custom")
 
 func (m Metadata) ConnectorID() string { return "plugin_" + m.Publisher + "__" + m.ID }
 
@@ -176,6 +176,9 @@ func Validate(data []byte) (*Package, error) {
 	if !slices.Contains(categories, p.Category) || len(p.Capabilities) == 0 || len(p.Interfaces) == 0 || len(p.Hosts) > 16 ||
 		len(p.Fields) == 0 || len(p.Fields) > 24 || len(p.fixtures) == 0 {
 		return nil, invalid("WASM plugins require capabilities, interfaces, credential fields and fixtures")
+	}
+	if slices.Contains(p.Capabilities, connectors.CapPayments) || slices.Contains(p.Capabilities, connectors.CapPromoCodes) {
+		return nil, invalid("billing capabilities are unavailable for connector plugins")
 	}
 	for _, host := range p.Hosts {
 		if !hostPattern.MatchString(host) {

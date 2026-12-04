@@ -15,11 +15,7 @@ import (
 // subscriptions, three payments (and one that failed), one refund, and
 // after the first sync two changes: Ann moves to the Team plan and part of
 // her first payment is refunded.
-func fakeStripe(t *testing.T, firstChargeAmount ...int64) *httptest.Server {
-	firstAmount := int64(4900)
-	if len(firstChargeAmount) > 0 {
-		firstAmount = firstChargeAmount[0]
-	}
+func fakeStripe(t *testing.T) *httptest.Server {
 	var mu sync.Mutex
 	price := func(id, product string, amount int64, interval string) map[string]any {
 		return map[string]any{"id": id, "product": product, "currency": "usd", "unit_amount": amount,
@@ -92,7 +88,7 @@ func fakeStripe(t *testing.T, firstChargeAmount ...int64) *httptest.Server {
 					"status": status, "paid": status == "succeeded", "invoice": "in_" + id}
 			}
 			out = list([]any{
-				ch("ch_1", "cus_ann", "succeeded", firstAmount, 1767225600),
+				ch("ch_1", "cus_ann", "succeeded", 4900, 1767225600),
 				ch("ch_2", "cus_ann", "succeeded", 4900, 1769904000),
 				ch("ch_3", "cus_cy", "failed", 4900, 1769904000),
 				ch("ch_4", "cus_zed", "succeeded", 2500, 1769904000),
@@ -112,7 +108,7 @@ func fakeStripe(t *testing.T, firstChargeAmount ...int64) *httptest.Server {
 				// Newest first, as Stripe lists them.
 				out = list([]any{
 					map[string]any{"id": "evt_3", "type": "charge.refunded", "created": 1772323200,
-						"data": map[string]any{"object": map[string]any{"id": "ch_1", "customer": "cus_ann", "status": "succeeded", "paid": true, "amount": firstAmount, "currency": "usd"}}},
+						"data": map[string]any{"object": map[string]any{"id": "ch_1", "customer": "cus_ann", "status": "succeeded", "paid": true, "amount": 4900, "currency": "usd"}}},
 					map[string]any{"id": "evt_2", "type": "customer.subscription.updated", "created": 1772323100,
 						"data": map[string]any{"object": sub("sub_ann", "cus_ann", "active", price("price_team", "prod_team", 9900, "month"))}},
 				}, false)
@@ -267,24 +263,6 @@ func TestStripePaymentsSync(t *testing.T) {
 	// The loop queues the connection once per interval.
 	if err := e.srv.SchedulePayments(ctx); err != nil {
 		t.Fatal(err)
-	}
-
-	// The old event keys still belong to A. Reassignment backfills B, and
-	// must give B its own copies without deleting or doubling A's events.
-	first := i["brand_id"].(string)
-	if _, err := e.pool.Exec(ctx, `UPDATE customer_events SET message_id=replace(message_id,':' || $2::text || ':',':')
-		WHERE workspace_id=$1 AND brand_id=$2::uuid AND source='stripe'`, ws, first); err != nil {
-		t.Fatal(err)
-	}
-	other := owner.must(201, "POST", base+"/brands", map[string]string{"name": "Other Stripe brand", "website": "stripe-merchant.example"})["id"].(string)
-	owner.must(200, "PATCH", base+"/integrations/"+id, map[string]string{"brand_id": other})
-	if err := e.srv.SyncPayments(ctx, ws, id); err != nil {
-		t.Fatal(err)
-	}
-	var before, after int
-	if err := e.pool.QueryRow(ctx, `SELECT count(*) FILTER(WHERE brand_id=$2), count(*) FILTER(WHERE brand_id=$3)
-		FROM customer_events WHERE workspace_id=$1 AND source='stripe' AND name IN ('payment.succeeded','payment.refunded')`, ws, first, other).Scan(&before, &after); err != nil || before != 5 || after != 5 {
-		t.Fatalf("Stripe reassignment left %d payment events in the old brand and %d in the new one: %v", before, after, err)
 	}
 }
 

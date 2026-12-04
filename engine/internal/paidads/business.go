@@ -120,12 +120,10 @@ var paySQL = `pay AS (
 		CASE WHEN x.name = 'payment.refunded' THEN -abs(CASE WHEN x.minor <> 0 THEN x.minor ELSE COALESCE((
 			SELECT ` + minorSQL("o") + ` FROM customer_events o
 			WHERE o.workspace_id = $1 AND o.record_id = x.record_id AND o.kind = 'track' AND o.name = 'payment.succeeded'
-			  AND COALESCE(o.brand_id,outflare_first_brand(o.workspace_id))=$2::uuid
-			  AND billing_event_payment_identity(o,$2)=x.pid ORDER BY o.occurred_at LIMIT 1), 0) END)
+			  AND x.pid <> '' AND o.properties->>'payment_id' = x.pid ORDER BY o.occurred_at LIMIT 1), 0) END)
 		ELSE x.minor END AS minor
 	FROM (
-		SELECT e.record_id, e.occurred_at, e.name,
-			CASE WHEN e.name='payment.refunded' THEN billing_event_payment_identity(e,$2) END AS pid,
+		SELECT e.record_id, e.occurred_at, e.name, COALESCE(e.properties->>'payment_id', '') AS pid,
 			CASE WHEN upper(btrim(COALESCE(e.properties->>'currency', ''))) ~ '^[A-Z]{3}$' THEN upper(btrim(e.properties->>'currency')) ELSE $3 END AS currency,
 			` + minorSQL("e") + ` AS minor
 		FROM customer_events e

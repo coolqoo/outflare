@@ -334,7 +334,7 @@ func (r *run) handle(ctx context.Context, tx pgx.Tx, e event) error {
 	var err error
 	switch {
 	case e.name == "payment.refunded":
-		kind, err = "refund", r.refund(ctx, tx, e)
+		kind, err = "refund", r.refund(ctx, tx, st, e)
 	case e.name == "payment.succeeded":
 		kind, err = "payment", r.payment(ctx, tx, st, e)
 	case st.signups[e.name]:
@@ -742,17 +742,22 @@ func (r *run) revenue(ctx context.Context, tx pgx.Tx, e event, acqID, touchCampa
 }
 
 // refund takes a payment's revenue back: a negative row with the same
-// acquisition, touch and bucket as the payment, found by its ledger key.
-func (r *run) refund(ctx context.Context, tx pgx.Tx, e event) error {
+// acquisition, touch and bucket as the payment, found by its payment_id.
+func (r *run) refund(ctx context.Context, tx pgx.Tx, st *brandState, e event) error {
+	var props map[string]any
+	_ = json.Unmarshal(e.props, &props)
+	paymentID, _ := props["payment_id"].(string)
+	if paymentID == "" {
+		metrics.PaidAdsLedgerEvent("refund", "no_payment")
+		return nil
+	}
 	var acqID, touchCampaign *string
 	var touchConnector, bucket, currency string
 	var paid int64
 	err := tx.QueryRow(ctx, `SELECT r.acquisition_id::text, r.touch_campaign_entity_id::text, r.touch_connector, r.bucket, r.currency, r.value_minor
-		FROM ad_revenue r JOIN customer_events o ON o.workspace_id=r.workspace_id AND o.id=r.event_id
-		WHERE r.workspace_id=$1 AND r.brand_id=$2 AND o.name='payment.succeeded'
-		  AND billing_event_payment_identity(o,$2)=(SELECT billing_event_payment_identity(f,$2) FROM customer_events f
-			WHERE f.workspace_id=$1 AND f.id=$3)
-		ORDER BY o.occurred_at LIMIT 1`, r.ws, *e.brand, e.id).Scan(&acqID, &touchCampaign, &touchConnector, &bucket, &currency, &paid)
+		FROM ad_revenue r JOIN customer_events o ON o.id = r.event_id
+		WHERE r.workspace_id = $1 AND r.brand_id = $2 AND o.name = 'payment.succeeded' AND o.properties->>'payment_id' = $3
+		ORDER BY o.occurred_at LIMIT 1`, r.ws, *e.brand, paymentID).Scan(&acqID, &touchCampaign, &touchConnector, &bucket, &currency, &paid)
 	if errors.Is(err, pgx.ErrNoRows) {
 		metrics.PaidAdsLedgerEvent("refund", "no_payment")
 		return nil

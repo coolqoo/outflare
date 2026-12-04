@@ -116,9 +116,6 @@ func (s *Server) saveConversionLog(r *http.Request, ws string, l *conversionLog)
 		if l.res.recordID != "" {
 			record = &l.res.recordID
 		}
-		if routeBrand == nil && l.res.brandID != "" {
-			routeBrand = &l.res.brandID
-		}
 		if l.res.Conversion != nil {
 			conversion = &l.res.Conversion.ID
 			if program == nil {
@@ -178,14 +175,6 @@ var conversionLogOutcomes = []string{"credited", "not_credited", "duplicate", "r
 // q finds a call by the external id, customer id, ref, promo code or email
 // it sent, or by its request id.
 func (s *Server) listPartnerConversionLog(w http.ResponseWriter, r *http.Request) {
-	s.partnerConversionLog(w, r, false)
-}
-
-func (s *Server) listWorkspaceRefundReviews(w http.ResponseWriter, r *http.Request) {
-	s.partnerConversionLog(w, r, true)
-}
-
-func (s *Server) partnerConversionLog(w http.ResponseWriter, r *http.Request, workspaceReviews bool) {
 	a := accessFrom(r.Context())
 	q := r.URL.Query()
 	program, source, outcome, search := strings.ToLower(q.Get("program")), q.Get("source"), q.Get("outcome"), strings.TrimSpace(q.Get("q"))
@@ -217,19 +206,13 @@ func (s *Server) partnerConversionLog(w http.ResponseWriter, r *http.Request, wo
 		hash = emailHash(search)
 	}
 	args := []any{a.WorkspaceID, program, source, outcome, search, hash, before, limit + 1}
-	filter := ""
-	if workspaceReviews {
-		filter = " AND l.brand_id IS NULL AND l.type='refund' AND l.reason='payment_review'"
-	} else {
-		filter = sel.sql("l.brand_id", &args)
-	}
 	rows, err := s.pool.Query(r.Context(), `SELECT l.id::text, l.program_id::text, l.record_id::text, l.conversion_id::text, l.source, l.type,
 			l.request, l.status, l.outcome, l.reason, l.response, l.duration_ms, l.request_id, l.created_at
 		FROM partner_conversion_log l LEFT JOIN partner_programs p ON p.id = l.program_id
 		WHERE l.workspace_id = $1 AND ($2 = '' OR p.id::text = $2 OR p.slug = $2) AND ($3 = '' OR l.source = $3) AND ($4 = '' OR l.outcome = $4)
 		  AND ($5 = '' OR l.request->>'external_id' = $5 OR l.request->>'customer_id' = $5 OR l.request->>'refund_of' = $5
 		       OR lower(l.request->>'ref') = lower($5) OR lower(l.request->>'promo_code') = lower($5) OR l.request_id = $5 OR ($6 <> '' AND l.email_hash = $6))
-		  AND ($7::timestamptz IS NULL OR l.created_at < $7)`+filter+`
+		  AND ($7::timestamptz IS NULL OR l.created_at < $7)`+sel.sql("l.brand_id", &args)+`
 		ORDER BY l.created_at DESC LIMIT $8`, args...)
 	if err != nil {
 		s.internal(w, r, err)

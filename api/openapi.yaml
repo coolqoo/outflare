@@ -40671,17 +40671,7 @@ paths:
         the one with a person, else the first), takes the other's person when it has none, and counts once; the
         other goes to Recently deleted for 7 days. No partner commission is taken back. Sends transaction.deleted
         and transaction.merged for each.
-        Supply both IDs to resolve a report in match_reviews by matching it to one of its candidates.
       tags: [transactions]
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              properties:
-                report_id: { type: string, format: uuid, description: The report waiting for a match. }
-                candidate_id: { type: string, format: uuid, description: The transaction that already accounts for this money. }
       responses:
         "200":
           description: How many extra copies were removed.
@@ -40691,9 +40681,8 @@ paths:
                 type: object
                 required: [merged]
                 properties:
-                  merged: { type: integer, description: How many extra copies were resolved. }
+                  merged: { type: integer, description: How many extra copies went to Recently deleted. }
         "202": { $ref: "#/components/responses/MissionHeld" }
-        "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
   /v1/brands/{brand}/records/{record}/field-values:
@@ -49466,59 +49455,6 @@ paths:
               schema: { type: object, required: [received], properties: { received: { type: integer, description: New events applied. } } }
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
-        default: { $ref: "#/components/responses/Error" }
-  /v1/workspaces/{ws}/partner-refunds:
-    parameters: [{ $ref: "#/components/parameters/Workspace" }]
-    get:
-      operationId: listWorkspaceRefundReviews
-      x-outflare-access: { scope: partners.read }
-      summary: List partner refund reports awaiting brand resolution
-      tags: [partners]
-      parameters:
-        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
-        - { $ref: "#/components/parameters/Cursor" }
-      responses:
-        "200":
-          description: Logged workspace refund reports whose brand needs review.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [data, next_cursor]
-                properties:
-                  data: { type: array, items: { $ref: "#/components/schemas/PartnerConversionLogEntry" } }
-                  next_cursor: { $ref: "#/components/schemas/NextCursor" }
-        "400": { $ref: "#/components/responses/Error" }
-        default: { $ref: "#/components/responses/Error" }
-    post:
-      operationId: reportWorkspacePartnerRefund
-      x-outflare-access: { scope: partners.conversions }
-      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
-      summary: Report a partner refund before its brand is known
-      description: Outflare resolves the brand from the buyer, payment references or a named program. Ambiguous or conflicting ownership returns payment_review and keeps the report for review.
-      tags: [partners]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              allOf:
-                - { $ref: "#/components/schemas/PartnerConversionInput" }
-                - properties:
-                    type: { const: refund }
-      responses:
-        "201":
-          description: The refund reversed a credited partner sale.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/PartnerConversionResult" }
-        "200":
-          description: The refund was an earlier report, awaits its sale or needs review.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/PartnerConversionResult" }
-        "202": { $ref: "#/components/responses/MissionHeld" }
-        "400": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
   /v1/workspaces/{ws}/partner-settings:
     parameters: [{ $ref: "#/components/parameters/Workspace" }]
@@ -65805,8 +65741,6 @@ components:
         recurring: { type: boolean, description: A renewal of a subscription rather than a new purchase. }
         external_id: { type: string }
         refund_of: { type: [string, "null"], format: uuid, description: "A refund's sale (its conversion id)." }
-        payment_id: { type: [string, "null"], format: uuid, description: The linked Outflare payment transaction ID. }
-        refund_transaction_id: { type: [string, "null"], format: uuid, description: The linked Outflare refund transaction ID. }
         amount_cents: { type: integer, format: int64 }
         currency: { type: string }
         product_id: { type: string }
@@ -65831,7 +65765,6 @@ components:
         record_id: { type: string, format: uuid }
         external_id: { type: string, maxLength: 200, description: "Your charge or order id; a retry with the same one is stored once." }
         refund_of: { type: string, maxLength: 200, description: "Refunds: the sale's external_id." }
-        payment_references: { type: array, maxItems: 20, items: { type: string, minLength: 1, maxLength: 200 }, description: Additional references of the payment for a sale or refund. }
         amount_cents: { type: integer, format: int64, minimum: 0, description: "Required for a sale. A refund without it refunds what is left of the sale." }
         currency: { type: string, description: "The program's currency when left out; a sale in another is not credited." }
         product_id: { type: string, maxLength: 200 }
@@ -65881,7 +65814,7 @@ components:
       required: [credited, duplicate, partner_id, referral_id, conversion, rewards]
       properties:
         credited: { type: boolean }
-        reason: { type: string, enum: [no_partner, partner_inactive, program_inactive, self_referral, sale_not_found, currency, lead_expired, country_blocked, before_credits_from, payment_review] }
+        reason: { type: string, enum: [no_partner, partner_inactive, program_inactive, self_referral, sale_not_found, currency, lead_expired, country_blocked, before_credits_from] }
         duplicate: { type: boolean, description: "Already recorded with this external_id (or, for a lead, already a lead)." }
         partner_id: { type: [string, "null"], format: uuid }
         referral_id: { type: [string, "null"], format: uuid }
@@ -83100,15 +83033,6 @@ components:
           type: array
           description: Refunds and chargebacks (from the API or Order Refunded events) whose payment Outflare doesn't have, newest first, at most 50.
           items: { $ref: "#/components/schemas/Transaction" }
-        match_reviews:
-          type: array
-          description: Reports held for review with the transactions they could match, newest first, at most 50.
-          items:
-            type: object
-            required: [report, candidates]
-            properties:
-              report: { $ref: "#/components/schemas/Transaction" }
-              candidates: { type: array, items: { $ref: "#/components/schemas/Transaction" } }
     DeveloperSetupCheck:
       type: object
       required: [key, status, title, detail, fix, last_at, count]
@@ -83938,11 +83862,6 @@ components:
         source: { type: string, description: "api, or the billing connector it came from, such as stripe." }
         source_id: { type: string, description: The transaction's id at its source. }
         refund_of: { type: [string, "null"], description: "A refund or chargeback: the source_id of the payment it gives back." }
-        payment_id: { type: [string, "null"], format: uuid, description: The Outflare transaction ID of the original payment for a linked refund or chargeback. }
-        reference_ids: { type: array, items: { type: string }, description: The known references of this transaction. }
-        payment_references: { type: array, items: { type: string }, description: The payment references reported with a refund or chargeback. }
-        refund_ids: { type: array, items: { type: string }, description: The formal IDs of a refund. An empty list on a refund means it was reported without one. }
-        match_candidates: { type: array, items: { type: string, format: uuid }, description: Existing transactions that could match a report held for review. }
         description: { type: string }
         occurred_at: { type: string, format: date-time }
         created_at: { type: string, format: date-time }
@@ -83961,8 +83880,6 @@ components:
         user_id: { type: string, maxLength: 200, description: "Your own id for the person who paid, the userId your events send, when you don't have record_id. A payment with a person counts as a payment.succeeded event, for revenue, attribution and conversions sent to ad networks." }
         product: { type: string, description: "One of the brand's products, by id or key." }
         refund_of: { type: string, maxLength: 200, description: "A refund or chargeback: the payment it gives back, by any id it has: its source_id (an order's order_id), its Order Completed event's messageId, or Outflare's transaction id. It is saved as the payment's source_id. A refund whose payment isn't in yet waits (Developer setup lists it) and counts when the payment arrives." }
-        reference_ids: { type: array, maxItems: 20, items: { type: string, minLength: 1, maxLength: 200 }, description: Additional IDs of this transaction. }
-        payment_references: { type: array, maxItems: 20, items: { type: string, minLength: 1, maxLength: 200 }, description: Additional references of the original payment for a refund or chargeback. }
         description: { type: string, maxLength: 500 }
         occurred_at: { type: string, format: date-time, description: "When it happened; now by default." }
     FieldSourceValue:

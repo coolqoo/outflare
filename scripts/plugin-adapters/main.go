@@ -43,7 +43,8 @@ func main() {
 				t := s.(*ast.TypeSpec)
 				if i, ok := t.Type.(*ast.InterfaceType); ok {
 					switch t.Name.Name {
-					case "Connector", "PluginInvoker", "PluginSource", "Querier":
+					case "Connector", "PluginInvoker", "PluginSource", "Querier",
+						"PaymentReader", "PromoCodeWriter", "ManagedPromoCodeWriter":
 					default:
 						interfaces[t.Name.Name] = i
 					}

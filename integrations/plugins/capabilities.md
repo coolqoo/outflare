@@ -478,11 +478,6 @@ Every package implements `Connector.Test(context.Context, *Client, Creds) (Accou
 - `MailboxVendor.GetMailbox(ctx context.Context, c *Client, creds Creds, externalID string) (VendorMailbox, error)`
 - `MailboxVendor.MailboxCredentials(ctx context.Context, c *Client, creds Creds, externalID string) (VendorCredentials, error)`
 
-## ManagedPromoCodeWriter
-
-- `ManagedPromoCodeWriter.CreateManagedPromoCode(context.Context, *Client, Creds, string, string, PromoCodeRules, map[string]string) (string, error)`
-- `ManagedPromoCodeWriter.SetPromoCodeActive(context.Context, *Client, Creds, string, bool) error`
-
 ## MatchQualityReader
 
 - `ConversionSender.ConversionTargets(ctx context.Context, c *Client, creds Creds, acct AdAccount) ([]ConversionTarget, error)`
@@ -551,12 +546,6 @@ Every package implements `Connector.Test(context.Context, *Client, Creds) (Accou
 - `PartnerImporter.PartnerPrograms(ctx context.Context, cl *Client, creds Creds) ([]PartnerProgram, error)`
 - `PartnerImporter.PartnerPage(ctx context.Context, cl *Client, creds Creds, program, kind, after string) (page PartnerObjects, next string, err error)`
 
-## PaymentReader
-
-- `PaymentReader.PaymentList(ctx context.Context, cl *Client, creds Creds, kind, cursor string) (PaymentPage, error)`
-- `PaymentReader.PaymentChanges(ctx context.Context, cl *Client, creds Creds, cursor string) (PaymentPage, error)`
-- `PaymentReader.PaymentCustomer(ctx context.Context, cl *Client, creds Creds, id string) (PaymentCustomer, error)`
-
 ## PeopleResearcher
 
 - `PeopleResearcher.ResearchPeople(ctx context.Context, c *Client, creds Creds, q PeopleResearchQuery) (PeopleResearch, error)`
@@ -589,10 +578,6 @@ Every package implements `Connector.Test(context.Context, *Client, Creds) (Accou
 ## ProfileReader
 
 - `ProfileReader.ReadProfile(ctx context.Context, c *Client, creds Creds, profileURL string) (PersonProfile, error)`
-
-## PromoCodeWriter
-
-- `PromoCodeWriter.CreatePromoCode(ctx context.Context, cl *Client, creds Creds, code, coupon string, metadata map[string]string) (string, error)`
 
 ## PushVendor
 

@@ -3,7 +3,7 @@
 // portal, the install and the Tolt import, then pausing or archiving.
 
 import { createContext, useCallback, useContext, useEffect, useState, type FormEvent, type ReactNode } from "react";
-import type { components, PartnerAsset, PartnerImport, PartnerProgram } from "@outflare/sdk";
+import type { PartnerAsset, PartnerImport, PartnerProgram } from "@outflare/sdk";
 import { api, errorMessage } from "../api";
 import { pickedBrandId } from "@/lib/brand";
 import { appPath } from "@/lib/paths";
@@ -68,19 +68,6 @@ export function ProgramSettings({ ws, program: p, programs, canManage, tab, onTa
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [postback, setPostback] = useState("");
-  const [paymentPlugins, setPaymentPlugins] = useState<components["schemas"]["ConnectorPlugin"][]>([]);
-
-  useEffect(() => {
-    if (tab !== "tracking") return;
-    const controller = new AbortController();
-    api.GET("/v1/workspaces/{ws}/plugins", { params: { path: { ws } }, signal: controller.signal }).then(({ data }) => {
-      if (!controller.signal.aborted) setPaymentPlugins(data?.data ?? []);
-    });
-    return () => controller.abort();
-  }, [ws, tab]);
-  const pluginSources = paymentPlugins.filter((plugin) => plugin.connector === d.salesSource
-    || (plugin.status === "enabled" && plugin.capabilities.includes("payments.read") && plugin.interfaces.includes("PaymentReader")));
-  const missingPluginSource = d.salesSource.startsWith("plugin_") && !pluginSources.some((plugin) => plugin.connector === d.salesSource);
 
   // Warn before leaving the page with unsaved changes.
   useEffect(() => {
@@ -98,8 +85,7 @@ export function ProgramSettings({ ws, program: p, programs, canManage, tab, onTa
       params: { path: { brand: pickedBrandId(), id: p.id } },
       body: {
         landing_url: d.landing.trim(), credit_window_days: Number(d.windowDays), credit_model: d.model, hold_days: Number(d.hold), auto_approve: d.auto, auto_accept: d.accept,
-        pay_browser_signups: d.payBrowser, block_self_referrals: d.blockSelf, min_payout_cents: Math.round(Number(d.minPayout) * 100),
-        ...(d.salesSource !== saved.salesSource ? { sales_source: d.salesSource } : {}),
+        pay_browser_signups: d.payBrowser, block_self_referrals: d.blockSelf, min_payout_cents: Math.round(Number(d.minPayout) * 100), sales_source: d.salesSource,
         payout_term_days: d.term === "" ? null : Number(d.term), payout_methods: d.methods,
         payout_tokens: d.methods.includes("crypto") ? list(d.tokens) : p.payout_tokens,
         lead_expiry_days: d.leadDays.trim() === "" ? null : Number(d.leadDays),
@@ -245,14 +231,6 @@ export function ProgramSettings({ ws, program: p, programs, canManage, tab, onTa
                 <Toggle label="Stripe" help="Take sales and refunds from your connected Stripe account." checked={d.salesSource === "stripe"} onChange={(v) => set("salesSource", v ? "stripe" : "")} />
                 {p.brand_id && (
                   <Toggle label="This brand's payments in Outflare" help="Take payments and refunds already sent to Outflare (the transactions API and Order Completed events)." checked={d.salesSource === "transactions"} onChange={(v) => set("salesSource", v ? "transactions" : "")} />
-                )}
-                {pluginSources.map((plugin) => (
-                  <Toggle key={plugin.connector} label={plugin.name}
-                    help={plugin.status === "enabled" ? "Take sales and refunds from this brand's connections to this plugin." : "This payment plugin is paused."}
-                    checked={d.salesSource === plugin.connector} onChange={(v) => set("salesSource", v ? plugin.connector : "")} />
-                ))}
-                {missingPluginSource && (
-                  <Toggle label={d.salesSource} help="This plugin is the configured payment source." checked onChange={() => set("salesSource", "")} />
                 )}
                 <Toggle label="Pay for sign-ups reported by the browser" help="Sign-ups from outflare.signup() on your site. Off: they still credit the partner with the lead, but earn no sign-up reward, since anyone can call it." checked={d.payBrowser} onChange={(v) => set("payBrowser", v)} />
               </Rows>

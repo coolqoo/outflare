@@ -3,7 +3,6 @@ package api_test
 import (
 	"context"
 	"testing"
-	"time"
 )
 
 // TestRefundsFindTheirPayment: an Order Refunded event, or a refund sent to
@@ -57,15 +56,6 @@ func TestRefundsFindTheirPayment(t *testing.T) {
 	track("Order Refunded", "refund-re_2", map[string]any{"order_id": "order-in_2", "amount": 5})
 	if n, minor := refunded("in_2"); n != 1 || minor != 500 {
 		t.Fatalf("partial refund by messageId: %d, %d", n, minor)
-	}
-	// The order number still names the payment when the event carries both IDs.
-	track("Order Completed", "example-independent-message", map[string]any{"order_id": "O-41", "payment_id": "P-82", "revenue": 100, "currency": "USD"})
-	track("Order Refunded", "example-refund-by-order", map[string]any{"order_id": "O-41", "refund_id": "example-refund", "amount": 20, "currency": "USD"})
-	var net int64
-	if err := e.pool.QueryRow(ctx, `SELECT sum(CASE WHEN name='payment.refunded' THEN -1 ELSE 1 END * (properties->>'amount_minor')::bigint)
-		FROM customer_events WHERE workspace_id=$1 AND brand_id=$2 AND name IN ('payment.succeeded','payment.refunded')
-		AND properties->>'payment_id' IN ('O-41','P-82')`, ws, brand).Scan(&net); err != nil || net != 8000 {
-		t.Fatalf("net revenue after refunding by order ID = %d, want 8000: %v", net, err)
 	}
 
 	// An API refund naming the payment by Outflare's transaction id.
@@ -137,50 +127,4 @@ func TestRefundsFindTheirPayment(t *testing.T) {
 	if u := owner.must(200, "GET", base+"/developer-setup", nil)["unmatched_refunds"].([]any); len(u) != 0 {
 		t.Fatalf("still unmatched: %v", u)
 	}
-}
-
-func TestOrderPaymentUsesBothReferences(t *testing.T) {
-	e := freshEnv(t)
-	owner, ws := setupOwner(t, e.h)
-	ctx := t.Context()
-	var brand string
-	if err := e.pool.QueryRow(ctx, `SELECT outflare_first_brand($1)::text`, ws).Scan(&brand); err != nil {
-		t.Fatal(err)
-	}
-	const buyer = "example-order-buyer"
-	events := "/v1/workspaces/" + ws + "/customer-events"
-	owner.must(200, "POST", events, map[string]any{"type": "identify", "userId": buyer})
-	track := func(name, message string, props map[string]any) {
-		t.Helper()
-		reply := owner.must(200, "POST", events, map[string]any{"type": "track", "userId": buyer, "event": name,
-			"messageId": message, "timestamp": time.Now().Add(-30 * time.Minute).Format(time.RFC3339), "properties": props})
-		if reply["accepted"] != float64(1) {
-			t.Fatalf("event was not accepted: %v", reply)
-		}
-	}
-	assertNet := func(orderID, paymentID string, want int64) {
-		t.Helper()
-		var count int
-		var net int64
-		if err := e.pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE name='payment.succeeded'),
-			COALESCE(sum(CASE WHEN name='payment.refunded' THEN -1 ELSE 1 END * (properties->>'amount_minor')::bigint),0)
-			FROM customer_events WHERE workspace_id=$1 AND brand_id=$2 AND name IN ('payment.succeeded','payment.refunded')
-			AND properties->>'payment_id' IN ($3,$4)`, ws, brand, orderID, paymentID).
-			Scan(&count, &net); err != nil || count != 1 || net != want {
-			t.Fatalf("%s: payment events=%d net=%d, want 1/%d: %v", orderID, count, net, want, err)
-		}
-	}
-	track("Order Refunded", "example-refund-first", map[string]any{"order_id": "O-41", "refund_id": "example-refund", "amount": 20, "currency": "USD"})
-	track("Order Completed", "example-payment-after-refund", map[string]any{"order_id": "O-41", "payment_id": "P-82", "revenue": 100, "currency": "USD"})
-	assertNet("O-41", "P-82", 8000)
-
-	track("Order Completed", "example-payment-before-api", map[string]any{"order_id": "O-42", "payment_id": "P-83", "revenue": 100, "currency": "USD"})
-	transactions := "/v1/brands/" + brand + "/transactions"
-	owner.must(200, "POST", transactions, map[string]any{"kind": "payment", "source_id": "O-42", "user_id": buyer, "amount_minor": 10000, "currency": "USD"})
-	assertNet("O-42", "P-83", 10000)
-
-	owner.must(201, "POST", transactions, map[string]any{"kind": "payment", "source_id": "O-43", "user_id": buyer, "amount_minor": 10000, "currency": "USD"})
-	track("Order Completed", "example-payment-after-api", map[string]any{"order_id": "O-43", "payment_id": "P-84", "revenue": 100, "currency": "USD"})
-	track("Order Refunded", "example-refund-by-payment-id", map[string]any{"payment_id": "P-84", "refund_id": "example-second-refund", "amount": 20, "currency": "USD"})
-	assertNet("O-43", "P-84", 8000)
 }

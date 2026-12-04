@@ -1277,19 +1277,6 @@ func (p pluginMailboxVendor) MailboxCredentials(a0 context.Context, a1 *Client, 
 	return
 }
 
-type pluginManagedPromoCodeWriter struct{ pluginAdapter }
-
-var _ ManagedPromoCodeWriter = pluginManagedPromoCodeWriter{}
-
-func (p pluginManagedPromoCodeWriter) CreateManagedPromoCode(a0 context.Context, a1 *Client, a2 Creds, a3 string, a4 string, a5 PromoCodeRules, a6 map[string]string) (r0 string, r1 error) {
-	r1 = p.PluginInvoke(a0, "ManagedPromoCodeWriter.CreateManagedPromoCode", []any{a2, a3, a4, a5, a6}, nil, []any{&r0})
-	return
-}
-func (p pluginManagedPromoCodeWriter) SetPromoCodeActive(a0 context.Context, a1 *Client, a2 Creds, a3 string, a4 bool) (r0 error) {
-	r0 = p.PluginInvoke(a0, "ManagedPromoCodeWriter.SetPromoCodeActive", []any{a2, a3, a4}, nil, []any{})
-	return
-}
-
 type pluginMatchQualityReader struct{ pluginAdapter }
 
 var _ MatchQualityReader = pluginMatchQualityReader{}
@@ -1471,23 +1458,6 @@ func (p pluginPartnerImporter) PartnerPage(a0 context.Context, a1 *Client, a2 Cr
 	return
 }
 
-type pluginPaymentReader struct{ pluginAdapter }
-
-var _ PaymentReader = pluginPaymentReader{}
-
-func (p pluginPaymentReader) PaymentList(a0 context.Context, a1 *Client, a2 Creds, a3 string, a4 string) (r0 PaymentPage, r1 error) {
-	r1 = p.PluginInvoke(a0, "PaymentReader.PaymentList", []any{a2, a3, a4}, nil, []any{&r0})
-	return
-}
-func (p pluginPaymentReader) PaymentChanges(a0 context.Context, a1 *Client, a2 Creds, a3 string) (r0 PaymentPage, r1 error) {
-	r1 = p.PluginInvoke(a0, "PaymentReader.PaymentChanges", []any{a2, a3}, nil, []any{&r0})
-	return
-}
-func (p pluginPaymentReader) PaymentCustomer(a0 context.Context, a1 *Client, a2 Creds, a3 string) (r0 PaymentCustomer, r1 error) {
-	r1 = p.PluginInvoke(a0, "PaymentReader.PaymentCustomer", []any{a2, a3}, nil, []any{&r0})
-	return
-}
-
 type pluginPeopleResearcher struct{ pluginAdapter }
 
 var _ PeopleResearcher = pluginPeopleResearcher{}
@@ -1561,15 +1531,6 @@ var _ ProfileReader = pluginProfileReader{}
 
 func (p pluginProfileReader) ReadProfile(a0 context.Context, a1 *Client, a2 Creds, a3 string) (r0 PersonProfile, r1 error) {
 	r1 = p.PluginInvoke(a0, "ProfileReader.ReadProfile", []any{a2, a3}, nil, []any{&r0})
-	return
-}
-
-type pluginPromoCodeWriter struct{ pluginAdapter }
-
-var _ PromoCodeWriter = pluginPromoCodeWriter{}
-
-func (p pluginPromoCodeWriter) CreatePromoCode(a0 context.Context, a1 *Client, a2 Creds, a3 string, a4 string, a5 map[string]string) (r0 string, r1 error) {
-	r1 = p.PluginInvoke(a0, "PromoCodeWriter.CreatePromoCode", []any{a2, a3, a4, a5}, nil, []any{&r0})
 	return
 }
 
@@ -2380,10 +2341,6 @@ func pluginInterface(p PluginInvoker, t reflect.Type) any {
 		if p.PluginSupports("MailboxVendor") {
 			return pluginMailboxVendor{pluginAdapter{p}}
 		}
-	case reflect.TypeFor[ManagedPromoCodeWriter]():
-		if p.PluginSupports("ManagedPromoCodeWriter") {
-			return pluginManagedPromoCodeWriter{pluginAdapter{p}}
-		}
 	case reflect.TypeFor[MatchQualityReader]():
 		if p.PluginSupports("MatchQualityReader") {
 			return pluginMatchQualityReader{pluginAdapter{p}}
@@ -2436,10 +2393,6 @@ func pluginInterface(p PluginInvoker, t reflect.Type) any {
 		if p.PluginSupports("PartnerImporter") {
 			return pluginPartnerImporter{pluginAdapter{p}}
 		}
-	case reflect.TypeFor[PaymentReader]():
-		if p.PluginSupports("PaymentReader") {
-			return pluginPaymentReader{pluginAdapter{p}}
-		}
 	case reflect.TypeFor[PeopleResearcher]():
 		if p.PluginSupports("PeopleResearcher") {
 			return pluginPeopleResearcher{pluginAdapter{p}}
@@ -2471,10 +2424,6 @@ func pluginInterface(p PluginInvoker, t reflect.Type) any {
 	case reflect.TypeFor[ProfileReader]():
 		if p.PluginSupports("ProfileReader") {
 			return pluginProfileReader{pluginAdapter{p}}
-		}
-	case reflect.TypeFor[PromoCodeWriter]():
-		if p.PluginSupports("PromoCodeWriter") {
-			return pluginPromoCodeWriter{pluginAdapter{p}}
 		}
 	case reflect.TypeFor[PushVendor]():
 		if p.PluginSupports("PushVendor") {
@@ -2828,8 +2777,6 @@ func PluginMethods(name string) []string {
 		return []string{"MailboxStatReader.MailboxDays"}
 	case "MailboxVendor":
 		return []string{"MailboxVendor.ListMailboxes", "MailboxVendor.GetMailbox", "MailboxVendor.MailboxCredentials"}
-	case "ManagedPromoCodeWriter":
-		return []string{"ManagedPromoCodeWriter.CreateManagedPromoCode", "ManagedPromoCodeWriter.SetPromoCodeActive"}
 	case "MatchQualityReader":
 		return []string{"ConversionSender.ConversionTargets", "ConversionSender.SendConversions", "MatchQualityReader.MatchQuality"}
 	case "MediaGenerator":
@@ -2856,8 +2803,6 @@ func PluginMethods(name string) []string {
 		return []string{"PartnerFetcher.PartnerByID"}
 	case "PartnerImporter":
 		return []string{"PartnerImporter.PartnerPrograms", "PartnerImporter.PartnerPage"}
-	case "PaymentReader":
-		return []string{"PaymentReader.PaymentList", "PaymentReader.PaymentChanges", "PaymentReader.PaymentCustomer"}
 	case "PeopleResearcher":
 		return []string{"PeopleResearcher.ResearchPeople"}
 	case "PeopleSearcher":
@@ -2874,8 +2819,6 @@ func PluginMethods(name string) []string {
 		return []string{"ProfileLocator.FindProfile"}
 	case "ProfileReader":
 		return []string{"ProfileReader.ReadProfile"}
-	case "PromoCodeWriter":
-		return []string{"PromoCodeWriter.CreatePromoCode"}
 	case "PushVendor":
 		return []string{"MailboxVendor.ListMailboxes", "MailboxVendor.GetMailbox", "MailboxVendor.MailboxCredentials", "PushVendor.ConnectPush", "PushVendor.PushMailboxes", "PushVendor.DisconnectPush"}
 	case "ReconnectNeeder":

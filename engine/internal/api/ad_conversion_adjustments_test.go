@@ -2,12 +2,10 @@ package api_test
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"log/slog"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -121,115 +119,5 @@ func TestAdConversionAdjustments(t *testing.T) {
 	var sent int
 	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM ad_conversion_adjustments WHERE brand_id = $1 AND status = 'sent'`, brand).Scan(&sent); err != nil || sent != 2 {
 		t.Fatalf("adjustments sent: %d %v", sent, err)
-	}
-
-	// The sent event can be an order linked to a Stripe charge or the
-	// payment itself. Two plugin merchants can use the same raw charge ID.
-	const plugin = "plugin_example__billing"
-	const first = "1f0a8760-1e3d-4fb6-ae10-e595deec60c0"
-	const second = "2e4e7b56-c281-4c6e-bb65-4045cf535c11"
-	now := time.Now()
-	// A backend refund supplies only the raw charge ID. Restate the value
-	// using the same payment and transaction ID Google already received.
-	const rawID = "example-charge"
-	scoped := first + ":id:" + rawID
-	if _, err := e.pool.Exec(ctx, `INSERT INTO transactions (workspace_id,brand_id,record_id,kind,amount_minor,currency,brand_currency,source,source_id,occurred_at)
-		VALUES ($1,$2,$3,'payment',10000,'USD','USD',$4,$5,$6)`, ws, brand, ana, plugin, scoped, now.Add(-time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	charge := plugin + ":charge:" + brand + ":" + scoped
-	if _, err := e.pool.Exec(ctx, `INSERT INTO customer_events (workspace_id,brand_id,record_id,kind,name,source,properties,message_id,occurred_at)
-		VALUES ($1,$2,$3,'track','payment.succeeded',$4,$5,$6,$7)`, ws, brand, ana, plugin,
-		map[string]any{"payment_id": rawID, "payment_source_id": scoped, "amount_minor": 10000, "currency": "USD"}, charge, now.Add(-time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	if n, err := adconv.Match(ctx, e.pool, ws); err != nil || n != 1 {
-		t.Fatalf("match plugin conversion: %d %v", n, err)
-	}
-	if res, err := sender.SendRule(ctx, ws, rule); err != nil || res.Sent != 1 {
-		t.Fatalf("send plugin conversion: %+v %v", res, err)
-	}
-	up = uploads()
-	if last = up[len(up)-1]; !strings.Contains(last, `"conversionValue":100`) {
-		t.Fatalf("plugin conversion: %s", last)
-	}
-	owner.must(200, "POST", base+"/customer-events", map[string]any{"type": "track", "userId": "u1", "event": "payment.refunded",
-		"messageId": "example-backend-refund", "properties": map[string]any{"payment_id": rawID, "amount_minor": 2000, "currency": "USD"}})
-	if n, err := adconv.MatchAdjustments(ctx, e.pool, ws); err != nil || n != 1 {
-		t.Fatalf("match raw refund: %d %v", n, err)
-	}
-	if res, err := sender.AdjustRule(ctx, ws, rule); err != nil || res.Sent != 1 {
-		t.Fatalf("send raw refund adjustment: %+v %v", res, err)
-	}
-	up = uploads()
-	if last = up[len(up)-1]; !strings.Contains(last, `"conversionValue":80`) || !strings.Contains(last, `"transactionId":"`+charge+`"`) {
-		t.Fatalf("plugin conversion restatement: %s", last)
-	}
-
-	want := map[string]int64{}
-	for _, tc := range []struct {
-		provider, sourceID, refundID string
-		amount                       int64
-		legacy                       bool
-	}{
-		{"stripe", "ch_example", "rf_example", 2000, false},
-		{"stripe", "ch_card_example", "rf_card_example", 5000, false},
-		{"stripe", "ch_null_example", "rf_null_example", 5000, false},
-		{plugin, first + ":id:123", first + ":id:refund-123", 5000, true},
-		{plugin, second + ":id:123", second + ":id:refund-123", 1000, false},
-	} {
-		if _, err := e.pool.Exec(ctx, `INSERT INTO transactions (workspace_id,brand_id,record_id,kind,amount_minor,currency,brand_currency,source,source_id,occurred_at)
-			VALUES ($1,$2,$3,'payment',5000,'USD','USD',$4,$5,$6)`, ws, brand, ana, tc.provider, tc.sourceID, now); err != nil {
-			t.Fatal(err)
-		}
-		charge := tc.provider + ":charge:" + brand + ":" + tc.sourceID
-		refund := tc.provider + ":refund:" + brand + ":" + tc.refundID
-		name, source, message := "payment.succeeded", tc.provider, charge
-		refundProps := map[string]any{"amount_minor": tc.amount, "payment_id": "123"}
-		chargeProps := map[string]any{"payment_id": "123"}
-		switch {
-		case tc.sourceID == "ch_example":
-			name, source, message = "order_completed", "api", "example-order-with-different-id"
-			chargeProps = map[string]any{"order_id": "example-order", "outflare_payment": charge}
-			refundProps["payment_id"] = tc.sourceID
-		case tc.provider == "stripe":
-			name, source, message = "invoice_paid", "api", "example-invoice-"+tc.sourceID
-			chargeProps = map[string]any{"payment_id": tc.sourceID, "payment_source_id": nil}
-			if tc.sourceID == "ch_card_example" {
-				chargeProps["payment_source_id"] = "card_example"
-			}
-			refundProps["payment_id"] = tc.sourceID
-		case !tc.legacy:
-			chargeProps["payment_source_id"] = tc.sourceID
-			refundProps["payment_source_id"] = tc.sourceID
-		}
-		paymentBody, _ := json.Marshal(chargeProps)
-		refundBody, _ := json.Marshal(refundProps)
-		var row string
-		if err := e.pool.QueryRow(ctx, `INSERT INTO customer_events (workspace_id,brand_id,record_id,kind,name,source,properties,message_id,occurred_at)
-			VALUES ($1,$2,$3,'track',$4,$5,$6,$7,$8) RETURNING id`, ws, brand, ana, name, source, paymentBody, message, now).Scan(&row); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := e.pool.Exec(ctx, `INSERT INTO ad_conversion_sends (workspace_id,brand_id,rule_id,record_id,event_row_id,event_id,occurred_at,status,value_micros,currency)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,'sent',50000000,'USD')`, ws, brand, rule, ana, row, message, now); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := e.pool.Exec(ctx, `INSERT INTO customer_events (workspace_id,brand_id,record_id,kind,name,source,properties,message_id,occurred_at)
-			VALUES ($1,$2,$3,'track','payment.refunded',$4,$5,$6,$7)`, ws, brand, ana, tc.provider, refundBody, refund, now.Add(time.Minute)); err != nil {
-			t.Fatal(err)
-		}
-		want[message] = (5000 - tc.amount) * 10000
-	}
-	if n, err := adconv.MatchAdjustments(ctx, e.pool, ws); err != nil || n != int64(len(want)) {
-		t.Fatalf("match billing adjustments: %d %v", n, err)
-	}
-	for eventID, value := range want {
-		var actual int64
-		var kind string
-		if err := e.pool.QueryRow(ctx, `SELECT COALESCE(a.value_micros,0),a.kind FROM ad_conversion_adjustments a JOIN ad_conversion_sends s
-			ON s.workspace_id=a.workspace_id AND s.id=a.send_id WHERE a.workspace_id=$1 AND a.brand_id=$2 AND s.event_id=$3`, ws, brand, eventID).
-			Scan(&actual, &kind); err != nil || actual != value || (kind == "retraction") != (value == 0) {
-			t.Fatalf("adjustment for %s: got %s %d, want value %d, error %v", eventID, kind, actual, value, err)
-		}
 	}
 }

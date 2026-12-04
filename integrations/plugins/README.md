@@ -59,9 +59,6 @@ The invocation is `{"method":"Interface.Method","args":[...]}`. Arguments match 
 
 Interfaces include the ones they embed. A package that declares `HookRegistrar` implements `Hooked` and must include fixtures for those methods.
 
-If a billing provider no longer recognizes a change cursor, return `{"error":"payment_cursor_expired"}` from `PaymentReader.PaymentChanges`. Outflare rebuilds the cursor and resumes scanning the account.
-Each payment connection needs one brand. In a multi-brand workspace, assign it to a brand or share it with exactly one brand. Customer, subscription, charge and refund IDs can be local to the connected billing account. Return the billing provider's stable merchant ID as `id` from `Connector.Test` so disconnecting and reconnecting the same merchant preserves its identity. This value must be a public account identifier, never a credential.
-
 CRM meeting and reply methods work on the connected account. In a workspace with multiple brands, assign the connection to a brand or explicitly share it with the brands it serves.
 
 An `AdCreator` draft includes the selected platform parent as `ad_group_id` for an ad or `campaign_id` for an ad group. Use those IDs in both `CheckDraft` and `CreateAds`.

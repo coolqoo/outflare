@@ -358,23 +358,11 @@ var queryCatalog = map[string]dataCatalogTable{
 			"brand_currency":     "The brand's currency, which brand_amount_minor is in.",
 			"source_id":          "The payment's id at its source, such as a Stripe charge id.",
 			"refund_of":          "For a refund or chargeback, the source id of the payment it takes back.",
-			"payment_id":         "For a linked refund or chargeback, joins to the original transactions.id.",
-			"reference_ids":      "IDs that identify the transaction across reporting sources.",
-			"payment_references": "Original payment references supplied on a refund or chargeback.",
-			"refund_ids":         "Formal IDs of a refund or chargeback, empty for a report that only has a message ID.",
-			"match_candidates":   "Possible matching transaction IDs for a report held for review.",
 			"description":        "What the payment was for, as the source describes it.",
 		},
 		Examples: []dataCatalogExample{
 			{"Revenue by month in the brand's currency", "select date_trunc('month', occurred_at) as month, sum(brand_amount_minor) / 100.0 as revenue from transactions where kind = 'payment' and status = 'succeeded' group by 1 order by 1"},
 			{"People whose first payment was this week", "select record_id, min(occurred_at) as first_paid from transactions where kind = 'payment' group by 1 having min(occurred_at) >= now() - interval '7 days'"},
-		},
-	},
-	"partner_conversions": {
-		Area: "partners",
-		Columns: map[string]string{
-			"payment_id":            "The linked payment in transactions.id.",
-			"refund_transaction_id": "For a ledger refund, the linked refund in transactions.id.",
 		},
 	},
 	"deals": {

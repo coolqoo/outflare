@@ -39,15 +39,13 @@ func MatchAdjustments(ctx context.Context, q conversions.Querier, ws string) (in
 				THEN round(x.value_micros::numeric * (p.amount_minor - rf.refunded) / p.amount_minor)::bigint END,
 			x.currency, f.occurred_at
 		FROM customer_events f
-		JOIN transactions p ON p.workspace_id = f.workspace_id AND p.brand_id = f.brand_id AND p.kind = 'payment'
-			AND billing_event_payment_matches(f,p)
+		JOIN transactions p ON p.brand_id = f.brand_id AND p.kind = 'payment' AND p.source_id = f.properties->>'payment_id'
 		CROSS JOIN LATERAL (SELECT COALESCE(sum(CASE WHEN (r.properties->>'amount_minor') ~ '^[0-9]+$' THEN (r.properties->>'amount_minor')::bigint END), 0) AS refunded
 			FROM customer_events r WHERE r.workspace_id = f.workspace_id AND r.brand_id = f.brand_id AND r.name = 'payment.refunded'
-			  AND billing_event_payment_matches(r,p) AND (r.occurred_at, r.id) <= (f.occurred_at, f.id)) rf
+			  AND r.properties->>'payment_id' = p.source_id AND (r.occurred_at, r.id) <= (f.occurred_at, f.id)) rf
 		JOIN customer_events o ON o.workspace_id = f.workspace_id AND o.brand_id = p.brand_id
-			AND (billing_event_payment_matches(o,p) OR o.properties->>'order_id' = p.source_id
-				OR o.properties->>'outflare_payment' IN ('payment:' || p.brand_id::text || ':' || p.source_id,
-					p.source || ':charge:' || p.source_id, p.source || ':charge:' || p.brand_id::text || ':' || p.source_id))
+			AND (o.properties->>'payment_id' = p.source_id OR o.properties->>'order_id' = p.source_id
+				OR o.properties->>'outflare_payment' IN ('payment:' || p.brand_id::text || ':' || p.source_id, p.source || ':charge:' || p.source_id))
 		JOIN ad_conversion_sends x ON x.event_row_id = o.id AND x.workspace_id = f.workspace_id AND x.status = 'sent'
 		WHERE f.name = 'payment.refunded' AND f.received_at > now() - interval '30 days'
 		  AND ($1 = '' OR f.workspace_id::text = $1)

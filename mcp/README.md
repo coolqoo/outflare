@@ -366,7 +366,6 @@ Read (always available):
 | `list_partner_activity` | One partner's history: status and payout detail changes, referrals, rewards approved or rejected, and payouts paid, each with who did it |
 | `list_partner_conversions`, `list_partner_referrals` | Leads, sales and refunds credited to partners, and each referred customer with how they were credited |
 | `list_partner_conversion_log` | Every conversion call from the last 30 days with what it sent, the answer and why it was or wasn't credited |
-| `list_workspace_refund_reviews` | Refund reports awaiting brand resolution |
 | `list_partner_leads`, `approve_partner_lead`, `reject_partner_lead` | Leads partners submitted on the portal, and taking or turning them down |
 | `list_partner_rewards`, `list_partner_payouts` | The reward ledger (cash, fees, actions, adjustments), each with its partner, customer, sale, rule, source and who decided it, and payouts |
 | `get_partner_reward_proof`, `export_partner_proofs` | Why a partner earned a reward: the click or visit, referral, customer, sale, rule, decision and payout, with what is missing and why; for one reward, one payout or one partner's rewards over a time range |
@@ -567,7 +566,6 @@ Write (left out when `OUTFLARE_MCP_READ_ONLY=1`):
 | `add_partner`, `update_partner`, `add_partner_promo_code`, `update_partner_promo_code` | Add a customer record as a partner, approve, suspend or move them, set their postback URL, and tie promo codes to them, or switch one off |
 | `log_partner_fee`, `adjust_partner_balance` | Log a fixed fee (an influencer's post) or correct what a partner is owed |
 | `report_partner_conversion` | Report a lead, sale or refund the way the workspace's backend does |
-| `report_workspace_partner_refund` | Report a refund before its brand is known |
 | `approve_partner_reward`, `reject_partner_reward`, `bulk_partner_rewards`, `fulfil_partner_reward` | Approve or reject a held reward, or many at once (by id, program or partner), or mark an action reward done |
 | `list_partner_flags`, `clear_partner_flag`, `confirm_partner_flag` | The partner fraud review queue: flagged conversions whose rewards wait, cleared (rewards go on) or confirmed (pending rewards rejected, optionally suspending the partner) |
 | `list_partner_import_sources` | The programs in the connected Tolt account, to pick one for an import (`suggested` is the one taken when none is named) |

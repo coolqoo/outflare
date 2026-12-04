@@ -272,16 +272,6 @@ export function registerPartnerTools(server: McpServer, gtm: MissionClient, work
   );
 
   server.registerTool(
-    "list_workspace_refund_reviews",
-    {
-      title: "List refund reports awaiting brand resolution",
-      inputSchema: page,
-      annotations: read,
-    },
-    (query) => call(() => gtm.GET("/v1/workspaces/{ws}/partner-refunds", { params: { path: path(), query } })),
-  );
-
-  server.registerTool(
     "list_partner_conversion_log",
     {
       title: "List inbound conversion calls",
@@ -659,28 +649,6 @@ export function registerPartnerTools(server: McpServer, gtm: MissionClient, work
   );
 
   server.registerTool(
-    "report_workspace_partner_refund",
-    {
-      title: "Report a partner refund before its brand is known",
-      description: "Use the buyer, payment references or program to identify the brand. Reports with ambiguous ownership await review.",
-      inputSchema: {
-        program: program.optional(),
-        refund_of: z.string().min(1).max(200),
-        external_id: z.string().min(1).max(200),
-        payment_references: z.array(z.string().min(1).max(200)).max(20).optional(),
-        record_id: id.optional(),
-        customer_id: z.string().max(200).optional(),
-        email: z.string().optional(),
-        amount_cents: z.number().int().min(0).optional(),
-        currency: z.string().length(3).optional(),
-        occurred_at: z.string().optional(),
-      },
-      annotations: write,
-    },
-    (body) => call(() => gtm.POST("/v1/workspaces/{ws}/partner-refunds", { params: { path: path() }, body: { ...body, type: "refund" } })),
-  );
-
-  server.registerTool(
     "report_partner_conversion",
     {
       title: "Report a sign-up, sale, refund or custom conversion",
@@ -702,7 +670,6 @@ export function registerPartnerTools(server: McpServer, gtm: MissionClient, work
         record_id: id.optional(),
         external_id: z.string().max(200).optional().describe("The charge or order id; makes a retry safe."),
         refund_of: z.string().max(200).optional().describe("Refunds: the sale's external_id."),
-        payment_references: z.array(z.string().min(1).max(200)).max(20).optional(),
         amount_cents: z.number().int().min(0).optional(),
         currency: z.string().length(3).optional(),
         product_id: z.string().max(200).optional(),

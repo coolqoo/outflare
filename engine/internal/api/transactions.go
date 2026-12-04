@@ -37,61 +37,48 @@ var (
 )
 
 type transactionView struct {
-	ID                string     `json:"id"`
-	BrandID           string     `json:"brand_id"`
-	RecordID          *string    `json:"record_id"`
-	Kind              string     `json:"kind"`
-	Status            string     `json:"status"`
-	AmountMinor       int64      `json:"amount_minor"`
-	Currency          string     `json:"currency"`
-	BrandAmountMinor  *int64     `json:"brand_amount_minor"`
-	BrandCurrency     string     `json:"brand_currency"`
-	ProductID         *string    `json:"product_id"`
-	Source            string     `json:"source"`
-	SourceID          string     `json:"source_id"`
-	RefundOf          *string    `json:"refund_of"`
-	PaymentID         *string    `json:"payment_id"`
-	ReferenceIDs      []string   `json:"reference_ids"`
-	PaymentReferences []string   `json:"payment_references"`
-	RefundIDs         []string   `json:"refund_ids"`
-	MatchCandidates   []string   `json:"match_candidates"`
-	Description       string     `json:"description"`
-	OccurredAt        time.Time  `json:"occurred_at"`
-	CreatedAt         time.Time  `json:"created_at"`
-	UpdatedAt         *time.Time `json:"updated_at"`
+	ID               string     `json:"id"`
+	BrandID          string     `json:"brand_id"`
+	RecordID         *string    `json:"record_id"`
+	Kind             string     `json:"kind"`
+	Status           string     `json:"status"`
+	AmountMinor      int64      `json:"amount_minor"`
+	Currency         string     `json:"currency"`
+	BrandAmountMinor *int64     `json:"brand_amount_minor"`
+	BrandCurrency    string     `json:"brand_currency"`
+	ProductID        *string    `json:"product_id"`
+	Source           string     `json:"source"`
+	SourceID         string     `json:"source_id"`
+	RefundOf         *string    `json:"refund_of"`
+	Description      string     `json:"description"`
+	OccurredAt       time.Time  `json:"occurred_at"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        *time.Time `json:"updated_at"`
 }
 
 const transactionColumns = `t.id::text, t.brand_id::text, t.record_id::text, t.kind, t.status, t.amount_minor, t.currency, t.brand_amount_minor,
-	t.brand_currency, t.product_id::text, t.source, t.source_id, t.refund_of, t.description, t.occurred_at, t.created_at, t.updated_at, t.payment_id::text, t.reference_ids, t.payment_references, t.refund_ids, t.match_candidates`
+	t.brand_currency, t.product_id::text, t.source, t.source_id, t.refund_of, t.description, t.occurred_at, t.created_at, t.updated_at`
 
 func scanTransaction(row pgx.Row) (transactionView, error) {
 	var v transactionView
 	err := row.Scan(&v.ID, &v.BrandID, &v.RecordID, &v.Kind, &v.Status, &v.AmountMinor, &v.Currency, &v.BrandAmountMinor,
-		&v.BrandCurrency, &v.ProductID, &v.Source, &v.SourceID, &v.RefundOf, &v.Description, &v.OccurredAt, &v.CreatedAt, &v.UpdatedAt, &v.PaymentID, &v.ReferenceIDs, &v.PaymentReferences, &v.RefundIDs, &v.MatchCandidates)
+		&v.BrandCurrency, &v.ProductID, &v.Source, &v.SourceID, &v.RefundOf, &v.Description, &v.OccurredAt, &v.CreatedAt, &v.UpdatedAt)
 	return v, err
 }
 
 // newTransaction is a transaction to save: from the API or a billing sync.
 type newTransaction struct {
-	RecordID          string
-	Kind              string
-	Status            string
-	AmountMinor       int64
-	Currency          string
-	ProductID         string
-	Source            string
-	SourceID          string
-	MerchantReference string
-	RefundOf          string
-	PaymentID         string
-	ReferenceIDs      []string
-	PaymentReferences []string
-	RefundIDs         []string
-	MatchCandidates   []string
-	SkipRefundID      string
-	BillingProperties map[string]any
-	Description       string
-	OccurredAt        time.Time
+	RecordID    string
+	Kind        string
+	Status      string
+	AmountMinor int64
+	Currency    string
+	ProductID   string
+	Source      string
+	SourceID    string
+	RefundOf    string
+	Description string
+	OccurredAt  time.Time
 }
 
 // brandAmount converts minor units of currency to the brand's currency at
@@ -159,15 +146,13 @@ func saveTransaction(ctx context.Context, tx pgx.Tx, p *principal, ws, brand str
 	err = tx.QueryRow(ctx, `
 		WITH old AS (SELECT id, status FROM transactions WHERE brand_id = $2 AND source = $9 AND source_id = $10)
 		INSERT INTO transactions (workspace_id, brand_id, record_id, kind, status, amount_minor, currency, brand_amount_minor, brand_currency,
-			product_id, source, source_id, refund_of, description, occurred_at, payment_id, reference_ids, payment_references, refund_ids, match_candidates)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $15, $11, $9, $10, $12, $13, $14, NULLIF($16,'')::uuid, $17, $18, $19, $20)
-		ON CONFLICT (brand_id, source, source_id) DO UPDATE SET
-			status = CASE WHEN cardinality(transactions.match_candidates)=0 THEN EXCLUDED.status ELSE transactions.status END,
-			updated_at = CASE WHEN cardinality(transactions.match_candidates)=0 AND transactions.status <> EXCLUDED.status THEN now() ELSE transactions.updated_at END
+			product_id, source, source_id, refund_of, description, occurred_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $15, $11, $9, $10, $12, $13, $14)
+		ON CONFLICT (brand_id, source, source_id) DO UPDATE SET status = EXCLUDED.status,
+			updated_at = CASE WHEN transactions.status <> EXCLUDED.status THEN now() ELSE transactions.updated_at END
 		RETURNING id::text, COALESCE((SELECT status FROM old), ''), NOT EXISTS (SELECT 1 FROM old)`,
 		ws, brand, nullIfEmpty(in.RecordID), in.Kind, in.Status, in.AmountMinor, in.Currency, converted,
-		in.Source, in.SourceID, nullIfEmpty(in.ProductID), nullIfEmpty(in.RefundOf), in.Description, in.OccurredAt, brandCurrency, in.PaymentID,
-		references(in.SourceID, in.ReferenceIDs), references(in.RefundOf, in.PaymentReferences), references("", in.RefundIDs), references("", in.MatchCandidates)).
+		in.Source, in.SourceID, nullIfEmpty(in.ProductID), nullIfEmpty(in.RefundOf), in.Description, in.OccurredAt, brandCurrency).
 		Scan(&id, &oldStatus, &created)
 	if err != nil {
 		return transactionView{}, false, err
@@ -190,20 +175,82 @@ func saveTransaction(ctx context.Context, tx pgx.Tx, p *principal, ws, brand str
 	return v, created, err
 }
 
+// addTransaction saves a transaction from the API (or a partner
+// conversion reported to it) and counts it as a payment once. The same
+// payment already in from an order event or a billing connector is that
+// one (merged): it isn't added or counted again. The caller holds
+// lockTransaction for n.
+func addTransaction(ctx context.Context, tx pgx.Tx, p *principal, ws, brand string, n newTransaction) (v transactionView, created, merged bool, err error) {
+	// A refund may name its payment by any id the sender has for it
+	// (findPayment); it is kept as that payment's source_id, so it comes
+	// off the right payment.
+	if n.RefundOf != "" {
+		paid, found, err := findPayment(ctx, tx, ws, brand, n.RefundOf)
+		if err != nil {
+			return v, false, false, err
+		}
+		if found {
+			n.RefundOf = paid.sourceID
+		}
+	}
+	// The same refund already in from an Order Refunded event is that one.
+	if n.Kind == "refund" || n.Kind == "chargeback" {
+		known, err := sameRefund(ctx, tx, brand, n.Source, n.SourceID, n.RefundOf, n.AmountMinor, n.Currency, n.OccurredAt)
+		if err != nil {
+			return v, false, false, err
+		}
+		if known != "" {
+			v, err = scanTransaction(tx.QueryRow(ctx, `SELECT `+transactionColumns+` FROM transactions t WHERE t.id = $1`, known))
+			return v, false, true, err
+		}
+	}
+	if n.Kind == "payment" {
+		known, found, err := samePayment(ctx, tx, brand, n.Source, n.SourceID, n.RecordID, n.AmountMinor, n.Currency, n.OccurredAt)
+		if err != nil {
+			return v, false, false, err
+		}
+		if found {
+			if err := paymentMerged(ctx, tx, p, ws, brand, n.Source, n.SourceID, n.AmountMinor, n.Currency, n.OccurredAt, known); err != nil {
+				return v, false, false, err
+			}
+			if n.RecordID != "" && known.recordID == nil {
+				if _, err := tx.Exec(ctx, `UPDATE transactions SET record_id = $2, updated_at = now() WHERE id = $1`, known.id, n.RecordID); err != nil {
+					return v, false, false, err
+				}
+			}
+			if v, err = scanTransaction(tx.QueryRow(ctx, `SELECT `+transactionColumns+` FROM transactions t WHERE t.id = $1`, known.id)); err != nil {
+				return v, false, false, err
+			}
+			if known.source == "api" || known.source == orderSource {
+				_, err = countPayment(ctx, tx, ws, v)
+			}
+			return v, false, true, err
+		}
+	}
+	if v, created, err = saveTransaction(ctx, tx, p, ws, brand, n); err != nil {
+		return v, false, false, err
+	}
+	if !created {
+		if err := paymentResent(ctx, tx, p, ws, v, n.OccurredAt); err != nil {
+			return v, false, false, err
+		}
+	}
+	_, err = countPayment(ctx, tx, ws, v)
+	return v, created, false, err
+}
+
 type transactionInput struct {
-	RecordID          *string    `json:"record_id"`
-	UserID            *string    `json:"user_id"`
-	Kind              string     `json:"kind"`
-	Status            *string    `json:"status"`
-	AmountMinor       *int64     `json:"amount_minor"`
-	Currency          string     `json:"currency"`
-	Product           *string    `json:"product"`
-	SourceID          string     `json:"source_id"`
-	RefundOf          *string    `json:"refund_of"`
-	ReferenceIDs      []string   `json:"reference_ids"`
-	PaymentReferences []string   `json:"payment_references"`
-	Description       *string    `json:"description"`
-	OccurredAt        *time.Time `json:"occurred_at"`
+	RecordID    *string    `json:"record_id"`
+	UserID      *string    `json:"user_id"`
+	Kind        string     `json:"kind"`
+	Status      *string    `json:"status"`
+	AmountMinor *int64     `json:"amount_minor"`
+	Currency    string     `json:"currency"`
+	Product     *string    `json:"product"`
+	SourceID    string     `json:"source_id"`
+	RefundOf    *string    `json:"refund_of"`
+	Description *string    `json:"description"`
+	OccurredAt  *time.Time `json:"occurred_at"`
 }
 
 // createTransaction adds one transaction from the API. Sending the same
@@ -228,10 +275,6 @@ func (s *Server) createTransaction(w http.ResponseWriter, r *http.Request) {
 		problem = "currency is a three-letter ISO 4217 code, such as USD"
 	case n.SourceID == "" || len(n.SourceID) > 200:
 		problem = "source_id is your id for the transaction, 1 to 200 characters: sending it again never adds it twice"
-	case !validPaymentReferences(in.ReferenceIDs) || !validPaymentReferences(in.PaymentReferences):
-		problem = "reference_ids and payment_references take up to 20 IDs of 1 to 200 characters"
-	case len(in.PaymentReferences) > 0 && n.Kind != "refund" && n.Kind != "chargeback":
-		problem = "payment_references are for a refund or chargeback"
 	case in.Status != nil && !slices.Contains(transactionStatuses, *in.Status):
 		problem = "status is succeeded, pending, failed or reversed"
 	case in.Description != nil && len(*in.Description) > 500:
@@ -244,7 +287,6 @@ func (s *Server) createTransaction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n.AmountMinor = *in.AmountMinor
-	n.ReferenceIDs, n.PaymentReferences = in.ReferenceIDs, in.PaymentReferences
 	if in.Status != nil {
 		n.Status = *in.Status
 	}
@@ -260,13 +302,15 @@ func (s *Server) createTransaction(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	var v transactionView
 	var created, merged bool
-	var conflict bool
 	base := n
 	err := s.retryTx(ctx, "create_transaction", func(tx pgx.Tx) error {
 		// Each try starts again: a person found or made by a try that was
 		// rolled back isn't there.
 		n = base
 		v, created, merged = transactionView{}, false, false
+		if err := lockTransaction(ctx, tx, a.Brand, n.Kind, n.SourceID); err != nil {
+			return err
+		}
 		if in.RecordID != nil && *in.RecordID != "" {
 			var id string
 			if err := tx.QueryRow(ctx, `SELECT id::text FROM records WHERE workspace_id = $1 AND id = $2 AND merged_into IS NULL AND deleted_at IS NULL
@@ -296,17 +340,8 @@ func (s *Server) createTransaction(w http.ResponseWriter, r *http.Request) {
 		}
 		var err error
 		v, created, merged, err = addTransaction(ctx, tx, &a.principal, a.WorkspaceID, a.Brand, n)
-		conflict = errors.Is(err, errPaymentReferencesConflict)
-		if conflict {
-			return nil
-		}
 		return err
 	})
-	if err == nil && conflict {
-		metrics.TransactionSaved("api", "invalid", time.Since(start))
-		writeError(w, r, http.StatusBadRequest, "invalid_request", errPaymentReferencesConflict.Error())
-		return
-	}
 	outcome := "created"
 	switch {
 	case merged:

@@ -15,7 +15,6 @@ import (
 
 	"github.com/outflareai/outflare/engine/internal/auth"
 	"github.com/outflareai/outflare/engine/internal/connectors"
-	"github.com/outflareai/outflare/engine/internal/connectors/plugins"
 	"github.com/outflareai/outflare/engine/internal/partners"
 	"github.com/outflareai/outflare/engine/internal/utm"
 )
@@ -61,8 +60,6 @@ func (s *Server) routesPartners(mux *http.ServeMux) {
 	s.twinRoute(mux, "POST", "partners/{id}/adjustments", s.inBrand, manage, s.addPartnerAdjustment)
 
 	s.twinRoute(mux, "POST", "partner-conversions", s.inWorkspace, conv, s.createPartnerConversion)
-	mux.HandleFunc("POST /v1/workspaces/{ws}/partner-refunds", s.inWorkspace(conv, s.reportWorkspaceRefund))
-	mux.HandleFunc("GET /v1/workspaces/{ws}/partner-refunds", s.inWorkspace(read, s.listWorkspaceRefundReviews))
 	s.twinRoute(mux, "GET", "partner-conversions", s.inBrand, read, s.listPartnerConversions)
 	s.twinRoute(mux, "GET", "partner-conversion-log", s.inBrand, read, s.listPartnerConversionLog)
 	s.twinRoute(mux, "GET", "partner-referrals", s.inBrand, read, s.listPartnerReferrals)
@@ -476,26 +473,15 @@ func cleanList(in *[]string) []string {
 }
 
 // checkSalesSource reports whether src is "" or a payment connector.
-func (s *Server) checkSalesSource(ctx context.Context, ws string, src *string) error {
+func (s *Server) checkSalesSource(src *string) error {
 	if src == nil || *src == "" || *src == salesFromTransactions {
 		return nil
 	}
-	if s.integrations != nil && plugins.IsID(*src) {
-		p, err := plugins.Get(ctx, s.pool, ws, *src)
-		if err != nil && !errors.Is(err, plugins.ErrNotFound) {
-			return err
-		}
-		implementers := connectors.PluginImplementers("PaymentReader")
-		if err == nil && slices.Contains(p.Capabilities, connectors.CapPayments) &&
-			slices.ContainsFunc(p.Interfaces, func(name string) bool { return slices.Contains(implementers, name) }) {
-			return nil
-		}
-	} else if s.integrations != nil && s.integrations.Registry != nil {
-		if d, ok := s.integrations.Registry.Definition(*src); ok && d.Has(connectors.CapPayments) {
-			return nil
-		}
+	d, ok := s.integrations.Registry.Definition(*src)
+	if !ok || !slices.Contains(d.Capabilities, connectors.CapPayments) {
+		return errInvalid("sales_source is a billing connector's id, such as stripe, transactions for the brand's payments sent to Outflare, or \"\" for none")
 	}
-	return errInvalid("sales_source is a billing connector's id, such as stripe, transactions for the brand's payments sent to Outflare, or \"\" for none")
+	return nil
 }
 
 // cleanURL checks an optional page address; "" clears it.
@@ -531,7 +517,7 @@ func (s *Server) createPartnerProgram(w http.ResponseWriter, r *http.Request) {
 	if s.allocError(w, r, in.check()) {
 		return
 	}
-	if s.allocError(w, r, s.checkSalesSource(r.Context(), a.WorkspaceID, in.SalesSource)) {
+	if s.allocError(w, r, s.checkSalesSource(in.SalesSource)) {
 		return
 	}
 	name := strings.TrimSpace(*in.Name)
@@ -700,7 +686,7 @@ func (s *Server) updatePartnerProgram(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if s.allocError(w, r, in.check()) || s.allocError(w, r, s.checkSalesSource(r.Context(), a.WorkspaceID, in.SalesSource)) {
+	if s.allocError(w, r, in.check()) || s.allocError(w, r, s.checkSalesSource(in.SalesSource)) {
 		return
 	}
 	var name *string

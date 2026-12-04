@@ -768,7 +768,7 @@ func (s *Server) addPartnerPromoCode(w http.ResponseWriter, r *http.Request) {
 // promo codes: its sales source's, else any connected one that can.
 func (s *Server) promoCodeConnection(ctx context.Context, ws, program string) (*string, error) {
 	var ids []string
-	for _, d := range s.integrations.WorkspaceDefinitions(ctx, ws) {
+	for _, d := range s.integrations.Registry.All() {
 		if slices.Contains(d.Capabilities, connectors.CapPromoCodes) {
 			ids = append(ids, d.ID)
 		}
