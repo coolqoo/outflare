@@ -53,6 +53,8 @@ type transactionView struct {
 	PaymentID         *string    `json:"payment_id"`
 	ReferenceIDs      []string   `json:"reference_ids"`
 	PaymentReferences []string   `json:"payment_references"`
+	RefundIDs         []string   `json:"refund_ids"`
+	MatchCandidates   []string   `json:"match_candidates"`
 	Description       string     `json:"description"`
 	OccurredAt        time.Time  `json:"occurred_at"`
 	CreatedAt         time.Time  `json:"created_at"`
@@ -60,12 +62,12 @@ type transactionView struct {
 }
 
 const transactionColumns = `t.id::text, t.brand_id::text, t.record_id::text, t.kind, t.status, t.amount_minor, t.currency, t.brand_amount_minor,
-	t.brand_currency, t.product_id::text, t.source, t.source_id, t.refund_of, t.description, t.occurred_at, t.created_at, t.updated_at, t.payment_id::text, t.reference_ids, t.payment_references`
+	t.brand_currency, t.product_id::text, t.source, t.source_id, t.refund_of, t.description, t.occurred_at, t.created_at, t.updated_at, t.payment_id::text, t.reference_ids, t.payment_references, t.refund_ids, t.match_candidates`
 
 func scanTransaction(row pgx.Row) (transactionView, error) {
 	var v transactionView
 	err := row.Scan(&v.ID, &v.BrandID, &v.RecordID, &v.Kind, &v.Status, &v.AmountMinor, &v.Currency, &v.BrandAmountMinor,
-		&v.BrandCurrency, &v.ProductID, &v.Source, &v.SourceID, &v.RefundOf, &v.Description, &v.OccurredAt, &v.CreatedAt, &v.UpdatedAt, &v.PaymentID, &v.ReferenceIDs, &v.PaymentReferences)
+		&v.BrandCurrency, &v.ProductID, &v.Source, &v.SourceID, &v.RefundOf, &v.Description, &v.OccurredAt, &v.CreatedAt, &v.UpdatedAt, &v.PaymentID, &v.ReferenceIDs, &v.PaymentReferences, &v.RefundIDs, &v.MatchCandidates)
 	return v, err
 }
 
@@ -84,7 +86,9 @@ type newTransaction struct {
 	PaymentID         string
 	ReferenceIDs      []string
 	PaymentReferences []string
-	GuessRefund       bool
+	RefundIDs         []string
+	MatchCandidates   []string
+	SkipRefundID      string
 	BillingProperties map[string]any
 	Description       string
 	OccurredAt        time.Time
@@ -155,13 +159,15 @@ func saveTransaction(ctx context.Context, tx pgx.Tx, p *principal, ws, brand str
 	err = tx.QueryRow(ctx, `
 		WITH old AS (SELECT id, status FROM transactions WHERE brand_id = $2 AND source = $9 AND source_id = $10)
 		INSERT INTO transactions (workspace_id, brand_id, record_id, kind, status, amount_minor, currency, brand_amount_minor, brand_currency,
-			product_id, source, source_id, refund_of, description, occurred_at, payment_id, reference_ids, payment_references)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $15, $11, $9, $10, $12, $13, $14, NULLIF($16,'')::uuid, $17, $18)
-		ON CONFLICT (brand_id, source, source_id) DO UPDATE SET status = EXCLUDED.status,
-			updated_at = CASE WHEN transactions.status <> EXCLUDED.status THEN now() ELSE transactions.updated_at END
+			product_id, source, source_id, refund_of, description, occurred_at, payment_id, reference_ids, payment_references, refund_ids, match_candidates)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $15, $11, $9, $10, $12, $13, $14, NULLIF($16,'')::uuid, $17, $18, $19, $20)
+		ON CONFLICT (brand_id, source, source_id) DO UPDATE SET
+			status = CASE WHEN cardinality(transactions.match_candidates)=0 THEN EXCLUDED.status ELSE transactions.status END,
+			updated_at = CASE WHEN cardinality(transactions.match_candidates)=0 AND transactions.status <> EXCLUDED.status THEN now() ELSE transactions.updated_at END
 		RETURNING id::text, COALESCE((SELECT status FROM old), ''), NOT EXISTS (SELECT 1 FROM old)`,
 		ws, brand, nullIfEmpty(in.RecordID), in.Kind, in.Status, in.AmountMinor, in.Currency, converted,
-		in.Source, in.SourceID, nullIfEmpty(in.ProductID), nullIfEmpty(in.RefundOf), in.Description, in.OccurredAt, brandCurrency, in.PaymentID, references(in.SourceID, in.ReferenceIDs), references(in.RefundOf, in.PaymentReferences)).
+		in.Source, in.SourceID, nullIfEmpty(in.ProductID), nullIfEmpty(in.RefundOf), in.Description, in.OccurredAt, brandCurrency, in.PaymentID,
+		references(in.SourceID, in.ReferenceIDs), references(in.RefundOf, in.PaymentReferences), references("", in.RefundIDs), references("", in.MatchCandidates)).
 		Scan(&id, &oldStatus, &created)
 	if err != nil {
 		return transactionView{}, false, err

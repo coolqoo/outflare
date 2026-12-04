@@ -30831,6 +30831,7 @@ export interface paths {
          *     the one with a person, else the first), takes the other's person when it has none, and counts once; the
          *     other goes to Recently deleted for 7 days. No partner commission is taken back. Sends transaction.deleted
          *     and transaction.merged for each.
+         *     Supply both IDs to resolve a report in match_reviews by matching it to one of its candidates.
          */
         post: operations["mergeBrandDuplicatePayments"];
         delete?: never;
@@ -37764,6 +37765,30 @@ export interface paths {
          *     checked too.
          */
         post: operations["receiveEmailEvents"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{ws}/partner-refunds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The workspace ID, or its slug (its name in web app URLs). IDs never change; a slug can, so store IDs. */
+                ws: components["parameters"]["Workspace"];
+            };
+            cookie?: never;
+        };
+        /** List partner refund reports awaiting brand resolution */
+        get: operations["listWorkspaceRefundReviews"];
+        put?: never;
+        /**
+         * Report a partner refund before its brand is known
+         * @description Outflare resolves the brand from the buyer, payment references or a named program. Ambiguous or conflicting ownership returns payment_review and keeps the report for review.
+         */
+        post: operations["reportWorkspacePartnerRefund"];
         delete?: never;
         options?: never;
         head?: never;
@@ -50112,7 +50137,7 @@ export interface components {
         PartnerConversionResult: {
             credited: boolean;
             /** @enum {string} */
-            reason?: "no_partner" | "partner_inactive" | "program_inactive" | "self_referral" | "sale_not_found" | "currency" | "lead_expired" | "country_blocked" | "before_credits_from";
+            reason?: "no_partner" | "partner_inactive" | "program_inactive" | "self_referral" | "sale_not_found" | "currency" | "lead_expired" | "country_blocked" | "before_credits_from" | "payment_review";
             /** @description Already recorded with this external_id (or, for a lead, already a lead). */
             duplicate: boolean;
             /** Format: uuid */
@@ -71698,6 +71723,11 @@ export interface components {
             checks: components["schemas"]["DeveloperSetupCheck"][];
             /** @description Refunds and chargebacks (from the API or Order Refunded events) whose payment Outflare doesn't have, newest first, at most 50. */
             unmatched_refunds: components["schemas"]["Transaction"][];
+            /** @description Reports held for review with the transactions they could match, newest first, at most 50. */
+            match_reviews?: {
+                report: components["schemas"]["Transaction"];
+                candidates: components["schemas"]["Transaction"][];
+            }[];
         };
         DeveloperSetupCheck: {
             /** @enum {string} */
@@ -72667,6 +72697,10 @@ export interface components {
             reference_ids?: string[];
             /** @description The payment references reported with a refund or chargeback. */
             payment_references?: string[];
+            /** @description The formal IDs of a refund. An empty list on a refund means it was reported without one. */
+            refund_ids?: string[];
+            /** @description Existing transactions that could match a report held for review. */
+            match_candidates?: string[];
             description: string;
             /** Format: date-time */
             occurred_at: string;
@@ -130513,7 +130547,22 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": {
+                    /**
+                     * Format: uuid
+                     * @description The report waiting for a match.
+                     */
+                    report_id?: string;
+                    /**
+                     * Format: uuid
+                     * @description The transaction that already accounts for this money.
+                     */
+                    candidate_id?: string;
+                };
+            };
+        };
         responses: {
             /** @description How many extra copies were removed. */
             200: {
@@ -130522,12 +130571,13 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
-                        /** @description How many extra copies went to Recently deleted. */
+                        /** @description How many extra copies were resolved. */
                         merged: number;
                     };
                 };
             };
             202: components["responses"]["MissionHeld"];
+            400: components["responses"]["Error"];
             404: components["responses"]["Error"];
             default: components["responses"]["Error"];
         };
@@ -142268,6 +142318,91 @@ export interface operations {
             };
             400: components["responses"]["Error"];
             404: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    listWorkspaceRefundReviews: {
+        parameters: {
+            query?: {
+                limit?: number;
+                /**
+                 * @description next_cursor from the previous page, unchanged. Every paged list takes it, so one loop pages them all:
+                 *     call, then call again with cursor=next_cursor until next_cursor is null. Cursors are opaque; don't build them.
+                 */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: never;
+            path: {
+                /** @description The workspace ID, or its slug (its name in web app URLs). IDs never change; a slug can, so store IDs. */
+                ws: components["parameters"]["Workspace"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Logged workspace refund reports whose brand needs review. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["PartnerConversionLogEntry"][];
+                        next_cursor: components["schemas"]["NextCursor"];
+                    };
+                };
+            };
+            400: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    reportWorkspacePartnerRefund: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Makes the write safe to retry. A repeat with the same key from the same caller within 24 hours gets the first
+                 *     answer back (with `Idempotent-Replayed: true`) instead of running again. The same key for a different request
+                 *     is refused with 422 `idempotency_key_reused`; while the first is still running, 409 `idempotency_in_progress`.
+                 *     Use a new random key, such as a UUID, for each distinct write.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /** @description The workspace ID, or its slug (its name in web app URLs). IDs never change; a slug can, so store IDs. */
+                ws: components["parameters"]["Workspace"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PartnerConversionInput"] & {
+                    /** @constant */
+                    type?: "refund";
+                };
+            };
+        };
+        responses: {
+            /** @description The refund was an earlier report, awaits its sale or needs review. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PartnerConversionResult"];
+                };
+            };
+            /** @description The refund reversed a credited partner sale. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PartnerConversionResult"];
+                };
+            };
+            202: components["responses"]["MissionHeld"];
+            400: components["responses"]["Error"];
             default: components["responses"]["Error"];
         };
     };

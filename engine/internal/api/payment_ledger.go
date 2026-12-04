@@ -7,11 +7,10 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/outflareai/outflare/engine/internal/connectors/plugins"
 )
 
 var errPaymentReferencesConflict = errors.New("payment references identify several payments. Use the full source_id")
+var errPaymentNeedsReview = errors.New("payment report is awaiting review")
 
 type paymentReferenceConflict struct {
 	brand  string
@@ -29,6 +28,28 @@ func references(id string, more []string) []string {
 		}
 	}
 	return refs
+}
+
+type ledgerBuyer struct{ id, brand string }
+
+// Reported money uses the buyer's verified user ID or existing record before
+// choosing a workspace's default brand.
+func ledgerReportBuyers(ctx context.Context, tx pgx.Tx, ws, preferred, recordID, userID, email string, allowed []string) ([]ledgerBuyer, error) {
+	rows, err := tx.Query(ctx, `SELECT r.id::text,COALESCE(r.brand_id::text,'') FROM records r
+		WHERE r.workspace_id=$1 AND r.merged_into IS NULL AND r.deleted_at IS NULL
+		AND ($5::text[] IS NULL OR r.brand_id::text=ANY($5))
+		AND (r.id=NULLIF($2,'')::uuid OR ($2='' AND EXISTS (
+			SELECT 1 FROM record_identities i WHERE i.workspace_id=r.workspace_id AND i.record_id=r.id
+			AND i.valid_to IS NULL AND ((i.namespace='user_id' AND i.verified AND i.value=$3) OR (i.namespace='email' AND i.value=$4)))))
+		ORDER BY (r.brand_id::text=$6) DESC NULLS LAST,r.id LIMIT 2`,
+		ws, recordID, userID, strings.ToLower(strings.TrimSpace(email)), allowed, preferred)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (ledgerBuyer, error) {
+		var o ledgerBuyer
+		return o, row.Scan(&o.id, &o.brand)
+	})
 }
 
 func validPaymentReferences(refs []string) bool {
@@ -74,23 +95,49 @@ func resolveLedgerPayment(ctx context.Context, tx pgx.Tx, ws, brand, buyer strin
 	if guess == nil || buyer == "" {
 		return v, nil
 	}
-	_, _, scoped := pluginChargeID(guess.SourceID)
-	if scoped && !plugins.IsID(guess.Source) {
-		return v, nil
-	}
-	v, err := scanTransaction(tx.QueryRow(ctx, `SELECT `+transactionColumns+` FROM transactions t
+	return guessLedgerPayment(ctx, tx, ws, brand, buyer, refs, *guess)
+}
+
+type ambiguousLedgerMatch struct{ candidates []string }
+
+func (e *ambiguousLedgerMatch) Error() string { return "several transactions match this report" }
+
+func guessLedgerPayment(ctx context.Context, tx pgx.Tx, ws, brand, buyer string, refs []string, guess newTransaction) (transactionView, error) {
+	rows, err := tx.Query(ctx, `SELECT `+transactionColumns+` FROM transactions t
 		WHERE t.workspace_id=$1 AND t.brand_id=$2 AND t.kind='payment' AND t.record_id=$3
-		AND t.source<>$4 AND t.amount_minor=$5 AND t.currency=$6
+		AND t.source<>$4 AND t.amount_minor=$5 AND t.currency=$6 AND cardinality(t.match_candidates)=0
 		AND t.occurred_at BETWEEN $7::timestamptz-$8::interval AND $7::timestamptz+$8::interval
 		AND NOT EXISTS (SELECT 1 FROM unnest(t.copies) c WHERE starts_with(c,$4 || ':'))
 		AND (NOT $9 OR NOT EXISTS (SELECT 1 FROM unnest(t.reference_ids || ARRAY[t.source_id]) r
 			WHERE plugin_payment_namespace(r) IS NOT NULL))
-		ORDER BY abs(extract(epoch FROM t.occurred_at-$7::timestamptz)),t.id LIMIT 1`,
-		ws, brand, buyer, guess.Source, guess.AmountMinor, guess.Currency, guess.OccurredAt, paymentWindow.String(), scoped))
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = nil
+		ORDER BY t.occurred_at,t.id LIMIT 50`,
+		ws, brand, buyer, guess.Source, guess.AmountMinor, guess.Currency, guess.OccurredAt, paymentWindow.String(), hasMerchantReference(refs))
+	if err != nil {
+		return transactionView{}, err
 	}
-	return v, err
+	return uniqueLedgerMatch(rows)
+}
+
+func hasMerchantReference(refs []string) bool {
+	return slices.ContainsFunc(refs, func(ref string) bool {
+		_, _, qualified := pluginChargeID(ref)
+		return qualified
+	})
+}
+
+func uniqueLedgerMatch(rows pgx.Rows) (transactionView, error) {
+	matches, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (transactionView, error) { return scanTransaction(row) })
+	if err != nil || len(matches) == 0 {
+		return transactionView{}, err
+	}
+	if len(matches) == 1 {
+		return matches[0], nil
+	}
+	ids := make([]string, len(matches))
+	for i, match := range matches {
+		ids[i] = match.ID
+	}
+	return transactionView{}, &ambiguousLedgerMatch{ids}
 }
 
 func ledgerConflict(ctx context.Context, tx pgx.Tx, p *principal, ws, brand string, n newTransaction) error {
@@ -114,6 +161,13 @@ func addTransaction(ctx context.Context, tx pgx.Tx, p *principal, ws, brand stri
 	}
 	n.ReferenceIDs = references(n.SourceID, n.ReferenceIDs)
 	n.PaymentReferences = references(n.RefundOf, n.PaymentReferences)
+	v, err = scanTransaction(tx.QueryRow(ctx, `SELECT `+transactionColumns+` FROM transactions t
+		WHERE t.workspace_id=$1 AND t.brand_id=$2 AND t.source=$3 AND t.source_id=$4 AND cardinality(t.match_candidates)>0`,
+		ws, brand, n.Source, n.SourceID))
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return
+	}
+	err = nil
 
 	switch n.Kind {
 	case "payment":
@@ -156,9 +210,11 @@ func addTransaction(ctx context.Context, tx pgx.Tx, p *principal, ws, brand stri
 					return
 				}
 			}
-			v, err = resolveLedgerPayment(ctx, tx, ws, brand, n.RecordID, nil, &n)
-			if err != nil {
-				return
+			if n.RecordID != "" {
+				v, err = guessLedgerPayment(ctx, tx, ws, brand, n.RecordID, n.ReferenceIDs, n)
+				if !holdAmbiguousReport(&n, err) && err != nil {
+					return
+				}
 			}
 		}
 		if v.ID != "" {
@@ -173,16 +229,29 @@ func addTransaction(ctx context.Context, tx pgx.Tx, p *principal, ws, brand stri
 			}
 		}
 	case "refund", "chargeback":
+		if n.RefundIDs == nil {
+			n.RefundIDs = n.ReferenceIDs
+		}
 		v, err = resolveLedgerRefund(ctx, tx, p, ws, brand, &n)
-		if err != nil {
+		if !holdAmbiguousReport(&n, err) && err != nil {
 			return
 		}
 		merged = v.ID != "" && (v.Source != n.Source || v.SourceID != n.SourceID)
+		if merged {
+			if err = addCopy(ctx, tx, v.ID, n.Source, n.SourceID); err != nil {
+				return
+			}
+		}
 	}
 	if v.ID == "" {
 		v, created, err = saveTransaction(ctx, tx, p, ws, brand, n)
 		if err != nil {
 			return
+		}
+		if created && len(n.MatchCandidates) > 0 {
+			if err = auditLedgerReview(ctx, tx, p, ws, brand, v.ID, n.MatchCandidates); err != nil {
+				return
+			}
 		}
 		if !created {
 			if err = paymentResent(ctx, tx, p, ws, v, n.OccurredAt); err != nil {
@@ -223,9 +292,23 @@ func addTransaction(ctx context.Context, tx pgx.Tx, p *principal, ws, brand stri
 	return
 }
 
+func holdAmbiguousReport(n *newTransaction, err error) bool {
+	var conflict *ambiguousLedgerMatch
+	if !errors.As(err, &conflict) {
+		return false
+	}
+	n.Status, n.MatchCandidates = "pending", conflict.candidates
+	return true
+}
+
+func auditLedgerReview(ctx context.Context, tx pgx.Tx, p *principal, ws, brand, report string, candidates []string) error {
+	return record(ctx, tx, p, ws, "transaction.reference_conflict", "transaction", report,
+		map[string]any{"brand_id": brand, "reason": "ambiguous_match", "match_candidates": candidates})
+}
+
 func updateLedgerTransaction(ctx context.Context, tx pgx.Tx, p *principal, ws, brand string, v transactionView, n newTransaction) (transactionView, error) {
 	status := v.Status
-	if v.Source == n.Source && v.SourceID == n.SourceID || n.Status == "succeeded" {
+	if len(v.MatchCandidates) == 0 && (v.Source == n.Source && v.SourceID == n.SourceID || n.Status == "succeeded") {
 		status = n.Status
 	}
 	updated, err := scanTransaction(tx.QueryRow(ctx, `UPDATE transactions t SET
@@ -234,9 +317,10 @@ func updateLedgerTransaction(ctx context.Context, tx pgx.Tx, p *principal, ws, b
 		record_id=COALESCE(t.record_id,NULLIF($6,'')::uuid), product_id=COALESCE(t.product_id,NULLIF($7,'')::uuid),
 		payment_id=COALESCE(t.payment_id,NULLIF($8,'')::uuid),
 		refund_of=CASE WHEN t.payment_id IS NULL AND $8<>'' THEN $9 ELSE t.refund_of END,
-		status=$10,updated_at=CASE WHEN t.status<>$10 THEN now() ELSE t.updated_at END
+		status=$10,refund_ids=ARRAY(SELECT DISTINCT r FROM unnest(t.refund_ids || $11::text[]) r),
+		updated_at=CASE WHEN t.status<>$10 THEN now() ELSE t.updated_at END
 		WHERE t.workspace_id=$1 AND t.brand_id=$2 AND t.id=$3 RETURNING `+transactionColumns,
-		ws, brand, v.ID, n.ReferenceIDs, n.PaymentReferences, n.RecordID, n.ProductID, n.PaymentID, n.RefundOf, status))
+		ws, brand, v.ID, n.ReferenceIDs, n.PaymentReferences, n.RecordID, n.ProductID, n.PaymentID, n.RefundOf, status, references("", n.RefundIDs)))
 	if err != nil {
 		return updated, err
 	}
@@ -278,31 +362,54 @@ func resolveLedgerRefund(ctx context.Context, tx pgx.Tx, p *principal, ws, brand
 	} else {
 		n.PaymentID = ""
 	}
+	// A delivery can replay the same source ID. Formal refund IDs can also be
+	// shared across sources, but only for the same payment.
 	v, err = scanTransaction(tx.QueryRow(ctx, `SELECT `+transactionColumns+` FROM transactions t
-		WHERE t.workspace_id=$1 AND t.brand_id=$2 AND t.kind IN ('refund','chargeback') AND (
-			(t.source=$3 AND t.source_id=$4)
-			OR (t.source<>$3 AND t.source_id=ANY($5) AND NOT starts_with(t.source,'plugin_')
-				AND (t.payment_id=NULLIF($6,'')::uuid OR $6='' AND t.payment_references && $7))
-			OR (t.source<>$3 AND t.payment_id=NULLIF($6,'')::uuid AND t.reference_ids && $5
-				AND (NOT starts_with($3,'plugin_') OR NOT starts_with(t.source,'plugin_')))
-			OR (t.source<>$3 AND $8 AND t.payment_id=NULLIF($6,'')::uuid AND t.amount_minor=$9 AND t.currency=$10
-				AND t.occurred_at BETWEEN $11::timestamptz-$12::interval AND $11::timestamptz+$12::interval))
-		ORDER BY (t.source=$3 AND t.source_id=$4) DESC,t.created_at,t.id LIMIT 1`,
-		ws, brand, n.Source, n.SourceID, n.ReferenceIDs, n.PaymentID, n.PaymentReferences, n.GuessRefund, n.AmountMinor,
-		n.Currency, n.OccurredAt, paymentWindow.String()))
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = nil
+		WHERE t.workspace_id=$1 AND t.brand_id=$2 AND t.source=$3 AND t.source_id=$4 AND t.kind=$5
+		AND t.id::text<>$6`, ws, brand, n.Source, n.SourceID, n.Kind, n.SkipRefundID))
+	if err == nil {
+		if v.PaymentID != nil && n.PaymentID != "" && *v.PaymentID != n.PaymentID {
+			return v, ledgerConflict(ctx, tx, p, ws, brand, *n)
+		}
+		return v, nil
 	}
-	if err == nil && v.PaymentID != nil && n.PaymentID != "" && *v.PaymentID != n.PaymentID {
-		err = ledgerConflict(ctx, tx, p, ws, brand, *n)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return v, err
 	}
-	return v, err
+	rows, err := tx.Query(ctx, `SELECT `+transactionColumns+` FROM transactions t
+		WHERE t.workspace_id=$1 AND t.brand_id=$2 AND t.kind=$3 AND t.id::text<>$4 AND cardinality(t.match_candidates)=0
+		AND t.refund_ids && $5 AND (t.payment_id=NULLIF($6,'')::uuid OR
+			(t.payment_id IS NULL AND t.payment_references && $7 AND NOT EXISTS (
+				SELECT 1 FROM unnest(t.payment_references) a CROSS JOIN unnest($7::text[]) b
+				WHERE plugin_payment_namespace(a)<>plugin_payment_namespace(b))))
+		ORDER BY t.created_at,t.id LIMIT 50`, ws, brand, n.Kind, n.SkipRefundID, n.RefundIDs, n.PaymentID, n.PaymentReferences)
+	if err != nil {
+		return v, err
+	}
+	v, err = uniqueLedgerMatch(rows)
+	if err != nil || v.ID != "" || n.PaymentID == "" {
+		return v, err
+	}
+	rows, err = tx.Query(ctx, `SELECT `+transactionColumns+` FROM transactions t
+		WHERE t.workspace_id=$1 AND t.brand_id=$2 AND t.kind=$3 AND t.id::text<>$4 AND cardinality(t.match_candidates)=0
+		AND t.payment_id=$5 AND (t.source<>$6 OR EXISTS (
+			SELECT 1 FROM unnest(t.copies) c WHERE split_part(c,':',1)<>$6))
+		AND (cardinality(t.refund_ids)=0 OR cardinality($7::text[])=0)
+		AND t.amount_minor=$8 AND t.currency=$9
+		AND t.occurred_at BETWEEN $10::timestamptz-$11::interval AND $10::timestamptz+$11::interval
+		ORDER BY t.created_at,t.id LIMIT 50`, ws, brand, n.Kind, n.SkipRefundID,
+		n.PaymentID, n.Source, n.RefundIDs, n.AmountMinor, n.Currency, n.OccurredAt, paymentWindow.String())
+	if err != nil {
+		return v, err
+	}
+	return uniqueLedgerMatch(rows)
 }
 
 func countWaitingRefunds(ctx context.Context, tx pgx.Tx, ws string, paid transactionView) error {
 	rows, err := tx.Query(ctx, `SELECT `+transactionColumns+` FROM transactions t
 		WHERE t.workspace_id=$1 AND t.brand_id=$2 AND t.kind IN ('refund','chargeback') AND t.status='succeeded'
-		AND (t.payment_id=$3 OR t.payment_id IS NULL AND t.payment_references && $4)`,
+		AND (t.payment_id=$3 OR t.payment_id IS NULL AND t.payment_references && $4)
+		ORDER BY cardinality(t.refund_ids)>0 DESC,t.created_at,t.id`,
 		ws, paid.BrandID, paid.ID, references(paid.ID, references(paid.SourceID, paid.ReferenceIDs)))
 	if err != nil {
 		return err
@@ -320,6 +427,30 @@ func countWaitingRefunds(ctx context.Context, tx pgx.Tx, ws string, paid transac
 			if err != nil {
 				return err
 			}
+			report := newTransaction{Kind: refund.Kind, Status: refund.Status, Source: refund.Source, SourceID: refund.SourceID,
+				RecordID: deref(refund.RecordID), PaymentID: paid.ID, RefundOf: paid.SourceID, AmountMinor: refund.AmountMinor,
+				Currency: refund.Currency, OccurredAt: refund.OccurredAt, ReferenceIDs: refund.ReferenceIDs,
+				PaymentReferences: refund.PaymentReferences, RefundIDs: refund.RefundIDs, SkipRefundID: refund.ID}
+			match, err := resolveLedgerRefund(ctx, tx, nil, ws, paid.BrandID, &report)
+			if holdAmbiguousReport(&report, err) {
+				if _, err := tx.Exec(ctx, `UPDATE transactions SET status='pending',match_candidates=$4
+					WHERE workspace_id=$1 AND brand_id=$2 AND id=$3`, ws, paid.BrandID, refund.ID, report.MatchCandidates); err != nil {
+					return err
+				}
+				if err := auditLedgerReview(ctx, tx, nil, ws, paid.BrandID, refund.ID, report.MatchCandidates); err != nil {
+					return err
+				}
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if match.ID != "" && match.PaymentID != nil {
+				if err := mergeLedgerReport(ctx, tx, nil, ws, paid.BrandID, refund, match); err != nil {
+					return err
+				}
+				continue
+			}
 		}
 		if refund.PaymentID == nil || refund.RecordID == nil {
 			var err error
@@ -335,4 +466,40 @@ func countWaitingRefunds(ctx context.Context, tx pgx.Tx, ws string, paid transac
 		}
 	}
 	return nil
+}
+
+// A saved report can become a duplicate when its parent arrives, or after a
+// person selects one of the proposed matches. Keep its references on the
+// original transaction, which has already accounted for the money.
+func mergeLedgerReport(ctx context.Context, tx pgx.Tx, p *principal, ws, brand string, report, keeper transactionView) error {
+	if report.Kind == "payment" {
+		if err := paymentMerged(ctx, tx, p, ws, brand, report.Source, report.SourceID, report.AmountMinor, report.Currency, report.OccurredAt,
+			knownPayment{id: keeper.ID, source: keeper.Source, sourceID: keeper.SourceID, amountMinor: keeper.AmountMinor,
+				currency: keeper.Currency, occurredAt: keeper.OccurredAt}); err != nil {
+			return err
+		}
+	} else if err := record(ctx, tx, p, ws, "transaction.merged", "transaction", keeper.ID,
+		map[string]any{"brand_id": brand, "kind": report.Kind, "source": report.Source, "source_id": report.SourceID,
+			"matched_by": "duplicate", "kept_source": keeper.Source, "kept_source_id": keeper.SourceID}); err != nil {
+		return err
+	}
+	if report.Kind != "payment" {
+		if err := addCopy(ctx, tx, keeper.ID, report.Source, report.SourceID); err != nil {
+			return err
+		}
+	}
+	if _, err := updateLedgerTransaction(ctx, tx, p, ws, brand, keeper, newTransaction{
+		Source: keeper.Source, SourceID: keeper.SourceID, Status: keeper.Status, RecordID: deref(report.RecordID),
+		ReferenceIDs: report.ReferenceIDs, PaymentReferences: report.PaymentReferences, RefundIDs: report.RefundIDs,
+	}); err != nil {
+		return err
+	}
+	if report.Kind != "payment" {
+		if _, err := tx.Exec(ctx, `UPDATE customer_events SET properties=jsonb_set(properties,'{outflare_refund}',to_jsonb($4::text))
+			WHERE workspace_id=$1 AND brand_id=$2 AND properties->>'outflare_refund'=$3`, ws, brand, report.ID, keeper.ID); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec(ctx, `DELETE FROM transactions WHERE workspace_id=$1 AND brand_id=$2 AND id=$3`, ws, brand, report.ID)
+	return err
 }

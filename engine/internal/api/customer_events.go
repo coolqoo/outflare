@@ -568,10 +568,44 @@ func (s *Server) ingestOne(ctx context.Context, tx pgx.Tx, a *access, c *catalog
 		}
 	}
 
-	// Who it is.
-	rec, err := s.resolvePerson(ctx, tx, a, c, brand, kind, userID, anonID, email, emailVerified, traits, res, totals)
-	if err != nil {
-		return err
+	// Workspace financial events can identify their brand through the buyer.
+	// Defer an ambiguous report before creating a buyer in the default brand.
+	held := false
+	refundReport := refundEvents[name] || name == evPaymentRefunded
+	if brand == nil && kind == "track" && source != siteSource && userID != "" &&
+		(orderEvents[name] || name == evPaymentSucceeded || refundReport) {
+		buyers, err := ledgerReportBuyers(ctx, tx, a.WorkspaceID, "", "", userID, "", a.Brands)
+		if err != nil {
+			return err
+		}
+		switch len(buyers) {
+		case 1:
+			if b := buyers[0].brand; b != "" {
+				brand = &b
+				c, err = loadCatalog(ctx, tx, a.WorkspaceID, b, false)
+				if err != nil {
+					return err
+				}
+			}
+		case 2:
+			held = true
+			name = "payment.reported"
+			if refundReport {
+				name = "payment.refund_reported"
+			}
+			if err := record(ctx, tx, &a.principal, a.WorkspaceID, "transaction.reference_conflict", "workspace", a.WorkspaceID,
+				map[string]any{"source": source, "source_id": messageID, "reason": "buyer_brand_conflict",
+					"payment_references": paymentEventReferences(props)}); err != nil {
+				return err
+			}
+		}
+	}
+	var rec *string
+	if !held {
+		rec, err = s.resolvePerson(ctx, tx, a, c, brand, kind, userID, anonID, email, emailVerified, traits, res, totals)
+		if err != nil {
+			return err
+		}
 	}
 	var account *string
 	if kind == "group" {
@@ -629,7 +663,7 @@ func (s *Server) ingestOne(ctx context.Context, tx pgx.Tx, a *access, c *catalog
 	// A completed order from the server is a payment, counted once with the
 	// same payment sent as a transaction (docs/transactions.md). Anyone can
 	// send a browser event, so one is never money.
-	if kind == "track" && orderEvents[name] && rec != nil && source != siteSource {
+	if kind == "track" && (orderEvents[name] || name == evPaymentSucceeded) && rec != nil && source != siteSource {
 		var pb string
 		if err := tx.QueryRow(ctx, `SELECT COALESCE($2::uuid, (SELECT r.brand_id FROM records r WHERE r.id = $3), outflare_first_brand($1))::text`,
 			a.WorkspaceID, brand, rec).Scan(&pb); err != nil {
@@ -637,13 +671,20 @@ func (s *Server) ingestOne(ctx context.Context, tx pgx.Tx, a *access, c *catalog
 		}
 		if pb != "" {
 			start := time.Now()
-			link, err := orderPayment(ctx, tx, a.WorkspaceID, pb, *rec, product, props, messageID, at)
+			book := orderPayment
+			if name == evPaymentSucceeded {
+				book = reportedPayment
+			}
+			link, err := book(ctx, tx, a.WorkspaceID, pb, *rec, product, props, messageID, at)
 			if err != nil {
 				metrics.TransactionSaved(orderSource, "error", time.Since(start))
 				return err
 			}
 			if link != "" {
 				props[paymentLink] = link
+				if name == evPaymentSucceeded {
+					name = "payment.reported"
+				}
 				metrics.TransactionSaved(orderSource, "counted", time.Since(start))
 			}
 		}

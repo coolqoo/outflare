@@ -565,24 +565,36 @@ func (r *paymentRun) historicalPayment(ctx context.Context, tx pgx.Tx, rec, id, 
 	t := newTransaction{Kind: "payment", Source: r.provider, SourceID: id, ReferenceIDs: references(id, []string{rawPayment}),
 		RecordID: rec, AmountMinor: amount, Currency: currency, OccurredAt: at, BillingProperties: props}
 	name, slot, kind, refs := evPaymentSucceeded, "charge", "sale", t.ReferenceIDs
+	guess := &t
 	if refundOf != "" {
 		name, slot, kind = evPaymentRefunded, "refund", "refund"
 		rawRefund, _ := props["refund_id"].(string)
 		t.Kind, t.RefundOf, t.ReferenceIDs = "refund", refundOf, references(id, []string{rawRefund})
 		t.PaymentReferences = references(refundOf, []string{rawPayment})
 		refs = t.PaymentReferences
+		guess = nil
 	}
-	paid, err := resolveLedgerPayment(ctx, tx, r.ws, r.brand, rec, refs, nil)
+	paid, err := resolveLedgerPayment(ctx, tx, r.ws, r.brand, rec, refs, guess)
 	if errors.Is(err, errPaymentReferencesConflict) {
 		if err = ledgerConflict(ctx, tx, nil, r.ws, r.brand, t); errors.Is(err, errPaymentReferencesConflict) {
 			err = nil
 		}
 		return err
 	}
-	if err != nil {
+	var ambiguous *ambiguousLedgerMatch
+	if err != nil && !errors.As(err, &ambiguous) {
 		return err
 	}
-	if paid.ID != "" {
+	var waiting bool
+	if paid.ID == "" && ambiguous == nil && t.Kind == "payment" {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transactions
+			WHERE workspace_id=$1 AND brand_id=$2 AND kind IN ('refund','chargeback') AND status='succeeded'
+			AND payment_id IS NULL AND (record_id IS NULL OR record_id=$3) AND payment_references && $4)`,
+			r.ws, r.brand, rec, refs).Scan(&waiting); err != nil {
+			return err
+		}
+	}
+	if paid.ID != "" || ambiguous != nil || waiting {
 		_, created, _, err := r.bookTransaction(ctx, tx, t)
 		if created && t.Kind == "refund" {
 			n.Refunds++

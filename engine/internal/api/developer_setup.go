@@ -42,9 +42,15 @@ type setupCheck struct {
 }
 
 type developerSetup struct {
-	BrandID          string            `json:"brand_id"`
-	Checks           []setupCheck      `json:"checks"`
-	UnmatchedRefunds []transactionView `json:"unmatched_refunds"`
+	BrandID          string              `json:"brand_id"`
+	Checks           []setupCheck        `json:"checks"`
+	UnmatchedRefunds []transactionView   `json:"unmatched_refunds"`
+	MatchReviews     []ledgerMatchReview `json:"match_reviews"`
+}
+
+type ledgerMatchReview struct {
+	Report     transactionView   `json:"report"`
+	Candidates []transactionView `json:"candidates"`
 }
 
 // setupFresh is how recent the last event must be for its check to be ok.
@@ -67,7 +73,7 @@ type setupQuerier interface {
 }
 
 func developerSetupFor(ctx context.Context, q setupQuerier, ws, brand string) (developerSetup, error) {
-	out := developerSetup{BrandID: brand, Checks: []setupCheck{}, UnmatchedRefunds: []transactionView{}}
+	out := developerSetup{BrandID: brand, Checks: []setupCheck{}, UnmatchedRefunds: []transactionView{}, MatchReviews: []ledgerMatchReview{}}
 	eventsURL := "POST /v1/brands/" + brand + "/events"
 	last := func(name string, server bool) (*time.Time, int, error) {
 		var at *time.Time
@@ -173,6 +179,7 @@ func developerSetupFor(ctx context.Context, q setupQuerier, ws, brand string) (d
 	// Refunds, and the ones whose payment isn't known.
 	rows, err := q.Query(ctx, `SELECT `+transactionColumns+` FROM transactions t
 		WHERE t.brand_id=$1 AND t.workspace_id=$2 AND t.kind IN ('refund','chargeback') AND t.payment_id IS NULL
+		AND cardinality(t.match_candidates)=0
 		ORDER BY t.occurred_at DESC, t.id LIMIT 50`, brand, ws)
 	if err != nil {
 		return out, err
@@ -187,6 +194,10 @@ func developerSetupFor(ctx context.Context, q setupQuerier, ws, brand string) (d
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	out.MatchReviews, err = ledgerMatchReviews(ctx, q, ws, brand)
+	if err != nil {
 		return out, err
 	}
 	var refAt *time.Time
@@ -255,6 +266,49 @@ func developerSetupFor(ctx context.Context, q setupQuerier, ws, brand string) (d
 		out.Checks = append(out.Checks, c)
 	}
 	return out, nil
+}
+
+func ledgerMatchReviews(ctx context.Context, q setupQuerier, ws, brand string) ([]ledgerMatchReview, error) {
+	rows, err := q.Query(ctx, `SELECT `+transactionColumns+` FROM transactions t
+		WHERE t.workspace_id=$1 AND t.brand_id=$2 AND cardinality(t.match_candidates)>0
+		ORDER BY t.created_at DESC,t.id LIMIT 50`, ws, brand)
+	if err != nil {
+		return nil, err
+	}
+	reports, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (transactionView, error) { return scanTransaction(row) })
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, report := range reports {
+		ids = append(ids, report.MatchCandidates...)
+	}
+	candidates := map[string]transactionView{}
+	if len(ids) > 0 {
+		rows, err = q.Query(ctx, `SELECT `+transactionColumns+` FROM transactions t
+			WHERE t.workspace_id=$1 AND t.brand_id=$2 AND t.id=ANY($3::uuid[])`, ws, brand, ids)
+		if err != nil {
+			return nil, err
+		}
+		matches, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (transactionView, error) { return scanTransaction(row) })
+		if err != nil {
+			return nil, err
+		}
+		for _, match := range matches {
+			candidates[match.ID] = match
+		}
+	}
+	reviews := make([]ledgerMatchReview, 0, len(reports))
+	for _, report := range reports {
+		review := ledgerMatchReview{Report: report, Candidates: []transactionView{}}
+		for _, id := range report.MatchCandidates {
+			if match, exists := candidates[id]; exists {
+				review.Candidates = append(review.Candidates, match)
+			}
+		}
+		reviews = append(reviews, review)
+	}
+	return reviews, nil
 }
 
 // paymentChecks adds the checks that payments sent from the brand's
@@ -477,7 +531,25 @@ func (s *Server) linkRefund(w http.ResponseWriter, r *http.Request) {
 func (s *Server) mergeDuplicatePayments(w http.ResponseWriter, r *http.Request) {
 	a := accessFrom(r.Context())
 	ctx := r.Context()
-	if !decodeOptional(w, r, &struct{}{}) {
+	var in struct {
+		ReportID    string `json:"report_id"`
+		CandidateID string `json:"candidate_id"`
+	}
+	if !decodeOptional(w, r, &in) {
+		return
+	}
+	if in.ReportID != "" || in.CandidateID != "" {
+		if !validUUID(in.ReportID) || !validUUID(in.CandidateID) || in.ReportID == in.CandidateID {
+			writeError(w, r, http.StatusBadRequest, "invalid_request", "report_id and candidate_id are two different Outflare transaction IDs")
+			return
+		}
+		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			return matchLedgerReport(ctx, tx, a, in.ReportID, in.CandidateID)
+		})
+		if s.allocError(w, r, err) {
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]int{"merged": 1})
 		return
 	}
 	start := time.Now()
@@ -522,6 +594,43 @@ func (s *Server) mergeDuplicatePayments(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"merged": merged})
+}
+
+func matchLedgerReport(ctx context.Context, tx pgx.Tx, a *access, reportID, candidateID string) error {
+	if err := lockPaymentLedger(ctx, tx, a.Brand); err != nil {
+		return err
+	}
+	report, err := scanTransaction(tx.QueryRow(ctx, `SELECT `+transactionColumns+` FROM transactions t
+		WHERE t.workspace_id=$1 AND t.brand_id=$2 AND t.id=$3 AND $4::text=ANY(t.match_candidates)`, a.WorkspaceID, a.Brand, reportID, candidateID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errNotFound
+	}
+	if err != nil {
+		return err
+	}
+	keeper, err := scanTransaction(tx.QueryRow(ctx, `SELECT `+transactionColumns+` FROM transactions t
+		WHERE t.workspace_id=$1 AND t.brand_id=$2 AND t.id=$3 AND t.kind=$4 AND cardinality(t.match_candidates)=0`,
+		a.WorkspaceID, a.Brand, candidateID, report.Kind))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if report.RecordID != nil && keeper.RecordID != nil && *report.RecordID != *keeper.RecordID {
+		return errInvalid("the report and candidate now belong to different customers")
+	}
+	if err := mergeLedgerReport(ctx, tx, &a.principal, a.WorkspaceID, a.Brand, report, keeper); err != nil {
+		return err
+	}
+	if keeper.Kind == "payment" && keeper.Status == "succeeded" && keeper.RecordID != nil {
+		keeper.ReferenceIDs = references(keeper.SourceID, append(keeper.ReferenceIDs, report.ReferenceIDs...))
+		if err := queuePaymentProviders(ctx, tx, a.WorkspaceID, keeper); err != nil {
+			return err
+		}
+		return countWaitingRefunds(ctx, tx, a.WorkspaceID, keeper)
+	}
+	return nil
 }
 
 // mergeDuplicate keeps one row of the payment or refund (class) with

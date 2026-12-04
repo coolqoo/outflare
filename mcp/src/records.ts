@@ -655,11 +655,14 @@ export function registerRecordTools(server: McpServer, gtm: MissionClient, works
       title: "Merge payments saved twice",
       description:
         "Keeps once each payment or refund the brand has twice, from an order event and a transaction with the same id (get_developer_setup's duplicates " +
-        "check counts them). The copy already counted stays, with its person; the other goes to Recently deleted for 7 days.",
-      inputSchema: { brand: brandRef },
+        "check counts them). Supply report_id and candidate_id from match_reviews to resolve an ambiguous report against one candidate.",
+      inputSchema: { brand: brandRef, report_id: id.optional(), candidate_id: id.optional() },
       annotations: write,
     },
-    ({ brand }) => call(() => onBrand(brand, (b) => gtm.POST("/v1/brands/{brand}/developer-setup/merge-duplicates", { params: { path: { brand: b } } }))),
+    ({ brand, report_id, candidate_id }) =>
+      call(() => onBrand(brand, (b) => gtm.POST("/v1/brands/{brand}/developer-setup/merge-duplicates", {
+        params: { path: { brand: b } }, body: report_id || candidate_id ? { report_id, candidate_id } : undefined,
+      }))),
   );
 
   server.registerTool(

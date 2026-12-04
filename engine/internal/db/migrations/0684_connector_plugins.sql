@@ -273,10 +273,18 @@ $$;
 ALTER TABLE transactions
     ADD COLUMN reference_ids text[] NOT NULL DEFAULT '{}',
     ADD COLUMN payment_references text[] NOT NULL DEFAULT '{}',
+    ADD COLUMN refund_ids text[] NOT NULL DEFAULT '{}',
+    ADD COLUMN match_candidates text[] NOT NULL DEFAULT '{}',
     ADD COLUMN payment_id uuid REFERENCES transactions(id) ON DELETE SET NULL;
 ALTER TABLE partner_conversions
     ADD COLUMN payment_id uuid REFERENCES transactions(id) ON DELETE SET NULL,
     ADD COLUMN refund_transaction_id uuid REFERENCES transactions(id) ON DELETE SET NULL;
+
+-- A workspace refund whose ownership is unresolved stays outside every brand
+-- until a later report establishes where it belongs.
+ALTER TABLE partner_conversion_log DROP CONSTRAINT partner_conversion_log_brand_required;
+ALTER TABLE partner_conversion_log ADD CONSTRAINT partner_conversion_log_brand_required
+    CHECK (brand_id IS NOT NULL OR (type='refund' AND reason='payment_review')) NOT VALID;
 
 UPDATE transactions t SET reference_ids=ARRAY(
     SELECT DISTINCT ref FROM (
@@ -290,6 +298,11 @@ UPDATE transactions t SET reference_ids=ARRAY(
               t.source || ':charge:' || t.source_id, t.source || ':charge:' || t.brand_id || ':' || t.source_id)
     ) refs WHERE btrim(ref)<>''
 ), payment_references=CASE WHEN t.refund_of IS NULL THEN '{}' ELSE ARRAY[t.refund_of] END;
+
+UPDATE transactions t SET refund_ids=t.reference_ids WHERE t.kind IN ('refund','chargeback')
+    AND NOT (t.source='events' AND EXISTS (SELECT 1 FROM customer_events e
+        WHERE e.workspace_id=t.workspace_id AND e.brand_id=t.brand_id AND e.properties->>'outflare_refund'=t.id::text
+        AND e.name IN ('order_refunded','payment.refund_reported') AND NULLIF(e.properties->>'refund_id','') IS NULL));
 
 CREATE INDEX transactions_reference_ids_idx ON transactions USING gin (reference_ids) WHERE kind='payment';
 CREATE INDEX transactions_waiting_payment_refs_idx ON transactions USING gin (payment_references)
@@ -306,7 +319,7 @@ CREATE FUNCTION payment_reference_hits(w uuid, b uuid, refs text[], buyer uuid) 
 LANGUAGE sql STABLE AS $$
     WITH qualified AS (SELECT array_agg(r) AS ids FROM unnest(refs) r WHERE plugin_payment_namespace(r) IS NOT NULL)
     SELECT t.id FROM transactions t CROSS JOIN qualified q
-    WHERE t.workspace_id=w AND t.brand_id=b AND t.kind='payment'
+    WHERE t.workspace_id=w AND t.brand_id=b AND t.kind='payment' AND cardinality(t.match_candidates)=0
       AND (buyer IS NULL OR t.record_id IS NULL OR t.record_id=buyer)
       AND (t.reference_ids && refs OR t.source_id=ANY(refs) OR t.id::text=ANY(refs)
           OR EXISTS (SELECT 1 FROM unnest(t.copies) c WHERE substring(c FROM strpos(c,':')+1)=ANY(refs))
@@ -352,7 +365,7 @@ UPDATE partner_conversions v SET refund_transaction_id=l.transaction_id FROM sin
 CREATE OR REPLACE VIEW query.transactions WITH (security_barrier) AS
 SELECT t.id, t.brand_id, t.record_id, t.kind, t.status, t.amount_minor, t.currency, t.brand_amount_minor, t.brand_currency,
     t.product_id, t.source, t.source_id, t.refund_of, t.description, t.occurred_at, t.created_at, t.updated_at,
-    t.payment_id, t.reference_ids, t.payment_references
+    t.payment_id, t.reference_ids, t.payment_references, t.refund_ids, t.match_candidates
 FROM transactions t JOIN query_scopes s ON s.pid=pg_backend_pid() AND t.workspace_id=s.workspace_id
 WHERE 'customers.read'=ANY(s.scopes) AND (s.brands IS NULL OR t.brand_id=ANY(s.brands))
     AND (s.brand IS NULL OR t.brand_id=s.brand);

@@ -361,6 +361,8 @@ var queryCatalog = map[string]dataCatalogTable{
 			"payment_id":         "For a linked refund or chargeback, joins to the original transactions.id.",
 			"reference_ids":      "IDs that identify the transaction across reporting sources.",
 			"payment_references": "Original payment references supplied on a refund or chargeback.",
+			"refund_ids":         "Formal IDs of a refund or chargeback, empty for a report that only has a message ID.",
+			"match_candidates":   "Possible matching transaction IDs for a report held for review.",
 			"description":        "What the payment was for, as the source describes it.",
 		},
 		Examples: []dataCatalogExample{

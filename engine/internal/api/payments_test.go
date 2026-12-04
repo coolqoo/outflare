@@ -15,7 +15,11 @@ import (
 // subscriptions, three payments (and one that failed), one refund, and
 // after the first sync two changes: Ann moves to the Team plan and part of
 // her first payment is refunded.
-func fakeStripe(t *testing.T) *httptest.Server {
+func fakeStripe(t *testing.T, firstChargeAmount ...int64) *httptest.Server {
+	firstAmount := int64(4900)
+	if len(firstChargeAmount) > 0 {
+		firstAmount = firstChargeAmount[0]
+	}
 	var mu sync.Mutex
 	price := func(id, product string, amount int64, interval string) map[string]any {
 		return map[string]any{"id": id, "product": product, "currency": "usd", "unit_amount": amount,
@@ -88,7 +92,7 @@ func fakeStripe(t *testing.T) *httptest.Server {
 					"status": status, "paid": status == "succeeded", "invoice": "in_" + id}
 			}
 			out = list([]any{
-				ch("ch_1", "cus_ann", "succeeded", 4900, 1767225600),
+				ch("ch_1", "cus_ann", "succeeded", firstAmount, 1767225600),
 				ch("ch_2", "cus_ann", "succeeded", 4900, 1769904000),
 				ch("ch_3", "cus_cy", "failed", 4900, 1769904000),
 				ch("ch_4", "cus_zed", "succeeded", 2500, 1769904000),
@@ -108,7 +112,7 @@ func fakeStripe(t *testing.T) *httptest.Server {
 				// Newest first, as Stripe lists them.
 				out = list([]any{
 					map[string]any{"id": "evt_3", "type": "charge.refunded", "created": 1772323200,
-						"data": map[string]any{"object": map[string]any{"id": "ch_1", "customer": "cus_ann", "status": "succeeded", "paid": true, "amount": 4900, "currency": "usd"}}},
+						"data": map[string]any{"object": map[string]any{"id": "ch_1", "customer": "cus_ann", "status": "succeeded", "paid": true, "amount": firstAmount, "currency": "usd"}}},
 					map[string]any{"id": "evt_2", "type": "customer.subscription.updated", "created": 1772323100,
 						"data": map[string]any{"object": sub("sub_ann", "cus_ann", "active", price("price_team", "prod_team", 9900, "month"))}},
 				}, false)

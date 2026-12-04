@@ -674,6 +674,9 @@ func (s *Server) deleteTransaction(w http.ResponseWriter, r *http.Request) {
 		if !validUUID(id) {
 			return errNotFound
 		}
+		if err := lockPaymentLedger(ctx, tx, a.Brand); err != nil {
+			return err
+		}
 		var kind, source string
 		var rec *string
 		if err := tx.QueryRow(ctx, `SELECT kind, source, record_id::text FROM transactions WHERE id = $1 AND workspace_id = $2 AND brand_id = $3 FOR UPDATE`,
@@ -695,6 +698,9 @@ func (s *Server) deleteTransaction(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		deletionID = d.id
+		if err := d.snapshotTransactionLinks(ctx, tx, id); err != nil {
+			return err
+		}
 		if _, err := d.move(ctx, tx, "transactions", `gone.record_id`, `t.workspace_id = $1 AND t.id = $2`, d.ws, id); err != nil {
 			return err
 		}
@@ -709,6 +715,47 @@ func (s *Server) deleteTransaction(w http.ResponseWriter, r *http.Request) {
 		return recordDeleted(ctx, tx, a, "transaction.deleted", "transaction", id, d, data)
 	})
 	s.writeDeletion(w, r, err, deletionID, "transaction")
+}
+
+func (d *deletion) snapshotTransactionLinks(ctx context.Context, tx pgx.Tx, target string) error {
+	_, err := tx.Exec(ctx, `INSERT INTO deleted_rows (deletion_id,workspace_id,brand_id,record_id,source_table,row_id,data)
+		SELECT $1::uuid,$2,$3,t.record_id,'transaction_payment_link',t.id::text,jsonb_build_object('payment_id',t.payment_id)
+		FROM transactions t WHERE t.workspace_id=$2 AND t.brand_id=$3 AND t.payment_id=$4
+		UNION ALL
+		SELECT $1,$2,$3,v.record_id,'partner_transaction_link',v.id::text,jsonb_strip_nulls(jsonb_build_object(
+			'payment_id',CASE WHEN v.payment_id=$4 THEN v.payment_id END,
+			'refund_transaction_id',CASE WHEN v.refund_transaction_id=$4 THEN v.refund_transaction_id END))
+		FROM partner_conversions v WHERE v.workspace_id=$2 AND v.brand_id=$3 AND (v.payment_id=$4 OR v.refund_transaction_id=$4)`,
+		d.id, d.ws, d.brand, target)
+	return err
+}
+
+// Restore only the links cleared by this deletion. Any later link takes
+// precedence. This is a relationship repair without financial side effects.
+func relinkTransaction(ctx context.Context, tx pgx.Tx, ws, brand, deletion, target string) error {
+	if _, err := tx.Exec(ctx, `UPDATE transactions r SET payment_id=p.id
+		FROM deleted_rows d JOIN transactions p ON p.id=$4 AND p.workspace_id=$2 AND p.brand_id=$3 AND p.kind='payment'
+		WHERE d.deletion_id=$1 AND d.workspace_id=$2 AND d.brand_id=$3 AND d.source_table='transaction_payment_link'
+		AND d.data->>'payment_id'=p.id::text AND r.workspace_id=$2 AND r.brand_id=$3 AND r.id::text=d.row_id
+		AND r.payment_id IS NULL AND r.kind IN ('refund','chargeback') AND (r.record_id IS NULL OR p.record_id IS NULL OR r.record_id=p.record_id)`,
+		deletion, ws, brand, target); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE partner_conversions v SET
+		payment_id=COALESCE(v.payment_id, CASE WHEN p.kind='payment' AND d.data->>'payment_id'=p.id::text
+			AND (v.type<>'sale' OR NOT EXISTS (SELECT 1 FROM partner_conversions s WHERE s.workspace_id=$2 AND s.brand_id=$3
+				AND s.program_id=v.program_id AND s.type='sale' AND s.payment_id=p.id)) THEN p.id END),
+		refund_transaction_id=COALESCE(v.refund_transaction_id, CASE WHEN p.kind IN ('refund','chargeback')
+			AND d.data->>'refund_transaction_id'=p.id::text AND NOT EXISTS (SELECT 1 FROM partner_conversions r
+				WHERE r.workspace_id=$2 AND r.brand_id=$3 AND r.program_id=v.program_id AND r.refund_transaction_id=p.id) THEN p.id END)
+		FROM deleted_rows d JOIN transactions p ON p.id=$4 AND p.workspace_id=$2 AND p.brand_id=$3
+		WHERE d.deletion_id=$1 AND d.workspace_id=$2 AND d.brand_id=$3 AND d.source_table='partner_transaction_link'
+		AND v.workspace_id=$2 AND v.brand_id=$3 AND v.id::text=d.row_id`, deletion, ws, brand, target); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `DELETE FROM deleted_rows WHERE deletion_id=$1 AND workspace_id=$2 AND brand_id=$3
+		AND source_table IN ('transaction_payment_link','partner_transaction_link')`, deletion, ws, brand)
+	return err
 }
 
 // quietKey marks a context whose field changes tell no rule or journey.
@@ -861,9 +908,19 @@ func (s *Server) restoreDeletion(w http.ResponseWriter, r *http.Request) {
 		case expired:
 			return errDeletionExpired
 		}
+		if kind == deletedTransaction {
+			if err := lockPaymentLedger(ctx, tx, a.Brand); err != nil {
+				return err
+			}
+		}
 		res, failed, err := restoreRows(ctx, tx, a, id, kind, target, rec)
 		if err != nil {
 			return err
+		}
+		if kind == deletedTransaction && res["transactions"] > 0 {
+			if err := relinkTransaction(ctx, tx, a.WorkspaceID, a.Brand, id, target); err != nil {
+				return err
+			}
 		}
 		total := 0
 		for _, n := range res {

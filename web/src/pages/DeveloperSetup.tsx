@@ -74,6 +74,15 @@ function SetupFor({ brand, canManage }: { brand: string; canManage: boolean }) {
           ))}
         </ul>
       </Card>
+      {!!setup.match_reviews?.length && (
+        <Card title="Payment and refund matches" description="Choose the transaction that already accounts for each report. These reports are held while you review them.">
+          <ul className="divide-y">
+            {setup.match_reviews.map(({ report, candidates }) => (
+              <MatchReview key={report.id} brand={brand} report={report} candidates={candidates} canManage={canManage} onLinked={load} />
+            ))}
+          </ul>
+        </Card>
+      )}
       {setup.unmatched_refunds.length > 0 && (
         <Card
           title="Refunds to match"
@@ -87,6 +96,34 @@ function SetupFor({ brand, canManage }: { brand: string; canManage: boolean }) {
         </Card>
       )}
     </div>
+  );
+}
+
+function MatchReview({ brand, report, candidates, canManage, onLinked }: { brand: string; report: Transaction; candidates: Transaction[]; canManage: boolean; onLinked: () => void }) {
+  const [busy, setBusy] = useState(false);
+  async function link(candidate_id: string) {
+    setBusy(true);
+    const { error } = await api.POST("/v1/brands/{brand}/developer-setup/merge-duplicates", {
+      params: { path: { brand } },
+      body: { report_id: report.id, candidate_id },
+    });
+    setBusy(false);
+    if (error) return toast(errorMessage(error), "error");
+    toast("Report matched.");
+    onLinked();
+  }
+  return (
+    <li className="space-y-2 py-3">
+      <p className="text-[13px] font-medium">{report.source_id} · {report.kind} · {stamp(report.occurred_at)}</p>
+      <ul className="space-y-1">
+        {candidates.map((candidate) => (
+          <li key={candidate.id} className="flex items-center gap-2 text-[12px] text-muted-foreground">
+            <span className="min-w-0 flex-1 break-words">{candidate.source_id} · {candidate.source} · {stamp(candidate.occurred_at)}</span>
+            {canManage && <Button disabled={busy} onClick={() => link(candidate.id)}>Match</Button>}
+          </li>
+        ))}
+      </ul>
+    </li>
   );
 }
 

@@ -61,6 +61,8 @@ func (s *Server) routesPartners(mux *http.ServeMux) {
 	s.twinRoute(mux, "POST", "partners/{id}/adjustments", s.inBrand, manage, s.addPartnerAdjustment)
 
 	s.twinRoute(mux, "POST", "partner-conversions", s.inWorkspace, conv, s.createPartnerConversion)
+	mux.HandleFunc("POST /v1/workspaces/{ws}/partner-refunds", s.inWorkspace(conv, s.reportWorkspaceRefund))
+	mux.HandleFunc("GET /v1/workspaces/{ws}/partner-refunds", s.inWorkspace(read, s.listWorkspaceRefundReviews))
 	s.twinRoute(mux, "GET", "partner-conversions", s.inBrand, read, s.listPartnerConversions)
 	s.twinRoute(mux, "GET", "partner-conversion-log", s.inBrand, read, s.listPartnerConversionLog)
 	s.twinRoute(mux, "GET", "partner-referrals", s.inBrand, read, s.listPartnerReferrals)

@@ -210,6 +210,8 @@ func countPaymentWithProperties(ctx context.Context, tx pgx.Tx, ws string, t tra
 		props["payment_source_id"] = t.SourceID
 	}
 	maps.Copy(props, supplied)
+	props["payment_transaction_id"], props["transaction_id"] = paymentID, t.ID
+	props["amount_minor"], props["currency"], props["source"] = t.AmountMinor, t.Currency, t.Source
 	mid := paymentMessageID(t.BrandID, t.Source, t.Kind, t.SourceID)
 	source := "transactions"
 	if t.Source != "api" && t.Source != orderSource {
@@ -413,12 +415,8 @@ func orderRefund(ctx context.Context, tx pgx.Tx, ws, brand, rec string, props ma
 	if !ok {
 		amount, cur = payment.AmountMinor, currency
 	}
-	key, _ := props["refund_id"].(string)
-	key = strings.TrimSpace(key)
-	guess := key == "" || len(key) > 200
-	if guess {
-		key = messageID
-	}
+	formal := orderReference(props["refund_id"])
+	key := orderKey(references(formal, nil), messageID)
 	if key == "" {
 		if err := tx.QueryRow(ctx, `SELECT 'event:' || gen_random_uuid()::text`).Scan(&key); err != nil {
 			return "", err
@@ -426,7 +424,7 @@ func orderRefund(ctx context.Context, tx pgx.Tx, ws, brand, rec string, props ma
 	}
 	t, _, _, err := addTransaction(ctx, tx, nil, ws, brand, newTransaction{Kind: "refund", Source: orderSource, SourceID: key,
 		Status: "succeeded", RecordID: rec, AmountMinor: amount, Currency: cur, OccurredAt: at, Description: "Order Refunded",
-		RefundOf: orderKey(refs, ""), PaymentReferences: refs, GuessRefund: guess})
+		RefundOf: orderKey(refs, ""), PaymentReferences: refs, RefundIDs: references(formal, nil)})
 	if errors.Is(err, errTransactionDeleted) {
 		return "", nil
 	}
@@ -436,11 +434,9 @@ func orderRefund(ctx context.Context, tx pgx.Tx, ws, brand, rec string, props ma
 // Server reports using the billing event name also book a ledger refund.
 // Keep legacy, timeline-only payments on their original reporting path.
 func reportedPaymentRefund(ctx context.Context, tx pgx.Tx, ws, brand, rec string, props map[string]any, messageID string, at time.Time) (string, error) {
-	id, _ := props["refund_id"].(string)
+	id := orderReference(props["refund_id"])
 	ids := references(id, []string{messageID})
-	paymentID, _ := props["payment_id"].(string)
-	sourceID, _ := props["payment_source_id"].(string)
-	refs := references(sourceID, []string{paymentID})
+	refs := paymentEventReferences(props)
 	amount, _ := props["amount_minor"].(float64)
 	if len(ids) == 0 || len(refs) == 0 || amount <= 0 || amount >= math.MaxInt64 || math.Trunc(amount) != amount {
 		return "", nil
@@ -456,10 +452,12 @@ func reportedPaymentRefund(ctx context.Context, tx pgx.Tx, ws, brand, rec string
 	currency = strings.ToUpper(strings.TrimSpace(currency))
 	if paid.ID == "" && err == nil {
 		var historical bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM customer_events e
+		if err := tx.QueryRow(ctx, `SELECT count(DISTINCT billing_event_payment_key(e))=1 FROM customer_events e
 			WHERE e.workspace_id=$1 AND e.brand_id=$2 AND e.record_id=$3 AND e.name='payment.succeeded'
-			AND (billing_event_payment_key(e)=ANY($4) OR e.properties->>'payment_id'=ANY($4)))`,
-			ws, brand, rec, refs).Scan(&historical); err != nil || historical {
+			AND EXISTS (SELECT 1 FROM unnest($4::text[]) r WHERE
+				(billing_event_payment_key(e)=r AND (NOT $5 OR plugin_payment_namespace(r) IS NOT NULL))
+				OR (NOT $5 AND e.properties->>'payment_id'=r))`,
+			ws, brand, rec, refs, hasMerchantReference(refs)).Scan(&historical); err != nil || historical {
 			return "", err
 		}
 	}
@@ -473,6 +471,39 @@ func reportedPaymentRefund(ctx context.Context, tx pgx.Tx, ws, brand, rec string
 	}
 	v, _, _, err := addTransaction(ctx, tx, nil, ws, brand, newTransaction{Kind: "refund", Status: "succeeded", Source: orderSource,
 		SourceID: ids[0], ReferenceIDs: ids, RecordID: rec, Currency: currency, AmountMinor: int64(amount), OccurredAt: at,
-		RefundOf: refs[0], PaymentID: paid.ID, PaymentReferences: refs, Description: "Payment refunded"})
+		RefundOf: refs[0], PaymentID: paid.ID, PaymentReferences: refs, RefundIDs: references(id, nil), Description: "Payment refunded"})
 	return v.ID, err
+}
+
+func paymentEventReferences(props map[string]any) []string {
+	return references(orderReference(props["payment_source_id"]), orderReferences(props))
+}
+
+// A server that sends financial events directly can supply the same payment
+// identity as an order or transaction. The original delivery stays in the
+// timeline, and the ledger owns the event that affects revenue.
+func reportedPayment(ctx context.Context, tx pgx.Tx, ws, brand, rec string, product *string, props map[string]any, messageID string, at time.Time) (string, error) {
+	refs := paymentEventReferences(props)
+	amount, _ := props["amount_minor"].(float64)
+	if len(refs) == 0 || amount <= 0 || amount >= math.MaxInt64 || math.Trunc(amount) != amount {
+		return "", nil
+	}
+	currency, _ := props["currency"].(string)
+	currency = strings.ToUpper(strings.TrimSpace(currency))
+	if !currencyCode.MatchString(currency) {
+		if err := tx.QueryRow(ctx, `SELECT currency FROM brands WHERE workspace_id=$1 AND id=$2`, ws, brand).Scan(&currency); err != nil {
+			return "", err
+		}
+	}
+	t, _, _, err := addTransaction(ctx, tx, nil, ws, brand, newTransaction{Kind: "payment", Source: orderSource,
+		SourceID: refs[0], RecordID: rec, ProductID: deref(product), AmountMinor: int64(amount), Currency: currency, OccurredAt: at,
+		Status: "succeeded", Description: "Payment succeeded", ReferenceIDs: references(messageID, refs),
+		MerchantReference: orderReference(props["payment_id"]), BillingProperties: props})
+	if errors.Is(err, errTransactionDeleted) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return ledgerPaymentMessageID(ctx, tx, ws, t)
 }

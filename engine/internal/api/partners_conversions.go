@@ -261,6 +261,9 @@ func (c *conversionRun) transaction(ctx context.Context, rec string, amount *int
 	if err != nil && !errors.Is(err, errTransactionDeleted) {
 		return false, err
 	}
+	if len(kept.MatchCandidates) > 0 {
+		return true, errPaymentNeedsReview
+	}
 	if in.Type == "sale" && kept.ID != "" {
 		c.in.AmountCents, c.in.Currency = &kept.AmountMinor, kept.Currency
 		c.salePaymentID = kept.ID
@@ -377,16 +380,15 @@ type conversionResult struct {
 	Credited bool `json:"credited"`
 	// Reason says why it wasn't credited: no_partner, partner_inactive,
 	// program_inactive, self_referral, sale_not_found, currency,
-	// lead_expired, country_blocked or before_credits_from.
+	// lead_expired, country_blocked, before_credits_from or payment_review.
 	Reason     string                 `json:"reason,omitempty"`
 	Duplicate  bool                   `json:"duplicate"`
 	PartnerID  *string                `json:"partner_id"`
 	ReferralID *string                `json:"referral_id"`
 	Conversion *partnerConversionView `json:"conversion"`
 	Rewards    []partnerRewardView    `json:"rewards"`
-	// For the conversion log: the customer's record and the program the
-	// call was judged in, when known.
-	recordID, programID string
+	// For the conversion log: the resolved customer, program and brand.
+	recordID, programID, brandID string
 }
 
 // membershipRow is what crediting needs to know about a partner.
@@ -459,10 +461,15 @@ func (s *Server) recordPartnerConversion(ctx context.Context, ws string, p *prin
 				return err
 			}
 		}
+		run := c.leadOrSale
 		if in.Type == "refund" {
-			return c.refund(ctx)
+			run = c.refund
 		}
-		err := c.leadOrSale(ctx)
+		err := run(ctx)
+		if errors.Is(err, errPaymentNeedsReview) {
+			c.res.Reason = "payment_review"
+			return nil
+		}
 		if errors.Is(err, errPaymentReferencesConflict) {
 			conflict = err
 			return nil
@@ -1127,12 +1134,23 @@ func rewardData(ctx context.Context, tx pgx.Tx, m *membershipRow, side, kind, re
 // reversal entry, so the workspace's system can take back what it gave.
 func (c *conversionRun) refund(ctx context.Context) error {
 	in, tx := c.in, c.tx
+	reported := c.source == "api" || c.source == "postback"
+	refs := references(in.RefundOf, references(in.linkedPaymentID, in.PaymentReferences))
+	byPaymentReference := reported && (len(in.PaymentReferences) > 0 || hasMerchantReference(refs))
+	if reported {
+		brand, buyer, err := c.reportedRefundScope(ctx)
+		if err != nil || brand == "" {
+			return err
+		}
+		c.brand, c.res.brandID, in.RecordID, c.res.recordID = brand, brand, buyer, buyer
+	}
 	var sale partnerConversionView
 	var err error = pgx.ErrNoRows
-	if in.paymentID == "" {
+	if in.paymentID == "" && !byPaymentReference {
 		sale, err = scanPartnerConversion(tx.QueryRow(ctx, partnerConversionSelect+`
 			WHERE v.workspace_id=$1 AND v.type='sale' AND v.external_id=$2 AND ($3='' OR v.program_id=NULLIF($3,'')::uuid)
-			AND ($4='' OR v.brand_id=NULLIF($4,'')::uuid) ORDER BY v.created_at DESC LIMIT 1 FOR UPDATE OF v`, c.ws, in.RefundOf, c.program, c.brand))
+			AND ($4='' OR v.brand_id=NULLIF($4,'')::uuid) AND ($5='' OR v.record_id=NULLIF($5,'')::uuid)
+			ORDER BY v.created_at DESC LIMIT 1 FOR UPDATE OF v`, c.ws, in.RefundOf, c.program, c.brand, in.RecordID))
 	}
 	if errors.Is(err, pgx.ErrNoRows) && in.paymentID == "" {
 		brand, brandErr := c.refundBrand(ctx)
@@ -1140,7 +1158,7 @@ func (c *conversionRun) refund(ctx context.Context) error {
 			return brandErr
 		}
 		if brand != "" {
-			paid, resolveErr := resolveLedgerPayment(ctx, tx, c.ws, brand, in.RecordID, references(in.RefundOf, references(in.linkedPaymentID, in.PaymentReferences)), nil)
+			paid, resolveErr := resolveLedgerPayment(ctx, tx, c.ws, brand, in.RecordID, refs, nil)
 			if resolveErr != nil && !errors.Is(resolveErr, errPaymentReferencesConflict) {
 				return resolveErr
 			}
@@ -1153,7 +1171,7 @@ func (c *conversionRun) refund(ctx context.Context) error {
 			AND ($3='' OR v.program_id=NULLIF($3,'')::uuid) AND ($4='' OR v.brand_id=NULLIF($4,'')::uuid)
 			ORDER BY v.created_at DESC LIMIT 1 FOR UPDATE OF v`, c.ws, in.paymentID, c.program, c.brand))
 	}
-	if errors.Is(err, pgx.ErrNoRows) && in.paymentID == "" {
+	if errors.Is(err, pgx.ErrNoRows) && in.paymentID == "" && !byPaymentReference {
 		id, aliasErr := c.pluginConversionAlias(ctx, "sale", c.program, in.RecordID, "", in.RefundOf)
 		if aliasErr != nil {
 			return aliasErr
@@ -1166,7 +1184,7 @@ func (c *conversionRun) refund(ctx context.Context) error {
 
 	if errors.Is(err, pgx.ErrNoRows) {
 		c.res.Reason = "sale_not_found"
-		if (c.source == "api" || c.source == "postback") && in.ExternalID != "" && in.AmountCents != nil {
+		if reported && in.ExternalID != "" && in.AmountCents != nil {
 			return c.bookUncreditedRefund(ctx, in)
 		}
 		// Not a referred sale, but still a refund for attribution.
@@ -1311,6 +1329,85 @@ func (c *conversionRun) refundBrand(ctx context.Context) (string, error) {
 	return deref(brand), err
 }
 
+// Resolve ownership before looking up a sale or booking a refund. A work-
+// space report can use a buyer or an existing payment to identify its brand.
+func (c *conversionRun) reportedRefundScope(ctx context.Context) (string, string, error) {
+	in := c.in
+	requested := c.brand
+	if requested == "" && c.program != "" {
+		var brand *string
+		if err := c.tx.QueryRow(ctx, `SELECT brand_id::text FROM partner_programs WHERE workspace_id=$1 AND id=$2`,
+			c.ws, c.program).Scan(&brand); err != nil {
+			return "", "", err
+		}
+		requested = deref(brand)
+	}
+	var allowed []string
+	if a := accessFrom(ctx); a != nil {
+		allowed = a.Brands
+	}
+	refs := references(in.RefundOf, in.PaymentReferences)
+	review := func(reason, buyerBrand string) (string, string, error) {
+		err := record(ctx, c.tx, c.p, c.ws, "transaction.reference_conflict", "workspace", c.ws,
+			map[string]any{"kind": "refund", "source": c.source, "source_id": in.ExternalID, "payment_references": refs,
+				"reason": reason, "requested_brand_id": requested, "buyer_brand_id": buyerBrand})
+		if err == nil {
+			err = errPaymentNeedsReview
+		}
+		return "", "", err
+	}
+	if requested != "" && allowed != nil && !slices.Contains(allowed, requested) {
+		return review("brand_not_allowed", "")
+	}
+	buyers, err := ledgerReportBuyers(ctx, c.tx, c.ws, requested, in.RecordID, in.CustomerID, in.Email, allowed)
+	if err != nil {
+		return "", "", err
+	}
+	if len(buyers) > 0 {
+		o := buyers[0]
+		if requested != "" && o.brand != "" && o.brand != requested ||
+			len(buyers) > 1 && (requested == "" || o.brand != requested || buyers[1].brand == requested) {
+			return review("buyer_brand_conflict", o.brand)
+		}
+		if o.brand != "" {
+			return o.brand, o.id, nil
+		}
+		if requested != "" {
+			return requested, o.id, nil
+		}
+	}
+	if in.RecordID != "" && len(buyers) == 0 {
+		return review("buyer_not_found", "")
+	}
+	if requested != "" {
+		return requested, "", nil
+	}
+	rows, err := c.tx.Query(ctx, `SELECT b.id::text,
+		(EXISTS (SELECT 1 FROM payment_reference_hits(b.workspace_id,b.id,$2,NULL)) OR EXISTS (
+			SELECT 1 FROM partner_conversions v WHERE v.workspace_id=b.workspace_id AND v.brand_id=b.id
+			AND v.type='sale' AND v.external_id=$3 AND ($5='' OR v.program_id=NULLIF($5,'')::uuid))) AS matched
+		FROM brands b WHERE b.workspace_id=$1 AND b.status='active' AND ($4::text[] IS NULL OR b.id::text=ANY($4))
+		ORDER BY matched DESC,b.id LIMIT 2`, c.ws, refs, in.RefundOf, allowed, c.program)
+	if err != nil {
+		return "", "", err
+	}
+	type brandHit struct {
+		id      string
+		matched bool
+	}
+	brands, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (brandHit, error) {
+		var h brandHit
+		return h, row.Scan(&h.id, &h.matched)
+	})
+	if err != nil {
+		return "", "", err
+	}
+	if len(brands) == 1 || len(brands) == 2 && brands[0].matched && !brands[1].matched {
+		return brands[0].id, "", nil
+	}
+	return review("brand_unresolved", "")
+}
+
 // The financial refund can arrive before a partner sale or before its payment.
 // Once the sale is credited its linked ledger refunds are applied by UUID.
 func (c *conversionRun) bookUncreditedRefund(ctx context.Context, in conversionInput) error {
@@ -1318,9 +1415,15 @@ func (c *conversionRun) bookUncreditedRefund(ctx context.Context, in conversionI
 	if err != nil || brand == "" {
 		return err
 	}
-	rec := ""
-	if in.RecordID != "" || in.Email != "" || in.CustomerID != "" {
-		rec, err = c.customer(ctx)
+	rec := in.RecordID
+	if rec == "" && (in.Email != "" || in.CustomerID != "") {
+		var namespace, value string
+		if in.CustomerID != "" {
+			namespace, value = "user_id", in.CustomerID
+		} else {
+			namespace, value = "email", in.Email
+		}
+		rec, err = customers.EnsurePersonIn(ctx, c.tx, c.ws, brand, namespace, value, namespace == "user_id", RequestID(ctx))
 		if err != nil {
 			return err
 		}
@@ -1368,6 +1471,14 @@ func (c *conversionRun) reverse(ctx context.Context, m *membershipRow, w partner
 // ---- The conversion API and postbacks ----
 
 func (s *Server) createPartnerConversion(w http.ResponseWriter, r *http.Request) {
+	s.reportPartnerConversion(w, r, false)
+}
+
+func (s *Server) reportWorkspaceRefund(w http.ResponseWriter, r *http.Request) {
+	s.reportPartnerConversion(w, r, true)
+}
+
+func (s *Server) reportPartnerConversion(w http.ResponseWriter, r *http.Request, refundOnly bool) {
 	a := accessFrom(r.Context())
 	l := newConversionLog(w, "api")
 	defer s.saveConversionLog(r, a.WorkspaceID, l)
@@ -1376,6 +1487,10 @@ func (s *Server) createPartnerConversion(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	l.in = &in
+	if refundOnly && !strings.EqualFold(strings.TrimSpace(in.Type), "refund") {
+		writeError(l, r, http.StatusBadRequest, "invalid_request", "type must be refund on the workspace refund endpoint")
+		return
+	}
 	l.res = s.servePartnerConversion(l, r, a.WorkspaceID, &a.principal, in, "api")
 }
 
