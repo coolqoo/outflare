@@ -271,7 +271,7 @@ func (s *Server) readCompetitorNow(w http.ResponseWriter, r *http.Request) {
 		connectorError(w, r, err)
 		return
 	}
-	reader, ok := o.Connector.(connectors.SEOReader)
+	reader, ok := connectors.As[connectors.SEOReader](o.Connector)
 	if !ok {
 		writeError(w, r, http.StatusConflict, "connector_needed", "that connection doesn't read search data")
 		return

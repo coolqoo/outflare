@@ -16,12 +16,14 @@ import (
 var uuidRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 type Config struct {
-	DatabaseURL string // DATABASE_URL, required
-	HTTPAddr    string // HTTP_ADDR, default ":8080"
-	WebDir      string // WEB_DIR, built web app to serve; empty disables
-	PublicURL   string // PUBLIC_URL, external base URL, default http://localhost:8080
-	Workers     int    // WORKERS, job worker goroutines, default 32
-	SecretKey   string // OUTFLARE_SECRET_KEY, base64 32-byte key for credentials at rest, required
+	PluginCatalogURL    string
+	PluginCatalogSigner string
+	DatabaseURL         string // DATABASE_URL, required
+	HTTPAddr            string // HTTP_ADDR, default ":8080"
+	WebDir              string // WEB_DIR, built web app to serve; empty disables
+	PublicURL           string // PUBLIC_URL, external base URL, default http://localhost:8080
+	Workers             int    // WORKERS, job worker goroutines, default 32
+	SecretKey           string // OUTFLARE_SECRET_KEY, base64 32-byte key for credentials at rest, required
 	// OUTFLARE_SECRET_KEY_PREVIOUS, comma-separated: keys being rotated out.
 	// Stored secrets are re-encrypted with SecretKey at start-up.
 	SecretKeyPrevious []string
@@ -191,21 +193,23 @@ type Config struct {
 
 func Load() (Config, error) {
 	c := Config{
-		DatabaseURL:       os.Getenv("DATABASE_URL"),
-		HTTPAddr:          getenv("HTTP_ADDR", ":8080"),
-		WebDir:            os.Getenv("WEB_DIR"),
-		PublicURL:         getenv("PUBLIC_URL", "http://localhost:8080"),
-		Workers:           32,
-		QueryConnections:  3,
-		ShutdownGrace:     10 * time.Second,
-		RateLimit:         600,
-		LogRetentionDays:  30,
-		MetricsAddr:       strings.TrimSpace(os.Getenv("OUTFLARE_METRICS_ADDR")),
-		MetricsToken:      strings.TrimSpace(os.Getenv("OUTFLARE_METRICS_TOKEN")),
-		MetricsPprof:      os.Getenv("OUTFLARE_METRICS_PPROF") == "true",
-		SecretKey:         os.Getenv("OUTFLARE_SECRET_KEY"),
-		SecretKeyPrevious: strings.Split(os.Getenv("OUTFLARE_SECRET_KEY_PREVIOUS"), ","),
-		Passkeys:          getenv("PASSKEYS", "auto"),
+		PluginCatalogURL:    os.Getenv("OUTFLARE_PLUGIN_CATALOG_URL"),
+		PluginCatalogSigner: os.Getenv("OUTFLARE_PLUGIN_CATALOG_SIGNER"),
+		DatabaseURL:         os.Getenv("DATABASE_URL"),
+		HTTPAddr:            getenv("HTTP_ADDR", ":8080"),
+		WebDir:              os.Getenv("WEB_DIR"),
+		PublicURL:           getenv("PUBLIC_URL", "http://localhost:8080"),
+		Workers:             32,
+		QueryConnections:    3,
+		ShutdownGrace:       10 * time.Second,
+		RateLimit:           600,
+		LogRetentionDays:    30,
+		MetricsAddr:         strings.TrimSpace(os.Getenv("OUTFLARE_METRICS_ADDR")),
+		MetricsToken:        strings.TrimSpace(os.Getenv("OUTFLARE_METRICS_TOKEN")),
+		MetricsPprof:        os.Getenv("OUTFLARE_METRICS_PPROF") == "true",
+		SecretKey:           os.Getenv("OUTFLARE_SECRET_KEY"),
+		SecretKeyPrevious:   strings.Split(os.Getenv("OUTFLARE_SECRET_KEY_PREVIOUS"), ","),
+		Passkeys:            getenv("PASSKEYS", "auto"),
 
 		ClientIPHeader:         os.Getenv("CLIENT_IP_HEADER"),
 		TrackingTarget:         strings.ToLower(strings.TrimSpace(os.Getenv("OUTFLARE_TRACKING_TARGET"))),

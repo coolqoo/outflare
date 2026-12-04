@@ -87,7 +87,7 @@ func (s *Server) putVerificationSettings(w http.ResponseWriter, r *http.Request)
 				s.internal(w, r, err)
 				return
 			}
-			if d, ok := s.integrations.Registry.Definition(i.Connector); !ok || !d.Has(connectors.CapVerify) {
+			if d, ok := s.integrations.ConnectorDefinitionIn(r.Context(), i.WorkspaceID, i.Connector); !ok || !d.Has(connectors.CapVerify) {
 				writeError(w, r, http.StatusBadRequest, "invalid_request", i.Name+" cannot verify email addresses")
 				return
 			}

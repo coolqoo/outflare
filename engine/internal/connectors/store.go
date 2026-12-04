@@ -63,6 +63,7 @@ type Store struct {
 	Pool     *pgxpool.Pool
 	Box      *secrets.Box
 	Registry *Registry
+	Plugins  PluginSource
 	Client   *Client
 	// OAuth apps by connector id, for consent screens and token refresh.
 	OAuthApps map[string]OAuthApp
@@ -205,8 +206,16 @@ func (s *Store) kinded(i Integration) Integration {
 
 // Test checks creds against the connector without saving anything.
 func (s *Store) Test(ctx context.Context, connector string, creds Creds) (Account, error) {
-	c, ok := s.Registry.Get(connector)
-	if !ok {
+	return s.TestIn(ctx, "", connector, creds)
+}
+
+// TestIn checks a workspace connector without saving credentials.
+func (s *Store) TestIn(ctx context.Context, ws, connector string, creds Creds) (Account, error) {
+	c, err := s.Resolve(ctx, nil, ws, connector)
+	if err != nil {
+		return Account{}, err
+	}
+	if c == nil {
 		return Account{}, Errf(ErrInvalid, "unknown or unavailable connector %q", connector)
 	}
 	for _, v := range creds {
@@ -218,7 +227,7 @@ func (s *Store) Test(ctx context.Context, connector string, creds Creds) (Accoun
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	creds, err := s.ready(ctx, c.Definition(), creds)
+	creds, err = s.ready(ctx, c.Definition(), creds)
 	if err != nil {
 		return Account{}, err
 	}
@@ -419,8 +428,11 @@ func (s *Store) Open(ctx context.Context, q Querier, ws, id string) (*Opened, er
 	if err != nil {
 		return nil, err
 	}
-	c, ok := s.Registry.Get(i.Connector)
-	if !ok {
+	c, err := s.Resolve(ctx, q, ws, i.Connector)
+	if err != nil {
+		return nil, err
+	}
+	if c == nil {
 		return nil, Errf(ErrInvalid, "the %s connector is not available in this version", i.Connector)
 	}
 	plain, err := s.Box.Open(sealed, []byte(i.ID))
@@ -445,7 +457,7 @@ func (s *Store) Open(ctx context.Context, q Querier, ws, id string) (*Opened, er
 			creds = fresh
 		}
 	}
-	if rf, ok := c.(CredsRefresher); ok {
+	if rf, ok := As[CredsRefresher](c); ok {
 		if creds, err = s.refreshOwn(ctx, ws, id, rf, creds); err != nil {
 			_ = s.Checked(ctx, q, ws, id, nil, err)
 			return nil, err
@@ -535,7 +547,11 @@ func (s *Store) OpenCapable(ctx context.Context, q Querier, ws, brand, capabilit
 		if i.Status != StatusConnected {
 			continue
 		}
-		if d, ok := s.Registry.Definition(i.Connector); !ok || !d.Has(capability) {
+		d, ok, err := s.DefinitionIn(ctx, q, ws, i.Connector)
+		if err != nil {
+			return nil, err
+		}
+		if !ok || d.Status != Available || !d.Has(capability) {
 			continue
 		}
 		return s.Open(ctx, q, ws, i.ID)
@@ -556,7 +572,11 @@ func (s *Store) ListGuards(ctx context.Context, q Querier, ws, brand, capability
 	}
 	out := []Integration{}
 	for _, i := range ForBrand(list, brand) {
-		if d, ok := s.Registry.Definition(i.Connector); !ok || !d.Has(capability) {
+		d, ok, err := s.DefinitionIn(ctx, q, ws, i.Connector)
+		if err != nil {
+			return nil, err
+		}
+		if !ok || !d.Has(capability) {
 			continue
 		}
 		out = append(out, i)
@@ -585,7 +605,11 @@ func (s *Store) ListCapable(ctx context.Context, q Querier, ws, brand, capabilit
 		if i.Status != StatusConnected {
 			continue
 		}
-		if d, ok := s.Registry.Definition(i.Connector); !ok || !d.Has(capability) {
+		d, ok, err := s.DefinitionIn(ctx, q, ws, i.Connector)
+		if err != nil {
+			return nil, err
+		}
+		if !ok || d.Status != Available || !d.Has(capability) {
 			continue
 		}
 		out = append(out, i)

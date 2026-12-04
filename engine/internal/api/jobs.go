@@ -114,14 +114,16 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 // prunableKeyedJobs: one runs per event or per batch of events, so they
 // grow with traffic, and their keys name an id made in the same
 // transaction (an event, a batch) or a time slot long past, so nothing
-// asks for them again after a day, let alone 14.
+// asks for them again after a day, let alone 14. Keep a webhook cleanup job
+// while a connection still needs its pinned package to remove subscriptions.
 func (s *Server) PruneJobs(ctx context.Context) (int64, error) {
 	var total int64
 	for range 100 {
 		tag, err := s.pool.Exec(ctx, `DELETE FROM jobs WHERE id IN (
 			SELECT id FROM jobs WHERE status IN ('succeeded', 'dead') AND updated_at < now() - interval '14 days'
 				AND (idempotency_key IS NULL OR kind = ANY($1))
-			LIMIT 5000)`, prunableKeyedJobs)
+				AND (kind <> $2 OR NOT EXISTS (SELECT 1 FROM connection_hooks h WHERE h.cleanup_job_id=jobs.id))
+			LIMIT 5000)`, prunableKeyedJobs, cleanupPluginHooksJob)
 		if err != nil {
 			return total, err
 		}
@@ -137,6 +139,7 @@ func (s *Server) PruneJobs(ctx context.Context) (int64, error) {
 // PruneJobs still deletes once finished; see PruneJobs. Add a kind only
 // when nothing could queue the same key again after it finished.
 var prunableKeyedJobs = []string{
+	cleanupPluginHooksJob,       // one compensation per registration job and set of subscription IDs
 	jobEventsProcess,            // "batch:<new id>", "more:<brand>:<now>", "stale:<brand>:<5-minute slot>", "replay:<new id>"
 	jobEventNameCheck,           // "event_names.check:<brand>:<minute slot>", "event_names.check:<brand>:after:<job id>"
 	customers.JobMetricEvent,    // "metric-event:<event id>", queued where the event is stored

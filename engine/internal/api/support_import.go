@@ -92,7 +92,7 @@ func (s *Server) watchSupportConnections() {
 		return
 	}
 	s.integrations.OnConnect = append(s.integrations.OnConnect, func(ctx context.Context, tx pgx.Tx, i connectors.Integration) error {
-		d, ok := s.integrations.Registry.Definition(i.Connector)
+		d, ok := s.integrations.ConnectorDefinitionIn(ctx, i.WorkspaceID, i.Connector)
 		if !ok || !d.Has(connectors.CapImportSupport) || i.BrandID == nil {
 			return nil
 		}
@@ -224,7 +224,7 @@ func (s *Server) createSupportImport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusNotFound, "not_found", "no connection with that id serves this brand")
 		return
 	}
-	if d, ok := s.integrations.Registry.Definition(conn.Connector); !ok || !d.Has(connectors.CapImportSupport) {
+	if d, ok := s.integrations.ConnectorDefinitionIn(r.Context(), conn.WorkspaceID, conn.Connector); !ok || !d.Has(connectors.CapImportSupport) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", conn.Name+" can't copy support conversations")
 		return
 	}
@@ -454,7 +454,7 @@ func (s *Server) supportImportStep(ctx context.Context, run *importRun) (string,
 	if err != nil {
 		return "", err
 	}
-	imp, ok := o.Connector.(connectors.SupportImporter)
+	imp, ok := connectors.As[connectors.SupportImporter](o.Connector)
 	if !ok {
 		return "", connectors.Errf(connectors.ErrInvalid, "%s can't copy support conversations", o.Name)
 	}

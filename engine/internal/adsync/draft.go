@@ -111,7 +111,7 @@ func (s *Syncer) RunDraft(ctx context.Context, ws, draftID, step string, last bo
 		}
 		return fail("error", "internal", err)
 	}
-	cr, ok := o.Connector.(connectors.AdCreator)
+	cr, ok := connectors.As[connectors.AdCreator](o.Connector)
 	if !ok || !slices.Contains(cr.DraftKinds(), kind) {
 		return fail("failed", "connector_invalid", fmt.Errorf("%s can't make a new %s here", o.Connector.Definition().Name, kind))
 	}

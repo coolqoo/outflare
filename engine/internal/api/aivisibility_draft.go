@@ -501,11 +501,11 @@ func (s *Server) openDemand(ctx context.Context, ws string) *connectors.Opened {
 		if i.Status != connectors.StatusConnected {
 			continue
 		}
-		c, ok := s.integrations.Registry.Get(i.Connector)
+		c, ok := s.integrations.ConnectorIn(ctx, i.WorkspaceID, i.Connector)
 		if !ok {
 			continue
 		}
-		if _, ok := c.(connectors.DemandReader); !ok {
+		if _, ok := connectors.As[connectors.DemandReader](c); !ok {
 			continue
 		}
 		o, err := s.integrations.Open(ctx, s.pool, ws, i.ID)

@@ -68,7 +68,7 @@ func (r *runner) execute(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		s, ok := o.Connector.(c.PeopleSearcher)
+		s, ok := c.As[c.PeopleSearcher](o.Connector)
 		if !ok {
 			return invalid("%s cannot search for people; choose a provider that can", o.Connector.Definition().Name)
 		}
@@ -77,7 +77,7 @@ func (r *runner) execute(ctx context.Context) error {
 	if r.run.Kind != KindPreview {
 		ids := p.EnrichIntegrationIDs
 		if len(ids) == 0 && r.search != nil {
-			if _, ok := r.search.Connector.(c.PersonEnricher); ok {
+			if _, ok := c.As[c.PersonEnricher](r.search.Connector); ok {
 				ids = []string{r.search.ID}
 			}
 		}
@@ -90,7 +90,7 @@ func (r *runner) execute(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			if _, ok := o.Connector.(c.PersonEnricher); !ok {
+			if _, ok := c.As[c.PersonEnricher](o.Connector); !ok {
 				return invalid("%s cannot find emails or enrich people", o.Connector.Definition().Name)
 			}
 			r.waterfall = append(r.waterfall, o)
@@ -352,7 +352,7 @@ func (r *runner) pending(cands []*candidate) int {
 
 // lookup asks one provider about a person, through the cache.
 func (r *runner) lookup(ctx context.Context, o *c.Opened, p c.Person) (c.Enriched, error) {
-	enr := o.Connector.(c.PersonEnricher)
+	enr := c.Require[c.PersonEnricher](o.Connector)
 	q := c.QueryFor(p)
 	provider := o.Connector.Definition().ID
 	if r.search == nil || o.ID != r.search.ID {

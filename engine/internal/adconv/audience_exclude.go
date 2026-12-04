@@ -37,7 +37,7 @@ const (
 // CanExclude reports whether the network takes a customer list as an
 // exclusion on a campaign from here.
 func CanExclude(conn connectors.Connector) bool {
-	m, ok := conn.(connectors.AdExclusionManager)
+	m, ok := connectors.As[connectors.AdExclusionManager](conn)
 	if !ok {
 		return false
 	}

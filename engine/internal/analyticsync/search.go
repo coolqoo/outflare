@@ -101,7 +101,7 @@ func (s *Syncer) syncSearch(ctx context.Context, o *connectors.Opened, r connect
 	// Existing installations already backfilled page/query history. Give new
 	// segment/completeness collection its own backfill cursor so upgrades also
 	// acquire history rather than collecting only four recent days forever.
-	if _, ok := r.(connectors.SearchDetailsReader); ok {
+	if _, ok := connectors.As[connectors.SearchDetailsReader](r); ok {
 		var detailOldest *time.Time
 		if err := s.Pool.QueryRow(ctx, `SELECT min(day) FROM search_completeness WHERE workspace_id=$1 AND integration_id=$2 AND site=$3`, ws, id, site).Scan(&detailOldest); err != nil {
 			return out, dbError{err}
@@ -143,7 +143,7 @@ func (s *Syncer) syncSearch(ctx context.Context, o *connectors.Opened, r connect
 		}
 		// Collect independent totals and country/device rows only from readers
 		// that support them. Keep a failed collection retryable with the sync.
-		if detailed, ok := r.(connectors.SearchDetailsReader); ok && !d.After(today.AddDate(0, 0, -3)) {
+		if detailed, ok := connectors.As[connectors.SearchDetailsReader](r); ok && !d.After(today.AddDate(0, 0, -3)) {
 			res.Calls += 2
 			dc, stop := context.WithTimeout(ctx, 2*time.Minute)
 			detail, readErr := detailed.SearchDetails(dc, o.Client, o.Creds, site, day(d), searchRowsPerDay)

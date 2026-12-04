@@ -482,7 +482,7 @@ func (s *Server) ReadPricingPages(ctx context.Context, ws, integrationID string)
 		}
 		return nil
 	}
-	f, ok := o.Connector.(connectors.PageFetcher)
+	f, ok := connectors.As[connectors.PageFetcher](o.Connector)
 	if !ok {
 		return nil
 	}

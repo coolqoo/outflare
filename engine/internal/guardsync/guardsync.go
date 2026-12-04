@@ -93,7 +93,7 @@ func lister(reg *connectors.Registry, connector string) (connectors.GuardLister,
 	if !ok {
 		return nil, false
 	}
-	l, ok := c.(connectors.GuardLister)
+	l, ok := connectors.As[connectors.GuardLister](c)
 	return l, ok
 }
 
@@ -295,7 +295,7 @@ func (s *Service) Sync(ctx context.Context, ws, integrationID string) (Result, e
 		}
 		return res, err
 	}
-	l, ok := op.Connector.(connectors.GuardLister)
+	l, ok := connectors.As[connectors.GuardLister](op.Connector)
 	if !ok {
 		return res, ErrNotLister
 	}

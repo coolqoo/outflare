@@ -191,7 +191,7 @@ func (s *Service) check(ctx context.Context, t target) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	r, ok := o.Connector.(connectors.DeployReader)
+	r, ok := connectors.As[connectors.DeployReader](o.Connector)
 	if !ok {
 		return Result{}, connectors.Errf(connectors.ErrInvalid, "%s can't report deploys", o.Name)
 	}

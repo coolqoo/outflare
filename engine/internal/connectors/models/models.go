@@ -120,9 +120,53 @@ func (m Model) Test(ctx context.Context, cl *c.Client, cr c.Creds) (c.Account, e
 
 // Models lists the chat models an opened connection can use.
 func Models(ctx context.Context, o *c.Opened) ([]llm.ModelInfo, error) {
+	if plugin, ok := c.As[c.ChatModelProvider](o.Connector); ok {
+		if len(o.Creds) == 0 {
+			return nil, llm.ErrNoKey
+		}
+		return plugin.ListChatModels(ctx, o.Client, o.Creds)
+	}
 	p, ok := llm.ProviderFor(o.Integration.Connector)
 	if !ok {
 		return nil, fmt.Errorf("%s is not an AI model connector", o.Integration.Connector)
 	}
 	return llm.ListModels(ctx, Config(p, o.Client, o.Creds["api_key"], ""))
+}
+
+// Provider describes a connected model service, including a workspace plugin.
+func Provider(i c.Integration) llm.Provider {
+	if p, ok := llm.ProviderFor(i.Connector); ok {
+		return p
+	}
+	return llm.Provider{ID: i.Connector, Vendor: i.Connector, Name: i.Name}
+}
+
+type pluginModel struct {
+	o      *c.Opened
+	plugin c.ChatModelProvider
+	model  string
+}
+
+func (p pluginModel) ID() string             { return p.model }
+func (p pluginModel) Provider() llm.Provider { return Provider(p.o.Integration) }
+func (p pluginModel) Chat(ctx context.Context, req llm.Request) (llm.Response, error) {
+	return p.plugin.ChatModel(ctx, p.o.Client, p.o.Creds, p.model, req, req.OnText)
+}
+
+// OpenModel opens the selected account's model without ambient credentials.
+func OpenModel(o *c.Opened, model string) (llm.Model, error) {
+	if p, ok := c.As[c.ChatModelProvider](o.Connector); ok {
+		if len(o.Creds) == 0 {
+			return nil, llm.ErrNoKey
+		}
+		if model == "" {
+			return nil, llm.ErrNoModel
+		}
+		return pluginModel{o: o, plugin: p, model: model}, nil
+	}
+	p, ok := llm.ProviderFor(o.Integration.Connector)
+	if !ok {
+		return nil, fmt.Errorf("%s is not an AI model connector", o.Integration.Connector)
+	}
+	return llm.New(Config(p, o.Client, o.Creds["api_key"], model))
 }

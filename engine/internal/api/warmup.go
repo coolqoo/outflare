@@ -79,8 +79,8 @@ func (s *Server) resolveWarmup(ctx context.Context, q pgx.Tx, ws string, set *wa
 	}
 	set.capable = []string{}
 	for _, c := range conns {
-		if def, ok := s.integrations.Registry.Get(c.connector); ok {
-			if _, can := def.(connectors.WarmupController); can {
+		if def, ok := s.integrations.ConnectorIn(ctx, ws, c.connector); ok {
+			if _, can := connectors.As[connectors.WarmupController](def); can {
 				set.capable = append(set.capable, c.id)
 			}
 		}
@@ -139,8 +139,8 @@ func (s *Server) checkProvider(ctx context.Context, q jobs.Querier, ws string, s
 	if err != nil {
 		return "", err
 	}
-	c, ok := s.integrations.Registry.Get(connector)
-	if _, can := c.(connectors.WarmupController); !ok || !can {
+	c, ok := s.integrations.ConnectorIn(ctx, ws, connector)
+	if _, can := connectors.As[connectors.WarmupController](c); !ok || !can {
 		return name + " can't run warm-up for Outflare", nil
 	}
 	var missing int

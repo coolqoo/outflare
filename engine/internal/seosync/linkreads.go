@@ -311,7 +311,7 @@ func (s *Syncer) retryDeadPages(ctx context.Context, ws, integrationID string) e
 	if err != nil {
 		return err
 	}
-	r, ok := o.Connector.(connectors.SEOReader)
+	r, ok := connectors.As[connectors.SEOReader](o.Connector)
 	if !ok || !connectors.SupportsSEO(r, connectors.SEOLinks) {
 		return nil
 	}

@@ -154,7 +154,7 @@ func (s *Server) validateSearchCollection(w http.ResponseWriter, r *http.Request
 			writeError(w, r, 404, "not_found", "connection not found in this brand")
 			return false
 		}
-		if _, ok := o.Connector.(connectors.WebVitalsReader); !ok {
+		if _, ok := connectors.As[connectors.WebVitalsReader](o.Connector); !ok {
 			writeError(w, r, 400, "invalid_request", "Choose a Chrome UX Report connection.")
 			return false
 		}

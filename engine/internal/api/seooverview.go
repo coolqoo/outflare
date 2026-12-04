@@ -732,11 +732,11 @@ func (s *Server) seoOverviewConns(ctx context.Context, ws string) ([]seoOverview
 	}
 	var out []seoOverviewConn
 	for _, i := range list {
-		c, ok := s.integrations.Registry.Get(i.Connector)
+		c, ok := s.integrations.ConnectorIn(ctx, i.WorkspaceID, i.Connector)
 		if !ok {
 			continue
 		}
-		if _, ok := c.(connectors.SEOReader); !ok {
+		if _, ok := connectors.As[connectors.SEOReader](c); !ok {
 			continue
 		}
 		domains, _, err := seosync.Domains(ctx, s.pool, i)

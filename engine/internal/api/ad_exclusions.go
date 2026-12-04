@@ -70,7 +70,7 @@ func (s *Server) setAdExclusion(w http.ResponseWriter, r *http.Request) {
 		s.connectorFailed(w, r, err)
 		return
 	}
-	m, ok := o.Connector.(connectors.AdExclusionManager)
+	m, ok := connectors.As[connectors.AdExclusionManager](o.Connector)
 	if !ok {
 		writeError(w, r, http.StatusUnprocessableEntity, "connector_invalid", o.Connector.Definition().Name+" exclusions can't be changed here yet")
 		return
@@ -162,7 +162,7 @@ func (s *Server) setAdBid(w http.ResponseWriter, r *http.Request) {
 		s.connectorFailed(w, r, err)
 		return
 	}
-	m, ok := o.Connector.(connectors.AdBidManager)
+	m, ok := connectors.As[connectors.AdBidManager](o.Connector)
 	if !ok {
 		writeError(w, r, http.StatusUnprocessableEntity, "connector_invalid", o.Connector.Definition().Name+" bids can't be set here yet")
 		return

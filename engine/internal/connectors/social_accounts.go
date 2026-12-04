@@ -21,6 +21,8 @@ const (
 
 // SocialAccount is a page or profile a connection can read and act as.
 type SocialAccount struct {
+	// Plugins return the supported platform (for example, "linkedin").
+	Channel string `json:"channel,omitempty"`
 	// The channel's own id, such as an X user id or a LinkedIn URN.
 	ExternalID string
 	Kind       string

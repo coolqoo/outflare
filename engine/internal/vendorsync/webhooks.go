@@ -32,7 +32,7 @@ func (s *Service) webhookJob(ctx context.Context, job jobs.Job) error {
 	if err != nil {
 		return err
 	}
-	wv, ok := v.(connectors.WebhookVendor)
+	wv, ok := connectors.As[connectors.WebhookVendor](v)
 	if !ok {
 		return nil
 	}
@@ -83,14 +83,14 @@ func (s *Service) Disconnect(ctx context.Context, tx pgx.Tx, i connectors.Integr
 	if err != nil {
 		return nil
 	}
-	if pv, ok := o.Connector.(connectors.PushVendor); ok && pushID != nil {
+	if pv, ok := connectors.As[connectors.PushVendor](o.Connector); ok && pushID != nil {
 		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		if err := pv.DisconnectPush(cctx, o.Client, o.Creds, *pushID); err != nil {
 			s.log().Warn("could not remove the supplier push connection", "integration", i.ID, "err", err)
 		}
 		cancel()
 	}
-	if wv, ok := o.Connector.(connectors.WebhookVendor); ok && hookID != nil {
+	if wv, ok := connectors.As[connectors.WebhookVendor](o.Connector); ok && hookID != nil {
 		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		if err := wv.DeleteWebhook(cctx, o.Client, o.Creds, *hookID); err != nil {
@@ -118,11 +118,11 @@ func (s *Service) HandleWebhook(ctx context.Context, integrationID string, h htt
 	if err != nil {
 		return err
 	}
-	c, ok := s.Store.Registry.Get(connector)
+	c, ok := s.Store.ConnectorIn(ctx, ws, connector)
 	if !ok {
 		return connectors.ErrNotFound
 	}
-	wv, ok := c.(connectors.WebhookVendor)
+	wv, ok := connectors.As[connectors.WebhookVendor](c)
 	if !ok {
 		return connectors.ErrNotFound
 	}
@@ -162,7 +162,7 @@ func (s *Service) HandleWebhook(ctx context.Context, integrationID string, h htt
 // its mailboxes are read without anyone opening the list. Other connectors
 // are ignored. Register it as a connectors.Store OnConnect hook.
 func (s *Service) Connected(ctx context.Context, tx pgx.Tx, i connectors.Integration) error {
-	if !s.IsVendor(i.Connector) {
+	if !s.IsVendor(ctx, i.WorkspaceID, i.Connector) {
 		return nil
 	}
 	_, err := s.Ensure(ctx, tx, i.WorkspaceID, i.ID)
@@ -174,7 +174,7 @@ func (s *Service) Connected(ctx context.Context, tx pgx.Tx, i connectors.Integra
 // Other connectors are ignored. Register it as a connectors.Store
 // OnReconnect hook.
 func (s *Service) Reconnected(ctx context.Context, tx pgx.Tx, i connectors.Integration) error {
-	if !s.IsVendor(i.Connector) {
+	if !s.IsVendor(ctx, i.WorkspaceID, i.Connector) {
 		return nil
 	}
 	started, err := s.Ensure(ctx, tx, i.WorkspaceID, i.ID)

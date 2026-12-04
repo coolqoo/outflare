@@ -717,7 +717,7 @@ func (s *Server) setupConnection(ctx context.Context, ws, brand, id, capability 
 		if i.ID != id {
 			continue
 		}
-		d, _ := s.integrations.Registry.Definition(i.Connector)
+		d, _ := s.integrations.ConnectorDefinitionIn(ctx, ws, i.Connector)
 		if !d.Has(capability) {
 			return errInvalid(d.Name + " can't do this step")
 		}
@@ -854,7 +854,7 @@ func (s *Server) runSetupInstall(ctx context.Context, ws string, p setupJob, run
 	}
 	switch p.Step {
 	case stepSiteScript:
-		tm, ok := o.Connector.(connectors.TagInstaller)
+		tm, ok := connectors.As[connectors.TagInstaller](o.Connector)
 		if !ok {
 			return nil, errInvalid(o.Connector.Definition().Name + " can't install tags")
 		}
@@ -872,7 +872,7 @@ func (s *Server) runSetupInstall(ctx context.Context, ws string, p setupJob, run
 		run.Link, run.Published = res.Link, &res.Published
 		return map[string]any{"published": res.Published, "updated": res.Updated}, nil
 	case stepVerifySite:
-		dns, ok := o.Connector.(connectors.DNSHost)
+		dns, ok := connectors.As[connectors.DNSHost](o.Connector)
 		if !ok {
 			return nil, errInvalid(o.Connector.Definition().Name + " can't add DNS records")
 		}
@@ -981,7 +981,7 @@ func (s *Server) listTagContainers(w http.ResponseWriter, r *http.Request) {
 		connectorError(w, r, err)
 		return
 	}
-	list, err := o.Connector.(connectors.TagInstaller).Containers(ctx, o.Client, o.Creds)
+	list, err := connectors.Require[connectors.TagInstaller](o.Connector).Containers(ctx, o.Client, o.Creds)
 	if err != nil {
 		connectorError(w, r, err)
 		return

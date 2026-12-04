@@ -46,6 +46,17 @@ var dataCatalogAreas = []string{"customers", "revenue", "ads", "analytics", "out
 
 // queryCatalog describes every table in queryTables.
 var queryCatalog = map[string]dataCatalogTable{
+	"connector_plugin_runs": {
+		Area: "workspace", Source: "Custom connector operations requested for this brand.", Time: "created_at",
+		Joins: map[string]string{"integration_id": "the connected account that ran the operation"},
+		Columns: map[string]string{
+			"connector": "The installed connector’s ID.", "digest": "SHA-256 of the exact package that handles this operation.",
+			"operation": "The operation ID in the plugin’s manifest.", "input": "The validated operation arguments as JSON.",
+			"result": "The validated operation result as JSON when it succeeds.", "error_code": "The error code when the operation fails.",
+			"finished_at": "When the job recorded its result.", "status": "Queued, succeeded or failed.",
+		},
+		Examples: []dataCatalogExample{{"Which connector operations failed this week?", "select connector, operation, count(*) from connector_plugin_runs where status = 'failed' and created_at >= current_date - 7 group by 1, 2"}},
+	},
 	"brand_assets": {
 		Area: "content", Source: "Files people upload to the brand (Brand kit) and every picture, video and voice-over made for it (source generated).",
 		Joins: map[string]string{"consent_by": "the user who confirmed consent"},

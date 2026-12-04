@@ -157,7 +157,7 @@ func (s *Server) adsManagerFor(w http.ResponseWriter, r *http.Request, ws, integ
 		s.connectorFailed(w, r, err)
 		return false
 	}
-	if _, ok := o.Connector.(connectors.AdsManager); !ok {
+	if _, ok := connectors.As[connectors.AdsManager](o.Connector); !ok {
 		writeError(w, r, http.StatusUnprocessableEntity, "connector_invalid", o.Connector.Definition().Name+" campaigns can be read here but not changed yet")
 		return false
 	}
@@ -362,7 +362,7 @@ func (s *Server) pauseAllAds(w http.ResponseWriter, r *http.Request) {
 			manageable[c.integrationID] = false
 			continue
 		}
-		_, ok := o.Connector.(connectors.AdsManager)
+		_, ok := connectors.As[connectors.AdsManager](o.Connector)
 		manageable[c.integrationID] = ok
 		if !ok {
 			skipped = append(skipped, o.Connector.Definition().Name)

@@ -15,6 +15,7 @@ import (
 
 	"github.com/outflareai/outflare/engine/internal/auth"
 	"github.com/outflareai/outflare/engine/internal/connectors"
+	"github.com/outflareai/outflare/engine/internal/connectors/plugins"
 	"github.com/outflareai/outflare/engine/internal/lists"
 )
 
@@ -269,34 +270,42 @@ func (s *Server) applyList(ctx context.Context, a *access, in *listInput, v *lis
 		}
 		v.ProfileID = in.ProfileID.Value
 	}
-	integration := func(id, capability, field string) (connectors.Definition, error) {
+	integration := func(id, capability, field string) (connectors.Connector, error) {
+		unavailable := errInvalid(field + " is not a connected integration in this workspace")
 		if !validUUID(id) || s.integrations == nil {
-			return connectors.Definition{}, errInvalid(field + " is not a connected integration in this workspace")
+			return nil, unavailable
 		}
 		i, err := s.integrations.Get(ctx, s.pool, a.WorkspaceID, id)
 		if errors.Is(err, connectors.ErrNotFound) {
-			return connectors.Definition{}, errInvalid(field + " is not a connected integration in this workspace")
+			return nil, unavailable
 		}
 		if err != nil {
-			return connectors.Definition{}, err
+			return nil, err
 		}
-		d, _ := s.integrations.Registry.Definition(i.Connector)
+		c, err := s.integrations.Resolve(ctx, s.pool, i.WorkspaceID, i.Connector)
+		if errors.Is(err, connectors.ErrPluginPaused) || (err == nil && c == nil) {
+			return nil, unavailable
+		}
+		if err != nil {
+			return nil, err
+		}
+		d := c.Definition()
 		if !d.Has(capability) {
 			what := map[string]string{connectors.CapSearchPeople: "search for people", connectors.CapEnrichPerson: "find emails or enrich people"}[capability]
-			return d, errInvalid(d.Name + " cannot " + what)
+			return nil, errInvalid(d.Name + " cannot " + what)
 		}
-		return d, nil
+		return c, nil
 	}
-	var searchDef *connectors.Definition
+	var searchConnector connectors.Connector
 	if in.SearchIntegrationID.Set {
 		v.SearchIntegrationID = in.SearchIntegrationID.Value
 	}
 	if v.SearchIntegrationID != nil && (in.SearchIntegrationID.Set || in.Filters != nil) {
-		d, err := integration(*v.SearchIntegrationID, connectors.CapSearchPeople, "search_integration_id")
+		c, err := integration(*v.SearchIntegrationID, connectors.CapSearchPeople, "search_integration_id")
 		if err != nil {
 			return err
 		}
-		searchDef = &d
+		searchConnector = c
 	}
 	if in.Filters != nil {
 		f, err := lists.CleanFilter(*in.Filters)
@@ -305,12 +314,15 @@ func (s *Server) applyList(ctx context.Context, a *access, in *listInput, v *lis
 		}
 		v.Filters = f
 	}
-	if searchDef != nil {
-		if supported, ok := s.searchFilters(*searchDef); ok {
-			for _, used := range v.Filters.Used() {
-				if !slices.Contains(supported, used) {
-					return errInvalid(searchDef.Name + " cannot filter by " + strings.ReplaceAll(used, "_", " "))
-				}
+	if searchConnector != nil {
+		ps, ok := connectors.As[connectors.PeopleSearcher](searchConnector)
+		if !ok {
+			return errInvalid(searchConnector.Definition().Name + " cannot search for people")
+		}
+		supported := ps.SearchFilters()
+		for _, used := range v.Filters.Used() {
+			if !slices.Contains(supported, used) {
+				return errInvalid(searchConnector.Definition().Name + " cannot filter by " + strings.ReplaceAll(used, "_", " "))
 			}
 		}
 	}
@@ -383,19 +395,6 @@ func (s *Server) applyList(ctx context.Context, a *access, in *listInput, v *lis
 		return errInvalid("only lists built from a search can refresh; set search_integration_id first")
 	}
 	return nil
-}
-
-// searchFilters returns the filters a connector's search understands.
-func (s *Server) searchFilters(d connectors.Definition) ([]string, bool) {
-	c, ok := s.integrations.Registry.Get(d.ID)
-	if !ok {
-		return nil, false
-	}
-	ps, ok := c.(connectors.PeopleSearcher)
-	if !ok {
-		return nil, false
-	}
-	return ps.SearchFilters(), true
 }
 
 func (s *Server) createLeadList(w http.ResponseWriter, r *http.Request) {
@@ -1004,8 +1003,16 @@ func (s *Server) listDataProviders(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
+	defs, err := s.integrations.DefinitionsIn(r.Context(), s.pool, a.WorkspaceID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
 	out := []dataProviderView{}
-	for _, d := range s.integrations.Registry.All() {
+	for _, d := range defs {
+		if plugins.IsID(d.ID) && d.Status != connectors.Available {
+			continue
+		}
 		if !d.Has(connectors.CapSearchPeople) && !d.Has(connectors.CapEnrichPerson) && !d.Has(connectors.CapFindEmail) {
 			continue
 		}
@@ -1017,10 +1024,16 @@ func (s *Server) listDataProviders(w http.ResponseWriter, r *http.Request) {
 		v := dataProviderView{Connector: d.ID, Name: d.Name, Summary: d.Summary, Website: d.Website, DocsURL: d.DocsURL, KeyURL: d.KeyURL,
 			AuthOptions: opts, Fields: fields, Pricing: d.Pricing,
 			Status: d.Status, Capabilities: d.Capabilities, Filters: []string{}, Integrations: []dataIntegrationView{}}
-		if c, ok := s.integrations.Registry.Get(d.ID); ok {
-			if ps, ok := c.(connectors.PeopleSearcher); ok {
-				v.Filters = ps.SearchFilters()
-			}
+		c, err := s.integrations.Resolve(r.Context(), s.pool, a.WorkspaceID, d.ID)
+		if errors.Is(err, connectors.ErrPluginPaused) {
+			continue
+		}
+		if err != nil {
+			s.internal(w, r, err)
+			return
+		}
+		if ps, ok := connectors.As[connectors.PeopleSearcher](c); ok {
+			v.Filters = ps.SearchFilters()
 		}
 		for _, i := range connected {
 			if i.Connector == d.ID {

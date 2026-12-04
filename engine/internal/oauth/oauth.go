@@ -78,7 +78,7 @@ func (t *Tokens) Token(ctx context.Context, req mailbox.TokenRequest) (string, e
 	if err != nil {
 		return "", signInErr(err)
 	}
-	ms, ok := o.Connector.(connectors.MailSignIn)
+	ms, ok := connectors.As[connectors.MailSignIn](o.Connector)
 	if !ok {
 		return "", fmt.Errorf("the %s connection cannot sign mailboxes in", o.Integration.Connector)
 	}

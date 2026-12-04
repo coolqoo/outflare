@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/outflareai/outflare/engine/internal/jobs"
@@ -103,6 +104,10 @@ func External(ctx context.Context, q pgx.Tx, ws string, emails []string, ownDoma
 // personal mail domain). The sequence is the one that last emailed that
 // lead before at, and the reply is the lead's last reply before at.
 func Attribute(ctx context.Context, q jobs.Querier, ws string, emails []string, at time.Time) (Match, error) {
+	return attribute(ctx, q, ws, emails, at, "")
+}
+
+func attribute(ctx context.Context, q jobs.Querier, ws string, emails []string, at time.Time, integration string) (Match, error) {
 	m := Match{Attribution: AttrNone}
 	if len(emails) == 0 {
 		return m, nil
@@ -112,7 +117,9 @@ func Attribute(ctx context.Context, q jobs.Querier, ws string, emails []string, 
 		SELECT l.id FROM leads l
 		LEFT JOIN LATERAL (SELECT max(sent_at) AS last FROM messages WHERE lead_id = l.id AND status = 'sent' AND sent_at <= $3) x ON true
 		WHERE l.workspace_id = $1 AND lower(l.email) = ANY($2)
-		ORDER BY x.last DESC NULLS LAST LIMIT 1`, ws, emails, at).Scan(&lead)
+		  AND ($4 = '' OR l.brand_id IS NOT NULL AND EXISTS (
+			SELECT 1 FROM integrations i WHERE i.workspace_id=l.workspace_id AND i.id=NULLIF($4,'')::uuid AND integration_serves_assigned_brand(i,l.brand_id)))
+		ORDER BY x.last DESC NULLS LAST LIMIT 1`, ws, emails, at, integration).Scan(&lead)
 	if err == nil {
 		m.Attribution = AttrLead
 	} else if !errors.Is(err, pgx.ErrNoRows) {
@@ -133,7 +140,9 @@ func Attribute(ctx context.Context, q jobs.Querier, ws string, emails []string, 
 			SELECT l.id FROM leads l
 			JOIN LATERAL (SELECT max(sent_at) AS last FROM messages WHERE lead_id = l.id AND status = 'sent' AND sent_at <= $3) x ON x.last IS NOT NULL
 			WHERE l.workspace_id = $1 AND l.domain = ANY($2)
-			ORDER BY x.last DESC LIMIT 1`, ws, domains, at).Scan(&lead)
+			  AND ($4 = '' OR l.brand_id IS NOT NULL AND EXISTS (
+				SELECT 1 FROM integrations i WHERE i.workspace_id=l.workspace_id AND i.id=NULLIF($4,'')::uuid AND integration_serves_assigned_brand(i,l.brand_id)))
+			ORDER BY x.last DESC LIMIT 1`, ws, domains, at, integration).Scan(&lead)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return m, nil
 		}
@@ -155,8 +164,10 @@ func fillFromLead(ctx context.Context, q jobs.Querier, ws string, m *Match, at t
 	err := q.QueryRow(ctx, `
 		SELECT
 			(SELECT sequence_id FROM messages WHERE workspace_id = $1 AND lead_id = $2 AND status = 'sent' AND sent_at <= $3
+				AND brand_id IS NOT DISTINCT FROM (SELECT brand_id FROM leads WHERE workspace_id=$1 AND id=$2)
 				AND sequence_id IS NOT NULL ORDER BY sent_at DESC LIMIT 1),
 			(SELECT id FROM inbound_messages WHERE workspace_id = $1 AND lead_id = $2 AND kind = 'reply' AND received_at <= $3
+				AND brand_id IS NOT DISTINCT FROM (SELECT brand_id FROM leads WHERE workspace_id=$1 AND id=$2)
 				ORDER BY received_at DESC LIMIT 1)`, ws, *m.LeadID, at).Scan(&seq, &inbound)
 	if err != nil {
 		return err
@@ -165,6 +176,7 @@ func fillFromLead(ctx context.Context, q jobs.Querier, ws string, m *Match, at t
 		// Booked before any send was recorded (or the sends were imported):
 		// fall back to the newest enrollment.
 		err = q.QueryRow(ctx, `SELECT sequence_id FROM enrollments WHERE workspace_id = $1 AND lead_id = $2
+			AND brand_id IS NOT DISTINCT FROM (SELECT brand_id FROM leads WHERE workspace_id=$1 AND id=$2)
 			ORDER BY created_at DESC LIMIT 1`, ws, *m.LeadID).Scan(&seq)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -179,6 +191,31 @@ func fillFromLead(ctx context.Context, q jobs.Querier, ws string, m *Match, at t
 func AttributeLead(ctx context.Context, q jobs.Querier, ws, leadID string, at time.Time) (Match, error) {
 	m := Match{Attribution: AttrLead, LeadID: &leadID}
 	return m, fillFromLead(ctx, q, ws, &m, at)
+}
+
+// syncedLead accepts a provider's lead reference only within the connection's
+// current allocation. An unknown reference can still be matched by attendee.
+func syncedLead(ctx context.Context, tx pgx.Tx, ws, leadID, integration string, at time.Time) (Match, error) {
+	id, err := uuid.Parse(leadID)
+	if err != nil {
+		return Match{Attribution: AttrNone}, nil
+	}
+	var brand string
+	err = tx.QueryRow(ctx, `SELECT l.brand_id FROM leads l
+		WHERE l.workspace_id=$1 AND l.id=$2 AND l.brand_id IS NOT NULL
+		  AND ($3='' OR EXISTS (SELECT 1 FROM integrations i
+			WHERE i.workspace_id=l.workspace_id AND i.id=NULLIF($3,'')::uuid AND integration_serves_assigned_brand(i,l.brand_id)))`, ws, id.String(), integration).Scan(&brand)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Match{Attribution: AttrNone}, nil
+	}
+	if err != nil {
+		return Match{}, err
+	}
+	m, err := AttributeLead(ctx, tx, ws, id.String(), at)
+	if err == nil {
+		err = inBrand(ctx, tx, brand, &m)
+	}
+	return m, err
 }
 
 // inBrand keeps an automatic match within a brand (plans/brands/README.md):

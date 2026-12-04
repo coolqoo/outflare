@@ -115,7 +115,7 @@ func (s *Service) addRecords(ctx context.Context, ws string, p dnsJob) (connecto
 	if err != nil {
 		return connectors.DNSResult{}, err
 	}
-	host, ok := o.Connector.(connectors.DNSHost)
+	host, ok := connectors.As[connectors.DNSHost](o.Connector)
 	if !ok {
 		return connectors.DNSResult{}, connectors.Errf(connectors.ErrInvalid, "%s can't add DNS records", o.Connector.Definition().Name)
 	}

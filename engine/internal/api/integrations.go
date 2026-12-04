@@ -112,7 +112,11 @@ func (s *Server) entry(d connectors.Definition, connected int) catalogEntry {
 		d.Capabilities = []string{}
 	}
 	opts, configured := s.authOptions(d)
-	return catalogEntry{Definition: d, Configured: configured, AuthOptions: opts, Connected: connected, LogoURL: s.logoURL(d.ID, false), LogoDarkURL: s.logoURL(d.ID, true)}
+	logo, dark := s.logoURL(d.ID, false), s.logoURL(d.ID, true)
+	if strings.HasPrefix(d.ID, "plugin_") {
+		logo, dark = "", ""
+	}
+	return catalogEntry{Definition: d, Configured: configured, AuthOptions: opts, Connected: connected, LogoURL: logo, LogoDarkURL: dark}
 }
 
 func (s *Server) catalog(counts map[string]int) []catalogEntry {
@@ -169,6 +173,11 @@ func (s *Server) workspaceConnectors(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a := accessFrom(r.Context())
+	defs, err := s.integrations.DefinitionsIn(r.Context(), s.pool, a.WorkspaceID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
 	rows, err := s.pool.Query(r.Context(), `SELECT connector, count(*)::int FROM integrations WHERE workspace_id = $1 GROUP BY 1`, a.WorkspaceID)
 	if err != nil {
 		s.internal(w, r, err)
@@ -188,7 +197,8 @@ func (s *Server) workspaceConnectors(w http.ResponseWriter, r *http.Request) {
 	rows.Close()
 	category := r.URL.Query().Get("category")
 	out := []catalogEntry{}
-	for _, e := range s.catalog(counts) {
+	for _, d := range defs {
+		e := s.entry(d, counts[d.ID])
 		if category == "" || e.Category == category {
 			out = append(out, e)
 		}
@@ -204,9 +214,9 @@ type integrationView struct {
 	Capabilities  []string `json:"capabilities"`
 }
 
-func (s *Server) view(i connectors.Integration) integrationView {
+func (s *Server) view(ctx context.Context, i connectors.Integration) integrationView {
 	v := integrationView{Integration: i, ConnectorName: i.Connector, Capabilities: []string{}}
-	if d, ok := s.integrations.Registry.Definition(i.Connector); ok {
+	if d, ok, _ := s.integrations.DefinitionIn(ctx, s.pool, i.WorkspaceID, i.Connector); ok {
 		v.ConnectorName, v.Category, v.Capabilities = d.Name, d.Category, d.Capabilities
 	}
 	return v
@@ -231,7 +241,7 @@ func (s *Server) listIntegrations(w http.ResponseWriter, r *http.Request) {
 	category := r.URL.Query().Get("category")
 	out := []integrationView{}
 	for _, i := range list {
-		if v := s.view(i); (category == "" || v.Category == category) && (connector == "" || i.Connector == connector) {
+		if v := s.view(r.Context(), i); (category == "" || v.Category == category) && (connector == "" || i.Connector == connector) {
 			out = append(out, v)
 		}
 	}
@@ -376,12 +386,16 @@ func (s *Server) getIntegration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if i, ok := s.loadIntegration(w, r); ok {
-		writeJSON(w, http.StatusOK, s.view(i))
+		writeJSON(w, http.StatusOK, s.view(r.Context(), i))
 	}
 }
 
 // connectorError answers a failed connector call with its explanation.
 func connectorError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, connectors.ErrPluginPaused) {
+		writeError(w, r, http.StatusConflict, "not_available", "This connector plugin is paused or changed version. Open the plugin store to enable it or retry.")
+		return
+	}
 	code, status := "connector_"+connectors.KindOf(err), http.StatusBadGateway
 	switch connectors.KindOf(err) {
 	case connectors.ErrAuth, connectors.ErrInvalid:
@@ -424,7 +438,11 @@ func (s *Server) createIntegration(w http.ResponseWriter, r *http.Request) {
 	if req.BrandKind != "" && s.allocError(w, r, checkKind(req.BrandKind, share)) {
 		return
 	}
-	def, ok := s.integrations.Registry.Definition(req.Connector)
+	def, ok, err := s.integrations.DefinitionIn(r.Context(), s.pool, a.WorkspaceID, req.Connector)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
 	switch {
 	case !ok:
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "unknown connector "+req.Connector+"; GET /v1/connectors lists them")
@@ -444,7 +462,7 @@ func (s *Server) createIntegration(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	account, err := s.integrations.Test(r.Context(), def.ID, creds)
+	account, err := s.integrations.TestIn(r.Context(), a.WorkspaceID, def.ID, creds)
 	if err != nil {
 		connectorError(w, r, err)
 		return
@@ -462,7 +480,7 @@ func (s *Server) createIntegration(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, s.view(out))
+	writeJSON(w, http.StatusCreated, s.view(r.Context(), out))
 }
 
 // defaultName is the connector's name, numbered when the workspace already
@@ -553,7 +571,11 @@ func (s *Server) updateIntegration(w http.ResponseWriter, r *http.Request) {
 		}
 		share = &sh
 	}
-	def, _ := s.integrations.Registry.Definition(i.Connector)
+	def, _, err := s.integrations.DefinitionIn(r.Context(), s.pool, a.WorkspaceID, i.Connector)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
 	var creds connectors.Creds
 	var account connectors.Account
 	if req.Credentials != nil {
@@ -566,7 +588,7 @@ func (s *Server) updateIntegration(w http.ResponseWriter, r *http.Request) {
 			writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 			return
 		}
-		if account, err = s.integrations.Test(r.Context(), i.Connector, creds); err != nil {
+		if account, err = s.integrations.TestIn(r.Context(), a.WorkspaceID, i.Connector, creds); err != nil {
 			connectorError(w, r, err)
 			return
 		}
@@ -585,7 +607,7 @@ func (s *Server) updateIntegration(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	err := pgx.BeginFunc(r.Context(), s.pool, func(tx pgx.Tx) error {
+	err = pgx.BeginFunc(r.Context(), s.pool, func(tx pgx.Tx) error {
 		changed := []string{}
 		if req.Name != nil {
 			name := cleanName(*req.Name)
@@ -727,7 +749,8 @@ type integrationState struct {
 	Connector string `json:"c"`
 	// Set when signing an existing connection in to an account through
 	// the workspace's own app (connectors.AccountSignIn).
-	Integration string `json:"i,omitempty"`
+	Integration   string `json:"i,omitempty"`
+	PluginVersion string `json:"pv,omitempty"`
 	// Set when signing an existing connection in again through the
 	// server's app (?integration=): the new sign-in replaces its tokens and
 	// keeps the connection, its accounts and their history.
@@ -767,7 +790,7 @@ func (s *Server) integrationAuthorize(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusNotFound, "not_found", "no OAuth connector by that id")
 		return
 	}
-	_, mail := s.mailSignIn(def.ID)
+	_, mail := s.mailSignIn(r.Context(), a.WorkspaceID, def.ID)
 	if mail {
 		// Signing in adds the mailbox, which needs what adding one needs.
 		if msg := mailboxRefusal(a); msg != "" {
@@ -983,7 +1006,7 @@ func (s *Server) integrationCallback(w http.ResponseWriter, r *http.Request) {
 	if actorType == "" {
 		actorType = "human"
 	}
-	if ms, ok := s.mailSignIn(def.ID); ok {
+	if ms, ok := s.mailSignIn(r.Context(), st.Workspace, def.ID); ok {
 		id, refused, err := s.finishMailSignIn(r.Context(), st, def, ms, creds, account, actorType, name)
 		switch {
 		case errors.Is(err, errRequestUsed):
@@ -1063,7 +1086,7 @@ func (s *Server) connectAlso(r *http.Request, st integrationState, def connector
 		}
 		if ar, ok := s.integrations.Registry.Get(id); ok {
 			// An analytics tool with no sites on this account adds nothing.
-			if reader, ok := ar.(connectors.AnalyticsReader); ok {
+			if reader, ok := connectors.As[connectors.AnalyticsReader](ar); ok {
 				if sites, err := reader.Sites(r.Context(), s.integrations.Client, creds); err != nil || len(sites) == 0 {
 					continue
 				}
@@ -1145,7 +1168,7 @@ func (s *Server) saveIntegration(ctx context.Context, p *principal, ws string, d
 		case len(share.BrandIDs) > 0:
 			share.Kind = connectors.KindShared
 		default:
-			share.Kind = out.BrandKind
+			share.Kind = def.BrandKind
 		}
 		if share.Kind == connectors.KindBrand && share.BrandID == nil && len(share.BrandIDs) == 0 {
 			if share.BrandID, err = s.onlyBrand(ctx, tx, ws); err != nil {

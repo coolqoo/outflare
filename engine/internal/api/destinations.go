@@ -203,11 +203,11 @@ func (s *Server) checkDestination(ctx context.Context, a *access, v destinationV
 	}
 	switch v.Kind {
 	case "slack":
-		if _, ok := o.Connector.(connectors.Notifier); !ok {
+		if _, ok := connectors.As[connectors.Notifier](o.Connector); !ok {
 			return "that connection can't post messages; connect Slack under Connectors", nil
 		}
 	case "hubspot":
-		if _, ok := o.Connector.(connectors.ContactPusher); !ok || o.Connector.Definition().ID != "hubspot" {
+		if _, ok := connectors.As[connectors.ContactPusher](o.Connector); !ok || o.Connector.Definition().ID != "hubspot" {
 			return "that connection isn't HubSpot; connect HubSpot under Connectors", nil
 		}
 	}

@@ -215,7 +215,7 @@ func (s *Server) salesReplyJob(ctx context.Context, job jobs.Job) error {
 	if err != nil {
 		return fail("internal", err, false)
 	}
-	source, ok := opened.Connector.(connectors.ReplyThreadSource)
+	source, ok := connectors.As[connectors.ReplyThreadSource](opened.Connector)
 	if !ok || opened.Connector.Definition().ID != reply.Source || opened.BrandID != nil && *opened.BrandID != reply.BrandID || len(opened.BrandIDs) > 0 && !slices.Contains(opened.BrandIDs, reply.BrandID) {
 		return nil // not a connection of the person's brand
 	}

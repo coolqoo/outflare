@@ -74,11 +74,12 @@ func (s *Server) adConnections(ctx context.Context, ws, id string) ([]adConnecti
 	ids := adsync.Connectors(s.integrations.Registry)
 	rows, err := s.pool.Query(ctx, `
 		SELECT i.id, i.connector, i.name, i.status, COALESCE((i.config->>'`+setupDone+`')::boolean, false),
-			(SELECT count(*) FROM ad_accounts a WHERE a.integration_id = i.id AND a.status = 'active'),
+			(SELECT count(*) FROM ad_accounts a WHERE a.integration_id = i.id AND a.workspace_id = i.workspace_id AND a.status = 'active'),
 			y.last_run_at, y.last_ok_at, COALESCE(y.last_error, i.last_error)
-		FROM integrations i LEFT JOIN ad_syncs y ON y.integration_id = i.id
-		WHERE i.workspace_id = $1 AND i.connector = ANY($2) AND ($3 = '' OR i.id::text = $3)
-		ORDER BY i.created_at, i.id`, ws, ids, id)
+		FROM integrations i LEFT JOIN ad_syncs y ON y.integration_id = i.id AND y.workspace_id = i.workspace_id`+adsync.EnabledPluginJoin+`
+		WHERE i.workspace_id = $1 AND (i.connector = ANY($2) OR pp.metadata->'interfaces' ?| $4)
+		  AND ($3 = '' OR i.id::text = $3)
+		ORDER BY i.created_at, i.id`, ws, ids, id, connectors.PluginImplementers("AdsReader"))
 	if err != nil {
 		return nil, err
 	}
@@ -91,8 +92,8 @@ func (s *Server) adConnections(ctx context.Context, ws, id string) ([]adConnecti
 			return nil, err
 		}
 		c.Setup, c.ConversionFields, c.ConversionSet = []connectors.Field{}, []connectors.Field{}, []string{}
-		if conn, ok := s.integrations.Registry.Get(c.Connector); ok {
-			if n, ok := conn.(connectors.SetupNeeder); ok {
+		if conn, ok := s.integrations.ConnectorIn(ctx, ws, c.Connector); ok {
+			if n, ok := connectors.As[connectors.SetupNeeder](conn); ok {
 				// Optional fields (Reddit's conversions token) never hold
 				// the connection up; they are listed apart, so the
 				// connection's own screen can ask for them.
@@ -171,8 +172,8 @@ func (s *Server) setAdConnectionSetup(w http.ResponseWriter, r *http.Request) {
 		s.connectorFailed(w, r, err)
 		return
 	}
-	reader, ok := o.Connector.(connectors.AdsReader)
-	needer, ok2 := o.Connector.(connectors.SetupNeeder)
+	reader, ok := connectors.As[connectors.AdsReader](o.Connector)
+	needer, ok2 := connectors.As[connectors.SetupNeeder](o.Connector)
 	if !ok {
 		writeError(w, r, http.StatusNotFound, "not_found", "ad connection not found")
 		return

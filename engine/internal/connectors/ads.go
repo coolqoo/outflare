@@ -361,7 +361,7 @@ type SetupNeeder interface {
 
 // MissingSetup returns the setup fields creds lacks.
 func MissingSetup(c Connector, creds Creds) []Field {
-	n, ok := c.(SetupNeeder)
+	n, ok := As[SetupNeeder](c)
 	if !ok {
 		return nil
 	}

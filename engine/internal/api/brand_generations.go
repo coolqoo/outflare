@@ -20,6 +20,7 @@ import (
 	"github.com/outflareai/outflare/engine/internal/auth"
 	"github.com/outflareai/outflare/engine/internal/connectors"
 	"github.com/outflareai/outflare/engine/internal/connectors/media"
+	"github.com/outflareai/outflare/engine/internal/connectors/plugins"
 	"github.com/outflareai/outflare/engine/internal/jobs"
 	"github.com/outflareai/outflare/engine/internal/metrics"
 	"github.com/outflareai/outflare/engine/internal/track"
@@ -99,7 +100,8 @@ type generationView struct {
 	StartedAt  *time.Time         `json:"started_at"`
 	FinishedAt *time.Time         `json:"finished_at"`
 
-	runID, ws string
+	runID, ws         string
+	providerAccountID *string
 }
 
 // generationRef is one brand file a generation is made from.
@@ -113,14 +115,14 @@ type generationRef struct {
 
 const generationColumns = `g.id::text, g.brand_id::text, g.kind, g.connector, g.integration_id::text, g.model, g.prompt, g.voice, g.options, g.asset_kind, g.name,
 	g.status, NULLIF(g.error_code, ''), NULLIF(g.error, ''), g.asset_id::text, g.usage, g.created_by::text, g.created_at, g.started_at, g.finished_at, g.run_id, g.workspace_id::text,
-	g.refs, g.request, g.response, g.recipe_of::text`
+	g.refs, g.request, g.response, g.recipe_of::text, g.provider_account_id`
 
 func scanGeneration(row pgx.CollectableRow) (generationView, error) {
 	var v generationView
 	var options, usage, refs, request, response []byte
 	err := row.Scan(&v.ID, &v.BrandID, &v.Kind, &v.Provider, &v.IntegrationID, &v.Model, &v.Prompt, &v.Voice, &options, &v.AssetKind, &v.Name,
 		&v.Status, &v.ErrorCode, &v.Error, &v.AssetID, &usage, &v.CreatedBy, &v.CreatedAt, &v.StartedAt, &v.FinishedAt, &v.runID, &v.ws,
-		&refs, &request, &response, &v.RecipeOf)
+		&refs, &request, &response, &v.RecipeOf, &v.providerAccountID)
 	v.Options, v.Usage, v.References = map[string]any{}, map[string]float64{}, []generationRef{}
 	_ = json.Unmarshal(refs, &v.References)
 	v.Request, v.Response = recipeJSON(request), recipeJSON(response)
@@ -206,6 +208,30 @@ func (s *Server) getBrandGeneration(w http.ResponseWriter, r *http.Request) {
 // generationConnection finds the brand's connected account for a
 // provider: its own connection first, else one the workspace shares with
 // it. Nil when there is none.
+func (s *Server) generationProviders(ctx context.Context, ws, kind string) ([]string, error) {
+	ids := slices.Clone(media.Providers[kind])
+	if s.integrations == nil {
+		return ids, nil
+	}
+	defs, err := s.integrations.DefinitionsIn(ctx, s.pool, ws)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range defs {
+		if !strings.HasPrefix(d.ID, "plugin_") || d.Status != connectors.Available || !d.Has("media."+kind) {
+			continue
+		}
+		c, ok := s.integrations.ConnectorIn(ctx, ws, d.ID)
+		if !ok {
+			continue
+		}
+		if _, ok := connectors.As[connectors.MediaGenerator](c); ok {
+			ids = append(ids, d.ID)
+		}
+	}
+	return ids, nil
+}
+
 func (s *Server) generationConnection(ctx context.Context, ws, brand, connector string) (*connectors.Integration, error) {
 	if s.integrations == nil {
 		return nil, nil
@@ -215,11 +241,29 @@ func (s *Server) generationConnection(ctx context.Context, ws, brand, connector 
 		return nil, err
 	}
 	for _, i := range connectors.ForBrand(list, brand) {
-		if i.Status == connectors.StatusConnected {
-			return &i, nil
+		if i.Status != connectors.StatusConnected {
+			continue
 		}
+		if plugins.IsID(connector) {
+			allowed, err := s.generationConnectionAllowed(ctx, ws, brand, i.ID, connector)
+			if err != nil {
+				return nil, err
+			}
+			if !allowed {
+				continue
+			}
+		}
+		return &i, nil
 	}
 	return nil, nil
+}
+
+func (s *Server) generationConnectionAllowed(ctx context.Context, ws, brand, id, connector string) (bool, error) {
+	var allowed bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM integrations i WHERE i.workspace_id=$1 AND i.id=$2
+		AND i.connector=$3 AND CASE WHEN $4 THEN integration_serves_assigned_brand(i,$5) ELSE integration_serves(i,$5) END)`,
+		ws, id, connector, plugins.IsID(connector), brand).Scan(&allowed)
+	return allowed, err
 }
 
 type generationProvider struct {
@@ -245,10 +289,15 @@ func (s *Server) listGenerationProviders(w http.ResponseWriter, r *http.Request)
 	out := []generationKind{}
 	for _, kind := range connectors.MediaKinds {
 		k := generationKind{Kind: kind, Providers: []generationProvider{}}
-		for _, id := range media.Providers[kind] {
+		ids, err := s.generationProviders(r.Context(), a.WorkspaceID, kind)
+		if err != nil {
+			s.internal(w, r, err)
+			return
+		}
+		for _, id := range ids {
 			p := generationProvider{Provider: id, Name: id}
 			if s.integrations != nil {
-				if d, ok := s.integrations.Registry.Definition(id); ok {
+				if d, ok := s.integrations.ConnectorDefinitionIn(r.Context(), a.WorkspaceID, id); ok {
 					p.Name = d.Name
 				}
 			}
@@ -423,7 +472,10 @@ func (s *Server) readyGeneration(ctx context.Context, ws, brand string, in gener
 	if len(g.name) > 200 {
 		return g, errInvalid("name is at most 200 characters")
 	}
-	providers := media.Providers[q.Kind]
+	providers, err := s.generationProviders(ctx, ws, q.Kind)
+	if err != nil {
+		return g, err
+	}
 	if in.Provider != "" {
 		if !slices.Contains(providers, in.Provider) {
 			return g, errInvalid("provider for a " + q.Kind + " is one of " + strings.Join(providers, ", "))
@@ -461,9 +513,9 @@ func queueGeneration(ctx context.Context, tx pgx.Tx, a *access, g readyGeneratio
 		by = &a.ActorID
 	}
 	var id string
-	if err := tx.QueryRow(ctx, `INSERT INTO brand_generations (workspace_id, brand_id, kind, connector, integration_id, model, prompt, voice, options, asset_kind, name, created_by, refs, recipe_of)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id::text`,
-		a.WorkspaceID, a.Brand, g.q.Kind, g.conn.Connector, g.conn.ID, g.q.Model, g.q.Prompt, g.q.Voice, g.options, g.assetKind, g.name, by, g.refs, g.recipeOf).Scan(&id); err != nil {
+	if err := tx.QueryRow(ctx, `INSERT INTO brand_generations (workspace_id, brand_id, kind, connector, integration_id, model, prompt, voice, options, asset_kind, name, created_by, refs, recipe_of, provider_account_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NULLIF($15,'')) RETURNING id::text`,
+		a.WorkspaceID, a.Brand, g.q.Kind, g.conn.Connector, g.conn.ID, g.q.Model, g.q.Prompt, g.q.Voice, g.options, g.assetKind, g.name, by, g.refs, g.recipeOf, g.conn.Account.ID).Scan(&id); err != nil {
 		return generationView{}, err
 	}
 	if err := enqueueGeneration(ctx, tx, a.WorkspaceID, id, 0, 0); err != nil {
@@ -583,14 +635,18 @@ func (s *Server) reuseBrandGeneration(w http.ResponseWriter, r *http.Request) {
 func (s *Server) generationFiles(ctx context.Context, g generationView) ([]connectors.MediaFile, string, error) {
 	files := make([]connectors.MediaFile, 0, len(g.References))
 	for _, ref := range g.References {
-		var name, ct string
-		err := s.pool.QueryRow(ctx, `SELECT filename, content_type FROM brand_assets WHERE id = $1 AND workspace_id = $2 AND brand_id = $3 AND archived_at IS NULL`,
-			ref.AssetID, g.ws, g.BrandID).Scan(&name, &ct)
+		var name, ct, kind string
+		var consent *time.Time
+		err := s.pool.QueryRow(ctx, `SELECT filename, content_type, kind, consent_at FROM brand_assets WHERE id = $1 AND workspace_id = $2 AND brand_id = $3 AND archived_at IS NULL`,
+			ref.AssetID, g.ws, g.BrandID).Scan(&name, &ct, &kind, &consent)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, "a reference file was deleted or archived before this was made. Choose another and ask again.", nil
 		}
 		if err != nil {
 			return nil, "", err
+		}
+		if assets.NeedsConsent(kind) && consent == nil {
+			return nil, "a reference file no longer has confirmed consent. Choose another and ask again.", nil
 		}
 		data, err := s.files.Get(ctx, assetKey(g.ws, g.BrandID, ref.AssetID, "original"))
 		if err != nil {
@@ -651,12 +707,18 @@ func (s *Server) RunGeneration(ctx context.Context, ws, id string) error {
 	if g.Status == "done" || g.Status == "failed" {
 		return nil
 	}
-	gen, ok := media.For(g.Provider)
-	if !ok || s.integrations == nil || s.files == nil {
+	if s.integrations == nil || s.files == nil {
 		return s.failGeneration(ctx, g, "not_configured", "this server can no longer make this")
 	}
 	if g.IntegrationID == nil {
 		return s.failGeneration(ctx, g, "connector_needed", "the connection this was to run on was removed. Connect the account again and ask once more.")
+	}
+	allowed, err := s.generationConnectionAllowed(ctx, ws, g.BrandID, *g.IntegrationID, g.Provider)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return s.failGeneration(ctx, g, "connector_needed", "the connection this was to run on is no longer available to this brand. Choose a connection and ask again.")
 	}
 	o, err := s.integrations.Open(ctx, s.pool, ws, *g.IntegrationID)
 	if err != nil {
@@ -668,6 +730,16 @@ func (s *Server) RunGeneration(ctx context.Context, ws, id string) error {
 			return s.failGeneration(ctx, g, "connector_needed", "the connection this was to run on was removed. Connect the account again and ask once more.")
 		}
 		return err
+	}
+	if g.providerAccountID != nil && o.Account.ID != *g.providerAccountID {
+		return s.failGeneration(ctx, g, "connector_needed", "the account this was to run on changed. Choose a connection and ask again.")
+	}
+	gen, ok := connectors.As[connectors.MediaGenerator](o.Connector)
+	if !ok {
+		gen, ok = media.For(g.Provider)
+	}
+	if !ok {
+		return s.failGeneration(ctx, g, "not_configured", "the connector no longer supports this kind of media")
 	}
 	q := connectors.MediaRequest{Kind: g.Kind, Model: g.Model, Prompt: g.Prompt, Voice: g.Voice, Options: g.Options}
 	if len(q.Options) == 0 {
@@ -717,6 +789,16 @@ func (s *Server) RunGeneration(ctx context.Context, ws, id string) error {
 			return enqueueGeneration(ctx, s.pool, ws, g.ID, int(time.Now().Unix()), 10*time.Second)
 		}
 	} else {
+		if plugins.IsID(o.Connector.Definition().ID) && len(g.References) > 0 {
+			files, gone, err := s.generationFiles(ctx, g)
+			if err != nil {
+				return err
+			}
+			if gone != "" {
+				return s.failGeneration(ctx, g, "reference_missing", gone)
+			}
+			q.Files = files
+		}
 		run, err = gen.FetchMedia(ctx, o.Client, o.Creds, q, g.runID)
 		if err != nil {
 			var ce *connectors.Error

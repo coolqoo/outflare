@@ -79,7 +79,7 @@ func (s *Service) Refresh(ctx context.Context, j jobs.Job) error {
 	if !o.Serves(p.BrandID, all) {
 		return fmt.Errorf("%w: connection does not serve brand", jobs.ErrPermanent)
 	}
-	reader, ok := o.Connector.(connectors.WebVitalsReader)
+	reader, ok := connectors.As[connectors.WebVitalsReader](o.Connector)
 	if !ok {
 		return fmt.Errorf("%w: connect Chrome UX Report", jobs.ErrPermanent)
 	}

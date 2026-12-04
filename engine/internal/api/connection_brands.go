@@ -300,7 +300,7 @@ func (s *Server) unassigned(ctx context.Context, ws string) ([]unassignedConnect
 	var brands []brandHint
 	out := []unassignedConnection{}
 	for _, i := range list {
-		v := s.view(i)
+		v := s.view(ctx, i)
 		base := unassignedConnection{IntegrationID: i.ID, Connector: i.Connector, ConnectorName: v.ConnectorName, Name: i.Name, BrandKind: i.BrandKind,
 			SignedInAs: cmp.Or(i.Account.Email, i.Account.Name), Details: i.Account.Details, ConnectedAt: i.CreatedAt,
 			ConnectedBy: makerNames[i.ID], ConnectedWith: connectedWith(i, list, makers)}

@@ -204,7 +204,7 @@ func (s *Server) ipLookupBrand(ctx context.Context, ws, brand string) (*ipLookup
 			Props: map[string]any{"brand_id": brand}}, ipLookupErrorCode(err), err)
 		return b, nil
 	}
-	scorer, ok := o.Connector.(connectors.IPScorer)
+	scorer, ok := connectors.As[connectors.IPScorer](o.Connector)
 	if !ok || !o.Connector.Definition().Has(connectors.CapIPScore) {
 		b.off = true
 		return b, nil

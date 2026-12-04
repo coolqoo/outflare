@@ -276,7 +276,7 @@ func (s *Server) setAlertSettings(w http.ResponseWriter, r *http.Request) {
 		if i >= 0 {
 			chat = list[i]
 		} else {
-			finder, _ := o.Connector.(connectors.ChannelFinder)
+			finder, _ := connectors.As[connectors.ChannelFinder](o.Connector)
 			if finder == nil {
 				writeError(w, r, http.StatusBadRequest, "invalid_request", "telegram_chat is not a chat this bot can see; GET .../alerts/channels lists them")
 				return
@@ -398,7 +398,7 @@ func (s *Server) openNotifier(w http.ResponseWriter, r *http.Request, a *access,
 		s.connectorFailed(w, r, err)
 		return openedNotifier{}, false
 	}
-	n, ok := o.Connector.(connectors.Notifier)
+	n, ok := connectors.As[connectors.Notifier](o.Connector)
 	if !ok {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "that connection can't post alerts; connect Slack or a Telegram bot under Connectors")
 		return openedNotifier{}, false

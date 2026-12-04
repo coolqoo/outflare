@@ -473,7 +473,7 @@ func (s *Server) publishContent(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	pub, ok := o.Connector.(connectors.CMSPublisher)
+	pub, ok := connectors.As[connectors.CMSPublisher](o.Connector)
 	if !ok {
 		writeError(w, r, http.StatusConflict, "connector_needed", o.Connector.Definition().Name+" does not publish content; connect WordPress or Ghost")
 		return

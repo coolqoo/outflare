@@ -584,3 +584,16 @@ events, with only bounded categories and flags. Template browsing and optional
 AI instructions use `ui.sales_dialog_opened` with `template_picker` or `ai_instructions`.
 
 `ui.sales_ai_preview_discarded` records discarding an AI preview without applying it; it carries no message content.
+
+Connector plugin installs and version changes emit `connector_plugin.installed`,
+`connector_plugin.enabled`, `connector_plugin.disabled`, `connector_plugin.removed`
+and `connector_plugin.version_changed`. Package preparation and operations
+emit `connector_plugin.download_queued`, `connector_plugin.package_validated`,
+`connector_plugin.run_queued` `connector_plugin.run_completed` and `connector_plugin.hooks_removed`. Failures
+use `connector_plugin.download_failed`, `connector_plugin.lookup_failed`
+and `connector_plugin.run_failed` with the error code. A waiting worker
+records `job.paused`. The browser records `ui.connector_plugin_store_opened`
+and `ui.connector_plugin_tab_opened` when someone navigates the store.
+
+Refreshing a signed connector catalog emits `connector_plugin.catalog_refresh_queued`
+and then `connector_plugin.catalog_refreshed` when a verified list is stored.

@@ -7780,7 +7780,7 @@ class Operations(_Mixin):
         name: str | None = None,
         options: dict[str, Any] | None = None,
         prompt: str | None = None,
-        provider: Literal["openai", "fal", "elevenlabs"] | None = None,
+        provider: str | None = None,
         references: list[dict[str, Any]] | None = None,
         voice: str | None = None,
         extra_body: dict[str, Any] | None = None,
@@ -17554,6 +17554,57 @@ class Operations(_Mixin):
             query={"theme": theme},
         )
 
+    def get_connector_plugin_download(
+        self,
+        id: str,
+        *,
+        ws: str | None = None,
+    ) -> Any:
+        """Read the status of a package download.
+
+        Needs: the integrations.read scope.
+        GET /v1/workspaces/{ws}/plugins/downloads/{id}
+        """
+        return self._call(
+            "GET",
+            "/v1/workspaces/{ws}/plugins/downloads/{id}",
+            path={"id": id, "ws": ws},
+        )
+
+    def get_connector_plugin_package(
+        self,
+        digest: str,
+        *,
+        ws: str | None = None,
+    ) -> Any:
+        """Read a validated package before approving its permissions.
+
+        Needs: the integrations.read scope.
+        GET /v1/workspaces/{ws}/plugins/packages/{digest}
+        """
+        return self._call(
+            "GET",
+            "/v1/workspaces/{ws}/plugins/packages/{digest}",
+            path={"digest": digest, "ws": ws},
+        )
+
+    def get_connector_plugin_run(
+        self,
+        id: str,
+        *,
+        brand: str | None = None,
+    ) -> Any:
+        """Read an operation status and result.
+
+        Needs: the integrations.read scope.
+        GET /v1/brands/{brand}/plugin-runs/{id}
+        """
+        return self._call(
+            "GET",
+            "/v1/brands/{brand}/plugin-runs/{id}",
+            path={"id": id, "brand": brand},
+        )
+
     def get_consent_banner(
         self,
         id: str,
@@ -19687,6 +19738,23 @@ class Operations(_Mixin):
             "GET",
             "/v1/brands/{brand}/install-health",
             path={"brand": brand},
+        )
+
+    def get_installed_connector_plugin(
+        self,
+        connector: str,
+        *,
+        ws: str | None = None,
+    ) -> Any:
+        """Read an installation and its available versions.
+
+        Needs: the integrations.read scope.
+        GET /v1/workspaces/{ws}/plugins/{connector}
+        """
+        return self._call(
+            "GET",
+            "/v1/workspaces/{ws}/plugins/{connector}",
+            path={"connector": connector, "ws": ws},
         )
 
     def get_integration(
@@ -25141,6 +25209,28 @@ class Operations(_Mixin):
             idempotency_key=idempotency_key,
         )
 
+    def install_connector_plugin(
+        self,
+        *,
+        ws: str | None = None,
+        digest: str,
+        extra_body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Install a previously validated package by digest.
+
+        Needs: the integrations.manage scope.
+        POST /v1/workspaces/{ws}/plugins
+        """
+        return self._call(
+            "POST",
+            "/v1/workspaces/{ws}/plugins",
+            path={"ws": ws},
+            body={"digest": digest},
+            extra_body=extra_body,
+            idempotency_key=idempotency_key,
+        )
+
     def integration_o_auth_callback(
         self,
     ) -> Any:
@@ -27791,6 +27881,57 @@ class Operations(_Mixin):
         return self._call(
             "GET",
             "/v1/connectors",
+        )
+
+    def list_connector_plugin_operations(
+        self,
+        id: str,
+        *,
+        brand: str | None = None,
+    ) -> Any:
+        """List a connection’s custom operations.
+
+        Split connections return an empty list because their provider accounts are assigned to brands individually.
+
+        Needs: the integrations.read scope.
+        GET /v1/brands/{brand}/integrations/{id}/operations
+        """
+        return self._call(
+            "GET",
+            "/v1/brands/{brand}/integrations/{id}/operations",
+            path={"id": id, "brand": brand},
+        )
+
+    def list_connector_plugin_runs(
+        self,
+        *,
+        brand: str | None = None,
+    ) -> Any:
+        """List recent custom connector operations.
+
+        Needs: the integrations.read scope.
+        GET /v1/brands/{brand}/plugin-runs
+        """
+        return self._call(
+            "GET",
+            "/v1/brands/{brand}/plugin-runs",
+            path={"brand": brand},
+        )
+
+    def list_connector_plugins(
+        self,
+        *,
+        ws: str | None = None,
+    ) -> Any:
+        """Browse reviewed connector plugin packages.
+
+        Needs: the integrations.read scope.
+        GET /v1/workspaces/{ws}/plugins/catalog
+        """
+        return self._call(
+            "GET",
+            "/v1/workspaces/{ws}/plugins/catalog",
+            path={"ws": ws},
         )
 
     def list_connectors(
@@ -30660,6 +30801,22 @@ class Operations(_Mixin):
             "/v1/brands/{brand}/insights",
             path={"brand": brand},
             query={"kind": kind, "limit": limit, "cursor": cursor, "fields": fields},
+        )
+
+    def list_installed_connector_plugins(
+        self,
+        *,
+        ws: str | None = None,
+    ) -> Any:
+        """List plugin installations and their status.
+
+        Needs: the integrations.read scope.
+        GET /v1/workspaces/{ws}/plugins
+        """
+        return self._call(
+            "GET",
+            "/v1/workspaces/{ws}/plugins",
+            path={"ws": ws},
         )
 
     def list_integration_models(
@@ -36895,6 +37052,30 @@ class Operations(_Mixin):
             idempotency_key=idempotency_key,
         )
 
+    def prepare_connector_plugin(
+        self,
+        *,
+        ws: str | None = None,
+        catalog_digest: str | None = None,
+        upload: str | None = None,
+        url: str | None = None,
+        extra_body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Validate an uploaded or catalog package, or queue a download.
+
+        Needs: the integrations.manage scope.
+        POST /v1/workspaces/{ws}/plugins/packages
+        """
+        return self._call(
+            "POST",
+            "/v1/workspaces/{ws}/plugins/packages",
+            path={"ws": ws},
+            body={"catalog_digest": catalog_digest, "upload": upload, "url": url},
+            extra_body=extra_body,
+            idempotency_key=idempotency_key,
+        )
+
     def preview_ad_campaign_locations(
         self,
         id: str,
@@ -38811,6 +38992,24 @@ class Operations(_Mixin):
             idempotency_key=idempotency_key,
         )
 
+    def refresh_connector_plugin_catalog(
+        self,
+        *,
+        ws: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Queue a refresh of the configured signed plugin catalog.
+
+        Needs: the integrations.manage scope.
+        POST /v1/workspaces/{ws}/plugins/catalog/refresh
+        """
+        return self._call(
+            "POST",
+            "/v1/workspaces/{ws}/plugins/catalog/refresh",
+            path={"ws": ws},
+            idempotency_key=idempotency_key,
+        )
+
     def refresh_coverage_opportunities(
         self,
         *,
@@ -39478,6 +39677,27 @@ class Operations(_Mixin):
             "DELETE",
             "/v1/brands/{brand}/inbox/{id}/followers/{user}",
             path={"id": id, "user": user, "brand": brand},
+            idempotency_key=idempotency_key,
+        )
+
+    def remove_installed_connector_plugin(
+        self,
+        connector: str,
+        *,
+        ws: str | None = None,
+        generation: int,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Remove an installation and retain its connections and history.
+
+        Needs: the integrations.manage scope.
+        DELETE /v1/workspaces/{ws}/plugins/{connector}
+        """
+        return self._call(
+            "DELETE",
+            "/v1/workspaces/{ws}/plugins/{connector}",
+            path={"connector": connector, "ws": ws},
+            query={"generation": generation},
             idempotency_key=idempotency_key,
         )
 
@@ -41295,6 +41515,32 @@ class Operations(_Mixin):
             "POST",
             "/v1/workspaces/{ws}/allocation/run",
             path={"ws": ws},
+            idempotency_key=idempotency_key,
+        )
+
+    def run_connector_plugin_operation(
+        self,
+        *,
+        brand: str | None = None,
+        input: dict[str, Any],
+        integration_id: str,
+        operation: str,
+        extra_body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Queue a custom connector operation.
+
+        Requires a brand or shared connection. Split connections cannot run custom operations.
+
+        Needs: the integrations.manage scope.
+        POST /v1/brands/{brand}/plugin-runs
+        """
+        return self._call(
+            "POST",
+            "/v1/brands/{brand}/plugin-runs",
+            path={"brand": brand},
+            body={"input": input, "integration_id": integration_id, "operation": operation},
+            extra_body=extra_body,
             idempotency_key=idempotency_key,
         )
 
@@ -50441,6 +50687,31 @@ class Operations(_Mixin):
             "/v1/brands/{brand}/insight-alerts/{alert}",
             path={"alert": alert, "brand": brand},
             body={"condition": condition, "insight_id": insight_id, "threshold": threshold},
+            extra_body=extra_body,
+            idempotency_key=idempotency_key,
+        )
+
+    def update_installed_connector_plugin(
+        self,
+        connector: str,
+        *,
+        ws: str | None = None,
+        digest: str | None = None,
+        generation: int,
+        status: Literal["enabled", "disabled"],
+        extra_body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Enable, disable, upgrade or roll back a connector plugin.
+
+        Needs: the integrations.manage scope.
+        PATCH /v1/workspaces/{ws}/plugins/{connector}
+        """
+        return self._call(
+            "PATCH",
+            "/v1/workspaces/{ws}/plugins/{connector}",
+            path={"connector": connector, "ws": ws},
+            body={"digest": digest, "generation": generation, "status": status},
             extra_body=extra_body,
             idempotency_key=idempotency_key,
         )

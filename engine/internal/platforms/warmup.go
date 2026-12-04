@@ -67,7 +67,7 @@ func (s *Service) SetWarmup(ctx context.Context, ws, mailboxID, integrationID st
 	if err != nil {
 		return err
 	}
-	ctl, ok := op.Connector.(connectors.WarmupController)
+	ctl, ok := connectors.As[connectors.WarmupController](op.Connector)
 	if !ok {
 		return nil
 	}

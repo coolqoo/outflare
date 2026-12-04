@@ -15,6 +15,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Switch } from "@/components/ui/switch";
 import { ConnectorLogo } from "@/components/connector-logo";
 import { type ConnectionUsage, UsageLimits, usageLine } from "./ConnectionUsage";
+import { ConnectorPluginStore } from "./ConnectorPluginStore";
 import { SupplierMailboxes } from "./SupplierMailboxes";
 import { LiveUpdates } from "@/components/live-updates";
 import { ImportDialog } from "./ImportDialog";
@@ -116,6 +117,7 @@ export function Connectors({ ws, canManage, canVerify, canImport, open, setOpen,
   const [deploys, setDeploys] = useState<Integration | null>(null);
   const [sharing, setSharing] = useState<Integration | null>(null);
   const [query, setQuery] = useState("");
+  const [showStore, setShowStore] = useState(false);
   // Narrowed to one brand, the page lists the connections that brand uses:
   // its own and the workspace's shared with it.
   const { brand, query: brandQuery, brands } = useBrand(ws);
@@ -270,9 +272,22 @@ export function Connectors({ ws, canManage, canVerify, canImport, open, setOpen,
           : <>Plug Outflare into the tools you already use. Nothing here is required: add mailboxes and leads yourself and you can send today. Connect a tool once and every brand can use it. Everything on this page works over the API and MCP too.</>}
       />
 
-      <AgentConnect go={go} />
+      <div className="flex items-center gap-2">
+        <Button variant={showStore ? "ghost" : "primary"} onClick={() => setShowStore(false)}>Connections</Button>
+        <Button variant={showStore ? "primary" : "ghost"} onClick={() => {
+          setShowStore(true);
+          track("ui.connector_plugin_store_opened", {});
+        }}>Plugin store</Button>
+      </div>
+      {showStore ? <ConnectorPluginStore key={ws} ws={ws} canManage={canManage} onChanged={load} onConnect={async (id) => {
+        const result = await api.GET("/v1/workspaces/{ws}/connectors", { params: { path: { ws } } });
+        const def = result.data?.data.find((c) => c.id === id);
+        if (!def || def.status !== "available") return toast(result.error ? errorMessage(result.error) : "Enable this plugin before connecting an account.", "error");
+        setShowStore(false);
+        setConnecting({ def });
+      }} /> : <AgentConnect go={go} /> }
 
-      {integrations === null || catalog === null ? (
+      {!showStore && (integrations === null || catalog === null ? (
         <Loading />
       ) : (
         <>
@@ -402,7 +417,7 @@ export function Connectors({ ws, canManage, canVerify, canImport, open, setOpen,
             ))}
           </section>
         </>
-      )}
+      ))}
 
       {importing && <ImportDialog ws={ws} integration={importing} onClose={() => setImporting(null)} go={go} />}
       {importingCRM && <CRMImportDialog ws={ws} integration={importingCRM} onClose={() => setImportingCRM(null)} />}

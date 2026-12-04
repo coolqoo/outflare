@@ -47,7 +47,7 @@ type SEOBudgetError = seosync.BudgetError
 // budget first and books what the call cost, as the engine's own SEO
 // reads do. A connection without the report answers an error.
 func (c *Connection) ReadSEO(ctx context.Context, q SEOQuery) (SEOReport, error) {
-	r, ok := c.o.Connector.(connectors.SEOReader)
+	r, ok := connectors.As[connectors.SEOReader](c.o.Connector)
 	if !ok {
 		return SEOReport{}, ErrNotConnected
 	}

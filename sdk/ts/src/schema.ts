@@ -5463,6 +5463,221 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/brands/{brand}/integrations/{id}/operations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The brand's id. Brand data lives under /v1/brands/{brand}/, so it keeps its URLs wherever the brand is. */
+                brand: components["parameters"]["BrandID"];
+                id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * List a connection’s custom operations
+         * @description Split connections return an empty list because their provider accounts are assigned to brands individually.
+         */
+        get: operations["listConnectorPluginOperations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/brands/{brand}/plugin-runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The brand's id. Brand data lives under /v1/brands/{brand}/, so it keeps its URLs wherever the brand is. */
+                brand: components["parameters"]["BrandID"];
+            };
+            cookie?: never;
+        };
+        /** List recent custom connector operations */
+        get: operations["listConnectorPluginRuns"];
+        put?: never;
+        /**
+         * Queue a custom connector operation
+         * @description Requires a brand or shared connection. Split connections cannot run custom operations.
+         */
+        post: operations["runConnectorPluginOperation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/brands/{brand}/plugin-runs/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The brand's id. Brand data lives under /v1/brands/{brand}/, so it keeps its URLs wherever the brand is. */
+                brand: components["parameters"]["BrandID"];
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** Read an operation status and result */
+        get: operations["getConnectorPluginRun"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{ws}/plugins/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The workspace ID, or its slug (its name in web app URLs). IDs never change; a slug can, so store IDs. */
+                ws: components["parameters"]["Workspace"];
+            };
+            cookie?: never;
+        };
+        /** Browse reviewed connector plugin packages */
+        get: operations["listConnectorPlugins"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{ws}/plugins/catalog/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The workspace ID, or its slug (its name in web app URLs). IDs never change; a slug can, so store IDs. */
+                ws: components["parameters"]["Workspace"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Queue a refresh of the configured signed plugin catalog */
+        post: operations["refreshConnectorPluginCatalog"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{ws}/plugins/packages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The workspace ID, or its slug (its name in web app URLs). IDs never change; a slug can, so store IDs. */
+                ws: components["parameters"]["Workspace"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Validate an uploaded or catalog package, or queue a download */
+        post: operations["prepareConnectorPlugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{ws}/plugins/packages/{digest}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The workspace ID, or its slug (its name in web app URLs). IDs never change; a slug can, so store IDs. */
+                ws: components["parameters"]["Workspace"];
+                digest: string;
+            };
+            cookie?: never;
+        };
+        /** Read a validated package before approving its permissions */
+        get: operations["getConnectorPluginPackage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{ws}/plugins/downloads/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The workspace ID, or its slug (its name in web app URLs). IDs never change; a slug can, so store IDs. */
+                ws: components["parameters"]["Workspace"];
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** Read the status of a package download */
+        get: operations["getConnectorPluginDownload"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{ws}/plugins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The workspace ID, or its slug (its name in web app URLs). IDs never change; a slug can, so store IDs. */
+                ws: components["parameters"]["Workspace"];
+            };
+            cookie?: never;
+        };
+        /** List plugin installations and their status */
+        get: operations["listInstalledConnectorPlugins"];
+        put?: never;
+        /** Install a previously validated package by digest */
+        post: operations["installConnectorPlugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{ws}/plugins/{connector}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The workspace ID, or its slug (its name in web app URLs). IDs never change; a slug can, so store IDs. */
+                ws: components["parameters"]["Workspace"];
+                connector: string;
+            };
+            cookie?: never;
+        };
+        /** Read an installation and its available versions */
+        get: operations["getInstalledConnectorPlugin"];
+        put?: never;
+        post?: never;
+        /** Remove an installation and retain its connections and history */
+        delete: operations["removeInstalledConnectorPlugin"];
+        options?: never;
+        head?: never;
+        /** Enable, disable, upgrade or roll back a connector plugin */
+        patch: operations["updateInstalledConnectorPlugin"];
+        trace?: never;
+    };
     "/v1/workspaces/{ws}/connectors": {
         parameters: {
             query?: never;
@@ -51557,11 +51772,8 @@ export interface components {
             kind: components["schemas"]["BrandGenerationKind"];
             /** @description Brand files to make it from: a picture of a person or a scene to keep the same, a voice-over a video is made to, a video to upscale. Not for a voice. */
             references?: components["schemas"]["BrandGenerationReference"][];
-            /**
-             * @description Which account makes it. Left out, the first one the brand has connected for the kind: OpenAI then fal.ai for a picture, fal.ai for a video, ElevenLabs for a voice.
-             * @enum {string}
-             */
-            provider?: "openai" | "fal" | "elevenlabs";
+            /** @description The connector ID that produces the asset. If omitted, use the first connected provider for the kind. */
+            provider?: string;
             /** @description The provider's own id for the model, such as an OpenAI image model, a fal.ai endpoint (owner/app/path) or an ElevenLabs model id. */
             model: string;
             /** @description What to make; for a voice, the script to read out. Needed unless the model only works on a reference file, as an upscaler does. */
@@ -55001,6 +55213,117 @@ export interface components {
              * @enum {string|null}
              */
             suggested_because: "site" | "name" | "same_sign_in" | "email_domain" | null;
+        };
+        ConnectorPluginOperation: {
+            id: string;
+            summary: string;
+            input_schema: {
+                [key: string]: unknown;
+            };
+            output_schema: {
+                [key: string]: unknown;
+            };
+        };
+        ConnectorPluginOperations: {
+            data: components["schemas"]["ConnectorPluginOperation"][];
+        };
+        ConnectorPluginRunInput: {
+            /** Format: uuid */
+            integration_id: string;
+            operation: string;
+            input: {
+                [key: string]: unknown;
+            };
+        };
+        ConnectorPluginRun: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            brand_id: string;
+            /** Format: uuid */
+            integration_id?: string;
+            connector: string;
+            operation: string;
+            digest: string;
+            /** @enum {string} */
+            status: "queued" | "succeeded" | "failed";
+            input: {
+                [key: string]: unknown;
+            };
+            result?: {
+                [key: string]: unknown;
+            };
+            error_code?: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            finished_at?: string;
+        };
+        ConnectorPluginRuns: {
+            data: components["schemas"]["ConnectorPluginRun"][];
+        };
+        /** @description Provide exactly one package source. Uploads are Base64 encoded ZIP files. */
+        ConnectorPluginSource: {
+            upload?: string;
+            /** Format: uri */
+            url?: string;
+            catalog_digest?: string;
+        };
+        ConnectorPluginPackage: {
+            abi: number;
+            id: string;
+            publisher: string;
+            version: string;
+            name: string;
+            category: components["schemas"]["ConnectorCategory"];
+            summary: string;
+            /** Format: uri */
+            website: string;
+            /** Format: uri */
+            docs_url: string;
+            brand_kind?: components["schemas"]["ConnectionKind"];
+            capabilities: string[];
+            interfaces: string[];
+            hosts: string[];
+            fields: components["schemas"]["ConnectorField"][];
+            /** @description SHA-256 of the exact ZIP. */
+            digest: string;
+            /** @description The exact package is reviewed and shipped in the store. */
+            trusted: boolean;
+            /** @description Optional Base64 encoded PNG from the package. */
+            logo?: string;
+            operations?: components["schemas"]["ConnectorPluginOperation"][];
+        };
+        ConnectorPlugin: components["schemas"]["ConnectorPluginPackage"] & {
+            connector: string;
+            /** @enum {string} */
+            status: "enabled" | "disabled" | "removed";
+            generation: number;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        ConnectorPluginDetail: {
+            installation: components["schemas"]["ConnectorPlugin"];
+            versions: components["schemas"]["ConnectorPluginPackage"][];
+        };
+        ConnectorPluginDownload: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            status: "queued" | "ready" | "failed";
+            digest?: string;
+            error_code?: string;
+        };
+        ConnectorPluginInstall: {
+            digest: string;
+        };
+        ConnectorPluginUpdate: {
+            /** @description Generation from the installation the caller reviewed. */
+            generation: number;
+            /** @enum {string} */
+            status: "enabled" | "disabled";
+            /** @description Validated package digest for upgrades or rollbacks. */
+            digest?: string;
         };
         Connector: {
             /** @example zerobounce */
@@ -60371,7 +60694,7 @@ export interface components {
         AISampleModelInput: {
             /**
              * Format: uuid
-             * @description One of the workspace's AI model connections, or for surface screen one of its answer readers (DataForSEO).
+             * @description One of the workspace's AI model connections, or for surface screen one of its connected answer readers.
              */
             integration_id: string;
             /**
@@ -60380,7 +60703,7 @@ export interface components {
              */
             surface?: "api" | "screen";
             /**
-             * @description The model id, or for surface screen the assistant: chatgpt or gemini.
+             * @description The model id, or for surface screen an assistant listed by the selected answer reader.
              * @example openai/gpt-5
              */
             model: string;
@@ -60393,8 +60716,7 @@ export interface components {
         AISampleModel: {
             /** Format: uuid */
             integration_id: string;
-            /** @enum {string} */
-            provider: "claude" | "openai" | "gemini" | "mistral" | "xai" | "deepseek" | "openrouter" | "vercel_ai_gateway" | "requesty" | "dataforseo";
+            provider: components["schemas"]["AIModelConnectorID"] | "dataforseo";
             /** @enum {string} */
             surface?: "api" | "screen";
             model: string;
@@ -65591,6 +65913,7 @@ export interface components {
             /** @example 2000 */
             output_cents_per_million: number;
         };
+        AIModelConnectorID: ("claude" | "openai" | "gemini" | "mistral" | "xai" | "deepseek" | "openrouter" | "vercel_ai_gateway" | "requesty") | string;
         AISettings: {
             /**
              * Format: uuid
@@ -65606,8 +65929,7 @@ export interface components {
             /** @description The models the workspace chose per task, as saved. A choice made for another provider than the one in use is kept but ignored. */
             task_models: {
                 [key: string]: {
-                    /** @enum {string} */
-                    provider: "claude" | "openai" | "gemini" | "mistral" | "xai" | "deepseek" | "openrouter" | "vercel_ai_gateway" | "requesty";
+                    provider: components["schemas"]["AIModelConnectorID"];
                     model: string;
                     input_cents_per_million?: number;
                     output_cents_per_million?: number;
@@ -65635,8 +65957,7 @@ export interface components {
             domain_research_spent_this_month_cents: number;
             /** @description The model in use now; null when none can be. */
             active: null | {
-                /** @enum {string} */
-                provider: "claude" | "openai" | "gemini" | "mistral" | "xai" | "deepseek" | "openrouter" | "vercel_ai_gateway" | "requesty";
+                provider: components["schemas"]["AIModelConnectorID"];
                 provider_name: string;
                 /** Format: uuid */
                 integration_id: string;
@@ -87505,6 +87826,385 @@ export interface operations {
                 content?: never;
             };
             404: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    listConnectorPluginOperations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The brand's id. Brand data lives under /v1/brands/{brand}/, so it keeps its URLs wherever the brand is. */
+                brand: components["parameters"]["BrandID"];
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Connector operation response. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorPluginOperations"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listConnectorPluginRuns: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The brand's id. Brand data lives under /v1/brands/{brand}/, so it keeps its URLs wherever the brand is. */
+                brand: components["parameters"]["BrandID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Connector operation response. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorPluginRuns"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    runConnectorPluginOperation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The brand's id. Brand data lives under /v1/brands/{brand}/, so it keeps its URLs wherever the brand is. */
+                brand: components["parameters"]["BrandID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConnectorPluginRunInput"];
+            };
+        };
+        responses: {
+            /** @description Connector operation response. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorPluginRun"] | components["schemas"]["MissionHeld"];
+                };
+            };
+            409: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    getConnectorPluginRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The brand's id. Brand data lives under /v1/brands/{brand}/, so it keeps its URLs wherever the brand is. */
+                brand: components["parameters"]["BrandID"];
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Connector operation response. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorPluginRun"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listConnectorPlugins: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The workspace ID, or its slug (its name in web app URLs). IDs never change; a slug can, so store IDs. */
+                ws: components["parameters"]["Workspace"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Plugin store response. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        refresh_available: boolean;
+                        data: components["schemas"]["ConnectorPluginPackage"][];
+                    };
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    refreshConnectorPluginCatalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The workspace ID, or its slug (its name in web app URLs). IDs never change; a slug can, so store IDs. */
+                ws: components["parameters"]["Workspace"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The catalog refresh task or a mission approval. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorPluginDownload"] | components["schemas"]["MissionHeld"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    prepareConnectorPlugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The workspace ID, or its slug (its name in web app URLs). IDs never change; a slug can, so store IDs. */
+                ws: components["parameters"]["Workspace"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConnectorPluginSource"];
+            };
+        };
+        responses: {
+            /** @description Plugin store response. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorPluginPackage"];
+                };
+            };
+            /** @description Plugin store response. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorPluginDownload"] | components["schemas"]["MissionHeld"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getConnectorPluginPackage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The workspace ID, or its slug (its name in web app URLs). IDs never change; a slug can, so store IDs. */
+                ws: components["parameters"]["Workspace"];
+                digest: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Plugin store response. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorPluginPackage"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getConnectorPluginDownload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The workspace ID, or its slug (its name in web app URLs). IDs never change; a slug can, so store IDs. */
+                ws: components["parameters"]["Workspace"];
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Plugin store response. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorPluginDownload"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listInstalledConnectorPlugins: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The workspace ID, or its slug (its name in web app URLs). IDs never change; a slug can, so store IDs. */
+                ws: components["parameters"]["Workspace"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Plugin store response. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["ConnectorPlugin"][];
+                    };
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    installConnectorPlugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The workspace ID, or its slug (its name in web app URLs). IDs never change; a slug can, so store IDs. */
+                ws: components["parameters"]["Workspace"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConnectorPluginInstall"];
+            };
+        };
+        responses: {
+            /** @description Plugin store response. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorPlugin"];
+                };
+            };
+            202: components["responses"]["MissionHeld"];
+            default: components["responses"]["Error"];
+        };
+    };
+    getInstalledConnectorPlugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The workspace ID, or its slug (its name in web app URLs). IDs never change; a slug can, so store IDs. */
+                ws: components["parameters"]["Workspace"];
+                connector: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Plugin store response. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorPluginDetail"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    removeInstalledConnectorPlugin: {
+        parameters: {
+            query: {
+                generation: number;
+            };
+            header?: never;
+            path: {
+                /** @description The workspace ID, or its slug (its name in web app URLs). IDs never change; a slug can, so store IDs. */
+                ws: components["parameters"]["Workspace"];
+                connector: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Plugin store response. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorPlugin"];
+                };
+            };
+            202: components["responses"]["MissionHeld"];
+            default: components["responses"]["Error"];
+        };
+    };
+    updateInstalledConnectorPlugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The workspace ID, or its slug (its name in web app URLs). IDs never change; a slug can, so store IDs. */
+                ws: components["parameters"]["Workspace"];
+                connector: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConnectorPluginUpdate"];
+            };
+        };
+        responses: {
+            /** @description Plugin store response. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorPlugin"];
+                };
+            };
+            202: components["responses"]["MissionHeld"];
             default: components["responses"]["Error"];
         };
     };

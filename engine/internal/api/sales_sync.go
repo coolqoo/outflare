@@ -207,7 +207,7 @@ func (s *Server) salesSyncJob(ctx context.Context, job jobs.Job) (runErr error) 
 			if e != nil {
 				return e
 			}
-			source, ok := opened.Connector.(connectors.ReplyThreadSource)
+			source, ok := connectors.As[connectors.ReplyThreadSource](opened.Connector)
 			if !ok || opened.Connector.Definition().ID != "emailbison" || opened.BrandID != nil && *opened.BrandID != a.Brand || len(opened.BrandIDs) > 0 && !slices.Contains(opened.BrandIDs, a.Brand) {
 				return errors.New("original EmailBison source is unavailable")
 			}

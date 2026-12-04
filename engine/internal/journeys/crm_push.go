@@ -84,7 +84,7 @@ func crmPushCall(ctx context.Context, c *call) callResult {
 	case err != nil:
 		return retry("connector_unavailable", shortErr(err))
 	}
-	p, ok := o.Connector.(connectors.ContactPusher)
+	p, ok := connectors.As[connectors.ContactPusher](o.Connector)
 	if !ok || !o.Connector.Definition().Has(connectors.CapPushContacts) {
 		return failed("connector_needed", "that connection can't create contacts")
 	}

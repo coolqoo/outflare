@@ -119,7 +119,7 @@ func (s *Syncer) readCompetitor(ctx context.Context, ws, integrationID, competit
 		}
 		return nil
 	}
-	r, ok := o.Connector.(connectors.SEOReader)
+	r, ok := connectors.As[connectors.SEOReader](o.Connector)
 	if !ok {
 		return nil
 	}

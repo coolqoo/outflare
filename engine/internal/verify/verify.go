@@ -305,7 +305,7 @@ func (s *Service) Verify(ctx context.Context, ws string, emails []string, force 
 		case err != nil:
 			return nil, err
 		default:
-			pv, ok := opened.Connector.(connectors.Verifier)
+			pv, ok := connectors.As[connectors.Verifier](opened.Connector)
 			if !ok {
 				return nil, fmt.Errorf("%w: integration %s cannot verify emails", jobs.ErrPermanent, opened.ID)
 			}
@@ -330,7 +330,7 @@ func (s *Service) Verify(ctx context.Context, ws string, emails []string, force 
 	// other verifier to ask instead, when it has one.
 	var second *secondVerifier
 	if opened != nil {
-		if _, ok := v.(connectors.FallbackVerifier); ok {
+		if _, ok := connectors.As[connectors.FallbackVerifier](v); ok {
 			if second, err = s.secondVerifier(ctx, ws, opened.ID, opened.Connector.Definition().ID); err != nil {
 				return nil, err
 			}
@@ -342,7 +342,7 @@ func (s *Service) Verify(ctx context.Context, ws string, emails []string, force 
 	var accounts []*connectors.Opened
 	var across connectors.AccountsVerifier
 	if opened != nil {
-		if av, ok := v.(connectors.AccountsVerifier); ok {
+		if av, ok := connectors.As[connectors.AccountsVerifier](v); ok {
 			if accounts, err = s.sameConnector(ctx, ws, opened); err != nil {
 				return nil, err
 			}
@@ -357,7 +357,7 @@ func (s *Service) Verify(ctx context.Context, ws string, emails []string, force 
 	}
 	// One address gets 40 seconds, or what the verifier says it needs.
 	perAddress := 40 * time.Second
-	if sv, ok := v.(connectors.SlowVerifier); ok && opened != nil && sv.VerifyWait() > perAddress {
+	if sv, ok := connectors.As[connectors.SlowVerifier](v); ok && opened != nil && sv.VerifyWait() > perAddress {
 		perAddress = sv.VerifyWait()
 	}
 
@@ -398,7 +398,7 @@ func (s *Service) Verify(ctx context.Context, ws string, emails []string, force 
 				r, answered[i], err = across.VerifyAcross(cctx, opened.Client, creds, e, fallback)
 				answered[i] = min(max(answered[i], 0), len(accounts)-1)
 			} else if opened != nil && second != nil {
-				r, err = v.(connectors.FallbackVerifier).VerifyWith(cctx, opened.Client, opened.Creds, e, second.verify)
+				r, err = connectors.Require[connectors.FallbackVerifier](v).VerifyWith(cctx, opened.Client, opened.Creds, e, second.verify)
 			} else if opened != nil {
 				r, err = v.Verify(cctx, opened.Client, opened.Creds, e)
 			} else {
@@ -578,8 +578,8 @@ func (s *Service) secondVerifier(ctx context.Context, ws, chosen, connector stri
 		if i.ID == chosen || i.Connector == connector || i.Connector == verifiers.BuiltinID {
 			continue
 		}
-		if c, ok := s.Store.Registry.Get(i.Connector); ok {
-			if _, ok := c.(connectors.Verifier); ok {
+		if c, ok := s.Store.ConnectorIn(ctx, i.WorkspaceID, i.Connector); ok {
+			if _, ok := connectors.As[connectors.Verifier](c); ok {
 				return &secondVerifier{s: s, ws: ws, id: i.ID}, nil
 			}
 		}
@@ -652,7 +652,7 @@ func (f *secondVerifier) verify(ctx context.Context, email string) (connectors.V
 		}
 		return fail("connector_"+connectors.KindOf(f.err), f.err, track.Failure)
 	}
-	v, ok := f.o.Connector.(connectors.Verifier)
+	v, ok := connectors.As[connectors.Verifier](f.o.Connector)
 	if !ok {
 		return connectors.Verification{}, connectors.Errf(connectors.ErrInvalid, "this connection cannot verify emails")
 	}

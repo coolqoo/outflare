@@ -58,7 +58,7 @@ func (s *Server) partnerTaskPage(ctx context.Context, ws, raw string) (connector
 	if err != nil {
 		return connectors.FetchedPage{}, err
 	}
-	f, ok := o.Connector.(connectors.PageFetcher)
+	f, ok := connectors.As[connectors.PageFetcher](o.Connector)
 	if !ok {
 		return connectors.FetchedPage{}, errors.New("connected page reader cannot fetch pages")
 	}

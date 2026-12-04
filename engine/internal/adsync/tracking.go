@@ -84,7 +84,7 @@ func (s *Syncer) OpenTracking(ctx context.Context, ws, accountID string) (*Track
 	if err != nil {
 		return nil, err
 	}
-	tr, ok := o.Connector.(connectors.AdTracker)
+	tr, ok := connectors.As[connectors.AdTracker](o.Connector)
 	if !ok {
 		return nil, ErrNoTracker
 	}

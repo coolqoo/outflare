@@ -1,0 +1,8 @@
+[
+  {"input":{"method":"Connector.Test","args":[{}]},"expect":{"values":[{"id":"example-account"}]}},
+  {"input":{"method":"Hooked.HookSetup"},"expect":{"values":[{"auto":true,"events":[]}]}},
+  {"input":{"method":"Hooked.VerifyHook","args":[[],{},""]},"expect":{}},
+  {"input":{"method":"Hooked.ParseHook","args":[{},""]},"expect":{"values":[[]]}},
+  {"input":{"method":"HookRegistrar.RegisterHooks","args":[{},"https://acme.example/hook"]},"expect":{"values":[[{"id":"example-subscription"}]]}},
+  {"input":{"method":"HookRegistrar.DeleteHooks","args":[{"api_key":"test_cleanup_ready"},["example-subscription"]]},"expect":{}}
+]

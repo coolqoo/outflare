@@ -584,10 +584,8 @@ func (s *Server) aiUsage(ctx context.Context, ws string, row aiSettingsRow, from
 
 	// The ledger the workspace limit counts from (it also has calls booked
 	// before the usage log began).
-	var ledger int64
-	if err := s.pool.QueryRow(ctx, `SELECT COALESCE(sum(amount_cents), 0) FROM spend_entries
-		WHERE workspace_id = $1 AND source = 'auto' AND category = 'software' AND provider = ANY($4)
-		  AND occurred_at >= $2 AND occurred_at < $3`, ws, from, to, llm.Vendors()).Scan(&ledger); err != nil {
+	ledger, err := aiLedgerSpend(ctx, s.pool, ws, &from, &to)
+	if err != nil {
 		return nil, err
 	}
 	return map[string]any{

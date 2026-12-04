@@ -100,11 +100,11 @@ func (s *Service) finderSteps(ctx context.Context, ws string) ([]*stepGroup, err
 	var out []*stepGroup
 	byID := map[string]*stepGroup{}
 	for _, g := range finderOrder(groups, true) {
-		c, ok := s.Store.Registry.Get(g.connector)
+		c, ok := s.Store.ConnectorIn(ctx, ws, g.connector)
 		if !ok {
 			continue
 		}
-		sf, ok := c.(connectors.StepFinder)
+		sf, ok := connectors.As[connectors.StepFinder](c)
 		if !ok {
 			continue
 		}
@@ -334,9 +334,9 @@ func (s *Service) callStep(ctx, cctx context.Context, ws, connector string, c *f
 	var a connectors.StepAnswer
 	_, how, code, wait := s.callConn(ctx, cctx, ws, connector, c, finderAsk{
 		step: step, key: key, byProfile: q.LinkedInURL != "",
-		can: func(c connectors.Connector) bool { _, ok := c.(connectors.StepFinder); return ok },
+		can: func(c connectors.Connector) bool { _, ok := connectors.As[connectors.StepFinder](c); return ok },
 		call: func(callCtx context.Context, o *connectors.Opened) (finderReply, error) {
-			got, err := o.Connector.(connectors.StepFinder).FindStep(callCtx, o.Client, o.Creds, step, q)
+			got, err := connectors.Require[connectors.StepFinder](o.Connector).FindStep(callCtx, o.Client, o.Creds, step, q)
 			if err != nil {
 				return finderReply{}, err
 			}

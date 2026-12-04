@@ -87,7 +87,7 @@ func Push(ctx context.Context, store *connectors.Store, ws string, l Link, lead 
 	if err != nil {
 		return connectors.LeadPushed{}, err
 	}
-	p, ok := o.Connector.(connectors.LeadPusher)
+	p, ok := connectors.As[connectors.LeadPusher](o.Connector)
 	if !ok {
 		return connectors.LeadPushed{}, ErrCannotPush
 	}
@@ -123,11 +123,11 @@ func PushMany(ctx context.Context, store *connectors.Store, ws string, l Link, l
 	if err != nil {
 		return failAll(err)
 	}
-	p, ok := o.Connector.(connectors.LeadPusher)
+	p, ok := connectors.As[connectors.LeadPusher](o.Connector)
 	if !ok {
 		return failAll(ErrCannotPush)
 	}
-	if many, ok := p.(connectors.LeadsPusher); ok {
+	if many, ok := connectors.As[connectors.LeadsPusher](p); ok {
 		out = many.PushLeads(ctx, o.Client, o.Creds, l.CampaignID, leads)
 	} else {
 		for i, lead := range leads {
@@ -163,7 +163,7 @@ func Ready(ctx context.Context, store *connectors.Store, ws string, l Link) (*co
 	if err != nil {
 		return nil, err
 	}
-	r, ok := o.Connector.(connectors.CampaignReadiness)
+	r, ok := connectors.As[connectors.CampaignReadiness](o.Connector)
 	if !ok {
 		return nil, nil
 	}

@@ -1110,8 +1110,8 @@ func (s *Server) searchConsoleOwns(ctx context.Context, ws, host string) (bool, 
 			errs = append(errs, err)
 			continue
 		}
-		c, _ := s.integrations.Registry.Get(o.Integration.Connector)
-		reader, ok := c.(connectors.AnalyticsReader)
+		c, _ := s.integrations.ConnectorIn(ctx, ws, o.Integration.Connector)
+		reader, ok := connectors.As[connectors.AnalyticsReader](c)
 		if !ok {
 			continue
 		}

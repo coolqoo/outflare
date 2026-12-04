@@ -82,7 +82,7 @@ func (c *ConnectorFallback) For(ctx context.Context, ws string) (*FallbackFetche
 		if i.Status != connectors.StatusConnected {
 			continue
 		}
-		d, ok := c.Store.Registry.Definition(i.Connector)
+		d, ok := c.Store.ConnectorDefinitionIn(ctx, i.WorkspaceID, i.Connector)
 		if !ok || !d.Has(connectors.CapCrawlFetch) {
 			continue
 		}
@@ -90,7 +90,7 @@ func (c *ConnectorFallback) For(ctx context.Context, ws string) (*FallbackFetche
 		if err != nil {
 			return nil, err
 		}
-		pf, ok := o.Connector.(connectors.PageFetcher)
+		pf, ok := connectors.As[connectors.PageFetcher](o.Connector)
 		if !ok {
 			continue
 		}

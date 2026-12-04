@@ -78,7 +78,7 @@ func (s *Server) getAdCampaignSignals(w http.ResponseWriter, r *http.Request) {
 	}
 	out := map[string]any{"supported": false, "from": from.Format(time.DateOnly), "to": to.Format(time.DateOnly), "currency": acct.Currency,
 		"budget_lost_impression_share": 0.0, "rank_lost_impression_share": 0.0, "search_partners": false, "display_expansion": false, "segments": []connectors.AdSegment{}}
-	rd, ok := o.Connector.(connectors.AdSignalsReader)
+	rd, ok := connectors.As[connectors.AdSignalsReader](o.Connector)
 	if !ok {
 		writeJSON(w, http.StatusOK, out)
 		return

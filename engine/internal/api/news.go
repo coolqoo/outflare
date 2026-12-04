@@ -945,7 +945,7 @@ func (s *Server) RunNewsSearch(ctx context.Context, ws, searchID string) error {
 	if err != nil {
 		return fail("connector_"+connectors.KindOf(err), err)
 	}
-	searcher, ok := o.Connector.(connectors.WebSearcher)
+	searcher, ok := connectors.As[connectors.WebSearcher](o.Connector)
 	if !ok {
 		return fail("connector_needed", errors.New("the connection does not search the web"))
 	}

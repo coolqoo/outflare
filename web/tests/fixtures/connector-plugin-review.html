@@ -1,0 +1,26 @@
+<!doctype html>
+<html><body><div id="root"></div><script type="module">
+import React from "react";
+import { createRoot } from "react-dom/client";
+import { api } from "../../src/api";
+import { ConnectorPluginStore } from "../../src/pages/ConnectorPluginStore";
+import { DialogHost } from "../../src/ui";
+import "../../src/index.css";
+
+const current = {
+  id: "status", connector: "plugin_example__status", publisher: "example", name: "Example status",
+  category: "custom", version: "1.0.0", digest: "old", generation: 1, status: "enabled",
+  capabilities: ["verify"], hosts: [], interfaces: ["Verifier"], operations: [{ id: "status" }],
+};
+const next = { ...current, version: "1.1.0", digest: "new", interfaces: ["Verifier", "CredsRefresher"], operations: [{ id: "balance" }] };
+api.use({ onRequest({ request }) {
+  const path = new URL(request.url).pathname;
+  if (path.endsWith("/plugins/catalog")) return Response.json({data: [next]});
+  if (path.endsWith("/plugins/packages") && request.method === "POST") return Response.json(next, {status: 201});
+  if (path.endsWith("/plugins")) return Response.json({data: [current]});
+  throw Error("Unexpected request to the review fixture");
+}});
+createRoot(document.getElementById("root")).render(React.createElement(React.Fragment, null,
+  React.createElement(ConnectorPluginStore, {ws: "example", canManage: true}),
+  React.createElement(DialogHost)));
+</script></body></html>

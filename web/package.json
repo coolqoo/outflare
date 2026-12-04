@@ -36,6 +36,7 @@
     "test:creatives": "node tests/creatives.mjs",
     "test:creative-start": "node tests/creative-start.mjs",
     "test:talking-videos": "node tests/talking-videos.mjs",
+    "test:connector-plugin-review": "node --test tests/connector-plugin-review.mjs",
     "test:connect-dialog": "node tests/connect-dialog.mjs",
     "test:link-orders": "node tests/link-orders.mjs",
     "test:api-panel": "node tests/api-panel.mjs",
