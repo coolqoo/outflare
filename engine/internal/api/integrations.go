@@ -680,6 +680,12 @@ func (s *Server) deleteIntegration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := pgx.BeginFunc(r.Context(), s.pool, func(tx pgx.Tx) error {
+		// The FK clears visitor_settings.reveal_integration_id on disconnect.
+		// Lock its parent before pausing dependent selections: a concurrent
+		// settings write takes a key-share lock and cannot slip into that gap.
+		if _, err := tx.Exec(r.Context(), `SELECT id FROM integrations WHERE workspace_id=$1 AND id=$2 FOR UPDATE`, a.WorkspaceID, i.ID); err != nil {
+			return err
+		}
 		if n, err := mailboxesUsing(r.Context(), tx, a.WorkspaceID, i.ID); err != nil || n > 0 {
 			if err == nil {
 				err = errMailboxesUseIt
@@ -689,11 +695,16 @@ func (s *Server) deleteIntegration(w http.ResponseWriter, r *http.Request) {
 		if err := s.integrations.Disconnecting(r.Context(), tx, i); err != nil {
 			return err
 		}
+		paused, err := tx.Exec(r.Context(), `UPDATE visitor_settings SET reveal_companies=false,updated_at=now()
+			WHERE workspace_id=$1 AND reveal_integration_id=$2 AND reveal_companies`, a.WorkspaceID, i.ID)
+		if err != nil {
+			return err
+		}
 		if _, err := tx.Exec(r.Context(), `DELETE FROM integrations WHERE workspace_id = $1 AND id = $2`, a.WorkspaceID, i.ID); err != nil {
 			return err
 		}
 		return record(r.Context(), tx, &a.principal, a.WorkspaceID, "integration.disconnected", "integration", i.ID,
-			map[string]any{"connector": i.Connector, "name": i.Name})
+			map[string]any{"connector": i.Connector, "name": i.Name, "visitor_company_lookups_paused": paused.RowsAffected()})
 	})
 	if errors.Is(err, errMailboxesUseIt) {
 		writeError(w, r, http.StatusConflict, "conflict", err.Error())

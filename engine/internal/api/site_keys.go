@@ -910,7 +910,7 @@ func (s *Server) siteEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.Consent && accepted > 0 && anon != "" {
-		s.revealOrLog(ctx, k.workspaceID, anon, siteClientIP(r, k))
+		s.revealOrLog(ctx, k.workspaceID, deref(k.brandID), anon, siteClientIP(r, k))
 	}
 	if in.Consent && anon != "" {
 		setSiteCookie(w, r.Header.Get("Origin"), anon)
@@ -938,8 +938,8 @@ func (s *Server) siteEvents(w http.ResponseWriter, r *http.Request) {
 // make the snippet send the same batch again. The visitor's lookup is
 // marked as tried, so the daily wait holds and the next batch doesn't fail
 // the same way.
-func (s *Server) revealOrLog(ctx context.Context, ws, anon, ip string) {
-	err := s.queueReveal(ctx, ws, anon, ip)
+func (s *Server) revealOrLog(ctx context.Context, ws, brand, anon, ip string) {
+	err := s.queueReveal(ctx, ws, brand, anon, ip)
 	if err == nil {
 		return
 	}

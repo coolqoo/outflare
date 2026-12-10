@@ -157,3 +157,9 @@ func TestHostCannotCallUndeclaredDestinationOrWriteDuringTest(t *testing.T) {
 		t.Fatalf("allowed read: %+v", r)
 	}
 }
+
+func TestVisitorPayloadParserIsLocalOnly(t *testing.T) {
+	if !localOnlyMethod("PersonRevealer.ParsePeople") || localOnlyMethod("CompanyRevealer.RevealCompany") {
+		t.Fatal("visitor webhook parsing is local; an explicitly selected lookup is a provider call")
+	}
+}

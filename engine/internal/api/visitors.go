@@ -574,7 +574,7 @@ func (s *Server) getVisitorSettings(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	out, err := s.visitorSettingsView(r.Context(), ws, set)
+	out, err := s.visitorSettingsView(r.Context(), ws, accessFrom(r.Context()).Brand, set)
 	if err != nil {
 		s.internal(w, r, err)
 		return
@@ -594,13 +594,13 @@ type visitorSettingsView struct {
 	PeopleToReview    int                 `json:"people_to_review"`
 }
 
-func (s *Server) visitorSettingsView(ctx context.Context, ws string, set visitors.Settings) (visitorSettingsView, error) {
+func (s *Server) visitorSettingsView(ctx context.Context, ws, brand string, set visitors.Settings) (visitorSettingsView, error) {
 	v := visitorSettingsView{Settings: set}
 	var err error
-	if v.RevealConnections, err = s.revealConnections(ctx, ws); err != nil {
+	if v.RevealConnections, err = s.revealConnections(ctx, ws, brand); err != nil {
 		return v, err
 	}
-	if v.PeopleConnections, err = s.peopleConnections(ctx, ws); err != nil {
+	if v.PeopleConnections, err = s.peopleConnections(ctx, ws, brand); err != nil {
 		return v, err
 	}
 	if err = s.pool.QueryRow(ctx, `SELECT count(*) FROM records WHERE workspace_id = $1 AND needs_review AND merged_into IS NULL AND archived_at IS NULL`, ws).
@@ -698,7 +698,11 @@ func (s *Server) updateVisitorSettings(w http.ResponseWriter, r *http.Request) {
 					return errInvalid("reveal_integration_id must be a connection id")
 				}
 				i, err := s.integrations.Get(ctx, tx, a.WorkspaceID, *id)
-				if errors.Is(err, connectors.ErrNotFound) || (err == nil && !s.canReveal(i.Connector)) {
+				var allowed bool
+				if err == nil {
+					allowed, err = s.canReveal(ctx, tx, i, a.Brand)
+				}
+				if errors.Is(err, connectors.ErrNotFound) || (err == nil && (!allowed || i.Status != connectors.StatusConnected)) {
 					return errInvalid("reveal_integration_id must be a connection that can find companies, such as People Data Labs or Snitcher")
 				} else if err != nil {
 					return err
@@ -773,7 +777,7 @@ func (s *Server) updateVisitorSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now()
 	set.UpdatedAt = &now
-	out, err := s.visitorSettingsView(ctx, a.WorkspaceID, set)
+	out, err := s.visitorSettingsView(ctx, a.WorkspaceID, a.Brand, set)
 	if err != nil {
 		s.internal(w, r, err)
 		return
@@ -782,7 +786,53 @@ func (s *Server) updateVisitorSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 // canReveal reports whether a connector can find companies from addresses.
-func (s *Server) canReveal(connector string) bool {
-	d, _ := s.integrations.Registry.Definition(connector)
-	return d.Has(connectors.CapRevealCompany)
+func (s *Server) canReveal(ctx context.Context, q connectors.Querier, i connectors.Integration, brand string) (bool, error) {
+	if strings.HasPrefix(i.Connector, "plugin_") {
+		scope, err := visitorPluginBrand(ctx, q, i.WorkspaceID, i.ID, brand)
+		if err != nil || scope == "" {
+			return false, err
+		}
+	}
+	c, err := s.integrations.Resolve(ctx, q, i.WorkspaceID, i.Connector)
+	if errors.Is(err, connectors.ErrPluginPaused) {
+		return false, nil
+	}
+	if err != nil || c == nil || !c.Definition().Has(connectors.CapRevealCompany) {
+		return false, err
+	}
+	_, ok := connectors.As[connectors.CompanyRevealer](c)
+	return ok, nil
+}
+
+// Visitor enrichment has legacy workspace-level state. A dynamic connector
+// can access it only in a workspace with one active brand and no other brand
+// (including archived brands), using a connected, non-split allocation.
+// The requested brand is always server derived, never taken from a webhook.
+func visitorPluginBrand(ctx context.Context, q connectors.Querier, ws, id, requested string) (string, error) {
+	var brand string
+	err := q.QueryRow(ctx, `SELECT b.id::text FROM integrations i
+		JOIN connector_plugins p ON p.workspace_id=i.workspace_id AND p.connector=i.connector AND p.status='enabled'
+		JOIN brands b ON b.workspace_id=i.workspace_id AND b.status='active'
+		WHERE i.workspace_id=$1 AND i.id=$2 AND i.status='connected'
+		AND ($3='' OR b.id::text=$3) AND NOT EXISTS(SELECT 1 FROM brands other WHERE other.workspace_id=b.workspace_id AND other.id<>b.id)
+		AND i.brand_kind IS DISTINCT FROM 'split' AND (i.brand_id IS NULL OR i.brand_id=b.id)
+		AND (coalesce(cardinality(i.brand_ids),0)=0 OR b.id=ANY(i.brand_ids))
+		AND integration_serves_assigned_brand(i,b.id)
+		FOR SHARE OF i,p,b`, ws, id, requested).Scan(&brand)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return brand, err
+}
+
+// Keep a revocation ordered with the local write which consumes the consent.
+func lockVisitorConsent(ctx context.Context, tx pgx.Tx, ws, brand, id string, people bool) (bool, error) {
+	var allowed bool
+	err := tx.QueryRow(ctx, `SELECT CASE WHEN $4 THEN reveal_people AND people_notice_accepted_at IS NOT NULL
+		ELSE reveal_companies AND (reveal_integration_id IS NULL OR reveal_integration_id::text=$3) END
+		FROM visitor_settings WHERE workspace_id=$1 AND brand_id=$2 FOR SHARE`, ws, brand, id, people).Scan(&allowed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return allowed, err
 }

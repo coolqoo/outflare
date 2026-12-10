@@ -51,11 +51,17 @@ type revealLookup struct {
 	Name    string
 }
 
+// Scoped plugin hashes cannot alias the old shared cache. A legacy cache
+// entry whose source was deleted or was a draft plugin is not attributable.
+const revealCacheMatch = ` FROM visitor_ip_lookups l WHERE l.workspace_id=$1 AND l.ip_hash=$2 AND l.checked_at>$3
+	AND (($4<>'' AND l.integration_id::text=$4) OR ($4='' AND EXISTS(
+		SELECT 1 FROM integrations src WHERE src.workspace_id=l.workspace_id AND src.id=l.integration_id AND left(src.connector,7)<>'plugin_')))`
+
 // cachedReveal is the standing lookup of an address, if any.
-func cachedReveal(ctx context.Context, q pgx.Tx, ws, hash string, now time.Time) (*revealLookup, error) {
+func cachedReveal(ctx context.Context, q pgx.Tx, ws, hash, pluginID string, now time.Time) (*revealLookup, error) {
 	var l revealLookup
-	err := q.QueryRow(ctx, `SELECT found, network, domain, name FROM visitor_ip_lookups WHERE workspace_id = $1 AND ip_hash = $2 AND checked_at > $3`,
-		ws, hash, now.Add(-revealCacheFor)).Scan(&l.Found, &l.Network, &l.Domain, &l.Name)
+	err := q.QueryRow(ctx, `SELECT l.found, l.network, l.domain, l.name`+revealCacheMatch,
+		ws, hash, now.Add(-revealCacheFor), pluginID).Scan(&l.Found, &l.Network, &l.Domain, &l.Name)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -64,28 +70,27 @@ func cachedReveal(ctx context.Context, q pgx.Tx, ws, hash string, now time.Time)
 
 // revealConnection is the connection that looks addresses up: the one the
 // settings name, else the first connected one that can.
-func (s *Server) revealConnection(ctx context.Context, q connectors.Querier, ws string, set visitors.Settings) (string, error) {
+func (s *Server) revealConnection(ctx context.Context, q connectors.Querier, ws, brand string, set visitors.Settings) (connectors.Integration, error) {
 	if s.integrations == nil {
-		return "", nil
+		return connectors.Integration{}, nil
 	}
 	list, err := s.integrations.List(ctx, q, ws, "")
 	if err != nil {
-		return "", err
+		return connectors.Integration{}, err
 	}
-	first := ""
 	for _, i := range list {
-		d, _ := s.integrations.ConnectorDefinitionIn(ctx, i.WorkspaceID, i.Connector)
-		if !d.Has(connectors.CapRevealCompany) || i.Status != connectors.StatusConnected {
+		if (brand == "" && strings.HasPrefix(i.Connector, "plugin_")) || i.Status != connectors.StatusConnected || (set.RevealIntegrationID != nil && *set.RevealIntegrationID != i.ID) {
 			continue
 		}
-		if set.RevealIntegrationID != nil && *set.RevealIntegrationID == i.ID {
-			return i.ID, nil
+		allowed, err := s.canReveal(ctx, q, i, brand)
+		if err != nil {
+			return connectors.Integration{}, err
 		}
-		if first == "" {
-			first = i.ID
+		if allowed {
+			return i, nil
 		}
 	}
-	return first, nil
+	return connectors.Integration{}, nil
 }
 
 // queueReveal asks for the company behind a consenting, unknown visitor's
@@ -94,7 +99,7 @@ func (s *Server) revealConnection(ctx context.Context, q connectors.Querier, ws 
 // without calling anyone. A browser the workers haven't stored yet is
 // looked up all the same, at most once a day: the answer is kept, and its
 // next visit takes it.
-func (s *Server) queueReveal(ctx context.Context, ws, anon, ip string) error {
+func (s *Server) queueReveal(ctx context.Context, ws, brand, anon, ip string) error {
 	if s.box == nil || anon == "" {
 		return nil
 	}
@@ -107,11 +112,11 @@ func (s *Server) queueReveal(ctx context.Context, ws, anon, ip string) error {
 		if err != nil || !set.RevealCompanies {
 			return err
 		}
-		return s.queueRevealTx(ctx, tx, ws, set, anon, addr, time.Now().UTC())
+		return s.queueRevealTx(ctx, tx, ws, brand, set, anon, addr, time.Now().UTC())
 	})
 }
 
-func (s *Server) queueRevealTx(ctx context.Context, tx pgx.Tx, ws string, set visitors.Settings, anon string, addr netip.Addr, now time.Time) error {
+func (s *Server) queueRevealTx(ctx context.Context, tx pgx.Tx, ws, siteBrand string, set visitors.Settings, anon string, addr netip.Addr, now time.Time) error {
 	var known bool
 	var checked *time.Time
 	err := tx.QueryRow(ctx, `SELECT record_id IS NOT NULL OR account_id IS NOT NULL OR company_domain <> '', reveal_checked_at FROM site_visitors WHERE workspace_id = $1 AND anonymous_id = $2`,
@@ -129,29 +134,42 @@ func (s *Server) queueRevealTx(ctx context.Context, tx pgx.Tx, ws string, set vi
 	if !stored {
 		runAt = now.Add(revealWait)
 	}
+	c, err := s.revealConnection(ctx, tx, ws, siteBrand, set)
+	if err != nil || (set.RevealIntegrationID != nil && c.ID == "") {
+		return err
+	}
+	pluginID, brand := "", ""
 	hash := s.ipHash(addr.Unmap().String())
-	if l, err := cachedReveal(ctx, tx, ws, hash, now); err != nil {
+	if strings.HasPrefix(c.Connector, "plugin_") {
+		brand = siteBrand
+		pluginID = c.ID
+		authorized, err := lockVisitorConsent(ctx, tx, ws, brand, pluginID, false)
+		if err != nil || !authorized {
+			return err
+		}
+		hash = s.ipHash(brand + ":" + c.ID + ":" + addr.Unmap().String())
+	}
+	if l, err := cachedReveal(ctx, tx, ws, hash, pluginID, now); err != nil {
 		return err
 	} else if l != nil {
-		if _, err := tx.Exec(ctx, `UPDATE site_visitors SET reveal_checked_at = $3, network = $4 WHERE workspace_id = $1 AND anonymous_id = $2`, ws, anon, now, l.Network); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE site_visitors SET reveal_checked_at = $3, network = $4 WHERE workspace_id = $1 AND anonymous_id = $2 AND ($5='' OR brand_id::text=$5)`, ws, anon, now, l.Network, brand); err != nil {
 			return err
 		}
 		if !l.Found {
 			return nil
 		}
-		return s.applyReveal(ctx, tx, ws, set, anon, *l, "", now)
+		return s.applyReveal(ctx, tx, ws, brand, set, anon, *l, "", now)
 	}
-	conn, err := s.revealConnection(ctx, tx, ws, set)
-	if err != nil || conn == "" {
-		return err
+	if c.ID == "" {
+		return nil
 	}
-	if _, err := tx.Exec(ctx, `UPDATE site_visitors SET reveal_checked_at = $3 WHERE workspace_id = $1 AND anonymous_id = $2`, ws, anon, now); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE site_visitors SET reveal_checked_at = $3 WHERE workspace_id = $1 AND anonymous_id = $2 AND ($4='' OR brand_id::text=$4)`, ws, anon, now, brand); err != nil {
 		return err
 	}
 	sealed := s.box.Seal([]byte(addr.Unmap().String()), []byte(ws))
 	_, err = jobs.Enqueue(ctx, tx, jobs.NewJob{Kind: jobVisitorReveal, WorkspaceID: &ws, MaxAttempts: 4, RunAt: runAt,
 		IdempotencyKey: "reveal:" + ws + ":" + anon + ":" + now.UTC().Format("2006-01-02"),
-		Payload:        map[string]string{"anonymous_id": anon, "integration_id": conn, "address": base64.RawStdEncoding.EncodeToString(sealed)}})
+		Payload:        map[string]string{"anonymous_id": anon, "integration_id": c.ID, "brand_id": brand, "address": base64.RawStdEncoding.EncodeToString(sealed)}})
 	return err
 }
 
@@ -161,6 +179,7 @@ func (s *Server) visitorRevealJob(ctx context.Context, job jobs.Job) error {
 	var p struct {
 		AnonymousID   string `json:"anonymous_id"`
 		IntegrationID string `json:"integration_id"`
+		Brand         string `json:"brand_id"`
 		Address       string `json:"address"`
 	}
 	if err := json.Unmarshal(job.Payload, &p); err != nil || job.WorkspaceID == nil || s.box == nil || !validUUID(p.IntegrationID) {
@@ -177,27 +196,48 @@ func (s *Server) visitorRevealJob(ctx context.Context, job jobs.Job) error {
 		return nil
 	}
 	ip := string(plain)
+	i, e := s.integrations.Get(ctx, s.pool, ws, p.IntegrationID)
+	if errors.Is(e, connectors.ErrNotFound) {
+		return nil
+	}
+	if e != nil {
+		return e
+	}
+	brand, pluginID := "", ""
+	if strings.HasPrefix(i.Connector, "plugin_") {
+		if !validUUID(p.Brand) {
+			return nil
+		} // never infer the origin of a job from an older build
+		brand, e = visitorPluginBrand(ctx, s.pool, ws, i.ID, p.Brand)
+		if e != nil || brand == "" {
+			return e
+		}
+		pluginID = i.ID
+	}
 	hash := s.ipHash(ip)
+	if pluginID != "" {
+		hash = s.ipHash(brand + ":" + pluginID + ":" + ip)
+	}
 	now := time.Now().UTC()
-	set, err := visitors.Load(ctx, s.pool, ws, "")
+	set, err := visitors.Load(ctx, s.pool, ws, brand)
 	if err != nil {
 		return err
 	}
-	if !set.RevealCompanies {
+	if !set.RevealCompanies || (set.RevealIntegrationID != nil && *set.RevealIntegrationID != p.IntegrationID) {
 		return nil
 	}
 	// Companies found for visitors who haven't been back in 90 days, and
 	// that nobody added to the CRM, are dropped.
 	if _, err := s.pool.Exec(ctx, `UPDATE site_visitors SET company_domain = '', company_name = '',
 			identified_by = CASE WHEN identified_by = 'company_ip' THEN '' ELSE identified_by END
-		WHERE workspace_id = $1 AND account_id IS NULL AND company_domain <> '' AND last_seen_at < $2`, ws, now.Add(-revealForgetAfter)); err != nil {
+		WHERE workspace_id = $1 AND account_id IS NULL AND company_domain <> '' AND last_seen_at < $2 AND ($3='' OR brand_id::text=$3)`, ws, now.Add(-revealForgetAfter), brand); err != nil {
 		return err
 	}
 	var done bool
 	var today int
-	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM visitor_ip_lookups WHERE workspace_id = $1 AND ip_hash = $2 AND checked_at > $3),
-			(SELECT count(*) FROM visitor_ip_lookups WHERE workspace_id = $1 AND checked_at >= date_trunc('day', $4::timestamptz AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')`,
-		ws, hash, now.Add(-revealCacheFor), now).Scan(&done, &today); err != nil {
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1`+revealCacheMatch+`),
+			(SELECT count(*) FROM visitor_ip_lookups WHERE workspace_id = $1 AND checked_at >= date_trunc('day', $5::timestamptz AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')`,
+		ws, hash, now.Add(-revealCacheFor), pluginID, now).Scan(&done, &today); err != nil {
 		return err
 	}
 	if !done && today >= set.RevealDailyLimit {
@@ -214,7 +254,7 @@ func (s *Server) visitorRevealJob(ctx context.Context, job jobs.Job) error {
 			return err
 		}
 		rv, ok := connectors.As[connectors.CompanyRevealer](o.Connector)
-		if !ok {
+		if !ok || o.Integration.Status != connectors.StatusConnected || !o.Connector.Definition().Has(connectors.CapRevealCompany) {
 			return nil
 		}
 		conn = o.Connector.Definition().ID
@@ -227,9 +267,26 @@ func (s *Server) visitorRevealJob(ctx context.Context, job jobs.Job) error {
 		}
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if pluginID != "" {
+			scope, e := visitorPluginBrand(ctx, tx, ws, pluginID, brand)
+			if e != nil || scope != brand {
+				return e
+			}
+			locked, e := lockVisitorConsent(ctx, tx, ws, brand, pluginID, false)
+			if e != nil || !locked {
+				return e
+			}
+			set, e = visitors.Load(ctx, tx, ws, brand)
+			if e != nil {
+				return e
+			}
+			if !set.RevealCompanies || (set.RevealIntegrationID != nil && *set.RevealIntegrationID != pluginID) {
+				return nil
+			}
+		}
 		l := revealLookup{}
 		if done {
-			cached, err := cachedReveal(ctx, tx, ws, hash, now)
+			cached, err := cachedReveal(ctx, tx, ws, hash, pluginID, now)
 			if err != nil || cached == nil {
 				return err
 			}
@@ -242,21 +299,21 @@ func (s *Server) visitorRevealJob(ctx context.Context, job jobs.Job) error {
 			if !l.Found {
 				l.Domain, l.Name = "", ""
 			}
-			if _, err := tx.Exec(ctx, `INSERT INTO visitor_ip_lookups (workspace_id, ip_hash, found, network, domain, name, integration_id, checked_at)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			if _, err := tx.Exec(ctx, `INSERT INTO visitor_ip_lookups (workspace_id, ip_hash, found, network, domain, name, integration_id, checked_at,brand_id)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8,NULLIF($9,'')::uuid)
 				ON CONFLICT (workspace_id, ip_hash) DO UPDATE SET found = EXCLUDED.found, network = EXCLUDED.network, domain = EXCLUDED.domain,
 					name = EXCLUDED.name, integration_id = EXCLUDED.integration_id, checked_at = EXCLUDED.checked_at`,
-				ws, hash, l.Found, r.Network, l.Domain, cutUTF8(l.Name, 200), p.IntegrationID, now); err != nil {
+				ws, hash, l.Found, r.Network, l.Domain, cutUTF8(l.Name, 200), p.IntegrationID, now, brand); err != nil {
 				return err
 			}
 		}
-		if _, err := tx.Exec(ctx, `UPDATE site_visitors SET network = $3 WHERE workspace_id = $1 AND anonymous_id = $2`, ws, p.AnonymousID, l.Network); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE site_visitors SET network = $3 WHERE workspace_id = $1 AND anonymous_id = $2 AND ($4='' OR brand_id::text=$4)`, ws, p.AnonymousID, l.Network, brand); err != nil {
 			return err
 		}
 		if !l.Found {
 			return nil
 		}
-		return s.applyReveal(ctx, tx, ws, set, p.AnonymousID, l, conn, now)
+		return s.applyReveal(ctx, tx, ws, brand, set, p.AnonymousID, l, conn, now)
 	})
 }
 
@@ -265,14 +322,17 @@ func (s *Server) visitorRevealJob(ctx context.Context, job jobs.Job) error {
 // Lookups never make CRM records: someone adds the company (addVisitorCompany).
 // The workspace's excluded domains and domains marked as not a company are
 // left alone.
-func (s *Server) applyReveal(ctx context.Context, tx pgx.Tx, ws string, set visitors.Settings, anon string, l revealLookup, connector string, now time.Time) error {
+func (s *Server) applyReveal(ctx context.Context, tx pgx.Tx, ws, boundBrand string, set visitors.Settings, anon string, l revealLookup, connector string, now time.Time) error {
 	domain := strings.TrimPrefix(strings.ToLower(l.Domain), "www.")
 	if visitors.Matches(domain, set.ExcludeDomains) || visitors.Matches(domain, set.NotCompanies) {
 		return nil
 	}
 	var brand string
-	if err := tx.QueryRow(ctx, `SELECT COALESCE(max(brand_id::text), '') FROM site_visitors WHERE workspace_id = $1 AND anonymous_id = $2`, ws, anon).Scan(&brand); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(max(brand_id::text), '') FROM site_visitors WHERE workspace_id = $1 AND anonymous_id = $2 AND ($3='' OR brand_id::text=$3)`, ws, anon, boundBrand).Scan(&brand); err != nil {
 		return err
+	}
+	if boundBrand != "" && brand != boundBrand {
+		return nil
 	}
 	acct, err := crmCompany(ctx, tx, ws, brand, domain)
 	if err != nil {
@@ -280,7 +340,7 @@ func (s *Server) applyReveal(ctx context.Context, tx pgx.Tx, ws string, set visi
 	}
 	tag, err := tx.Exec(ctx, `UPDATE site_visitors SET company_domain = $3, company_name = $4, account_id = $5,
 			identified_by = CASE WHEN identified_by = '' THEN 'company_ip' ELSE identified_by END
-		WHERE workspace_id = $1 AND anonymous_id = $2 AND record_id IS NULL AND account_id IS NULL`, ws, anon, domain, cutUTF8(l.Name, 200), acct)
+		WHERE workspace_id = $1 AND anonymous_id = $2 AND record_id IS NULL AND account_id IS NULL AND ($6='' OR brand_id::text=$6)`, ws, anon, domain, cutUTF8(l.Name, 200), acct, boundBrand)
 	if err != nil || tag.RowsAffected() == 0 {
 		return err
 	}
@@ -405,7 +465,7 @@ func (s *Server) addVisitorCompany(w http.ResponseWriter, r *http.Request) {
 
 // revealConnections lists the workspace's connections that can look up
 // companies, for the settings.
-func (s *Server) revealConnections(ctx context.Context, ws string) ([]map[string]string, error) {
+func (s *Server) revealConnections(ctx context.Context, ws, brand string) ([]map[string]string, error) {
 	out := []map[string]string{}
 	if s.integrations == nil {
 		return out, nil
@@ -415,7 +475,14 @@ func (s *Server) revealConnections(ctx context.Context, ws string) ([]map[string
 		return nil, err
 	}
 	for _, i := range list {
-		if d, _ := s.integrations.ConnectorDefinitionIn(ctx, i.WorkspaceID, i.Connector); d.Has(connectors.CapRevealCompany) {
+		if i.Status != connectors.StatusConnected {
+			continue
+		}
+		allowed, err := s.canReveal(ctx, s.pool, i, brand)
+		if err != nil {
+			return nil, err
+		}
+		if allowed {
 			out = append(out, map[string]string{"id": i.ID, "name": i.Name, "connector": i.Connector, "status": i.Status})
 		}
 	}

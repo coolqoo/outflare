@@ -528,6 +528,11 @@ function SettingsCard({ ws, onSaved, go }: { ws: string; onSaved: () => void; go
   const [notCompanies, setNotCompanies] = useState("");
   const [hot, setHot] = useState("60");
   const [limit, setLimit] = useState("500");
+  // Only write an opt-in when the user changes it in this form. An old
+  // tab saving unrelated fields must not undo a newer opt-out.
+  const [savedRevealOn, setSavedRevealOn] = useState(false);
+  const [savedPeopleOn, setSavedPeopleOn] = useState(false);
+  const [savedRevealID, setSavedRevealID] = useState<string | null>(null);
   const [acceptNotice, setAcceptNotice] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -536,6 +541,7 @@ function SettingsCard({ ws, onSaved, go }: { ws: string; onSaved: () => void; go
     api.GET("/v1/brands/{brand}/visitors/settings", { params: { path: { brand: pickedBrandId() } } }).then(({ data, error }) => {
       if (error || !data) return setError(errorMessage(error));
       setS(data);
+      setSavedRevealID(data.reveal_integration_id); setSavedRevealOn(data.reveal_companies); setSavedPeopleOn(data.reveal_people);
       setKeyPages(data.key_pages.join("\n"));
       setExclude(data.exclude_domains.join("\n"));
       setNotCompanies(data.not_companies.join("\n"));
@@ -553,14 +559,15 @@ function SettingsCard({ ws, onSaved, go }: { ws: string; onSaved: () => void; go
       params: { path: { brand: pickedBrandId() } },
       body: {
         key_pages: split(keyPages), exclude_domains: split(exclude), hot_score: Number(hot), email_clicks: s.email_clicks, exclude_customers: s.exclude_customers,
-        reveal_companies: s.reveal_companies, reveal_integration_id: s.reveal_integration_id, reveal_daily_limit: Number(limit), not_companies: split(notCompanies),
-        reveal_people: s.reveal_people, ...(acceptNotice ? { accept_people_notice: true } : {}),
+        ...(s.reveal_companies !== savedRevealOn ? { reveal_companies: s.reveal_companies } : {}), ...(s.reveal_integration_id !== savedRevealID ? { reveal_integration_id: s.reveal_integration_id } : {}), reveal_daily_limit: Number(limit), not_companies: split(notCompanies),
+        ...(s.reveal_people !== savedPeopleOn ? { reveal_people: s.reveal_people } : {}), ...(acceptNotice ? { accept_people_notice: true } : {}),
       },
     });
     setBusy(false);
     if (error || !data) return setError(errorMessage(error));
     setError("");
     setS(data);
+    setSavedRevealID(data.reveal_integration_id); setSavedRevealOn(data.reveal_companies); setSavedPeopleOn(data.reveal_people);
     toast("Visitor settings saved.");
     onSaved();
   }
@@ -590,7 +597,7 @@ function SettingsCard({ ws, onSaved, go }: { ws: string; onSaved: () => void; go
         </label>
         <div className="space-y-3 border-t pt-4">
           <div className="text-[13px] font-medium">Company lookups</div>
-          {s.reveal_connections.length === 0 ? (
+          {s.reveal_connections.length === 0 && !s.reveal_integration_id ? (
             <p className="text-[13px] text-muted-foreground">
               Find the company behind visitors nobody knows yet, with your own People Data Labs or Snitcher account.{" "}
               <button type="button" className="underline" onClick={() => go("connectors")}>Connect one</button> first. Outflare never looks anything up on its own account.
@@ -601,15 +608,16 @@ function SettingsCard({ ws, onSaved, go }: { ws: string; onSaved: () => void; go
                 <Switch checked={s.reveal_companies} onCheckedChange={(v) => setS({ ...s, reveal_companies: v })} className="mt-0.5" />
                 <span><span className="font-medium">Look up companies from visitors' addresses.</span> <span className="text-muted-foreground">Only visitors who accepted your site's cookies, each address once a week, on your provider's credits. Home, phone, VPN and data-centre connections name nobody. Companies found stay off your CRM until you add them, and are dropped after 90 days without a visit.</span></span>
               </label>
-              {s.reveal_connections.length > 1 && (
-                <label className="block space-y-1 text-[13px]">
-                  <span className="font-medium">Look up with</span>
-                  <select className={field + " w-full"} value={s.reveal_integration_id ?? ""} onChange={(e) => setS({ ...s, reveal_integration_id: e.target.value || null })}>
-                    <option value="">The first that can</option>
-                    {s.reveal_connections.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                  </select>
-                </label>
-              )}
+              <label className="block space-y-1 text-[13px]">
+                <span className="font-medium">Look up with</span>
+                <select className={field + " w-full"} value={s.reveal_integration_id ?? ""} onChange={(e) => setS({ ...s, reveal_integration_id: e.target.value || null })}>
+                  <option value="">Automatic: first available provider</option>
+                  {s.reveal_integration_id && !s.reveal_connections.some((c) => c.id === s.reveal_integration_id) && (
+                    <option value={s.reveal_integration_id} disabled>Selected provider unavailable; lookups paused</option>
+                  )}
+                  {s.reveal_connections.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+              </label>
               <Input label="Lookups a day at most" type="number" min={1} max={100000} value={limit} onChange={(e) => setLimit(e.target.value)} hint={`${plural(s.reveals_today, "lookup")} today (UTC).`} />
               <label className="block space-y-1 text-[13px]">
                 <span className="font-medium">Not companies</span>

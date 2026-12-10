@@ -49,3 +49,10 @@ func TestRemoteCatalogAuthenticatesExactReleaseList(t *testing.T) {
 		t.Fatal("catalog accepted altered payload")
 	}
 }
+
+func TestCachedReleasesKeepOnlySupportedPackages(t *testing.T) {
+	entries, err := cachedReleases([]byte(`[{"id":"valid","interfaces":["ChatModelProvider"]},{"id":"billing","category":"payments"},{"id":"mixed","interfaces":["ManagedPromoCodeWriter"]},{"id":"other","capabilities":["promo_codes.write"]}]`))
+	if err != nil || len(entries) != 1 || entries[0].ID != "valid" {
+		t.Fatalf("cached releases: %v, %v", entries, err)
+	}
+}

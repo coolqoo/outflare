@@ -78658,13 +78658,13 @@ components:
             type: object
             required: [connector, name, default_model, light_model, cheap_model, key_url, pricing_url, connections, known_prices]
             properties:
-              connector: { type: string, enum: [claude, openai, gemini, mistral, xai, deepseek, openrouter, vercel_ai_gateway, requesty] }
+              connector: { $ref: "#/components/schemas/AIModelConnectorID" }
               name: { type: string }
               default_model: { type: [string, "null"] }
               light_model: { type: [string, "null"], description: The lighter model routine check-ins use by default; null uses the main model. }
               cheap_model: { type: [string, "null"], description: The cheapest model reply labelling and domain research use by default; null falls back to light_model, then the main model. }
-              key_url: { type: string, format: uri }
-              pricing_url: { type: string, format: uri }
+              key_url: { type: [string, "null"], format: uri }
+              pricing_url: { type: [string, "null"], format: uri }
               connections:
                 type: array
                 items:

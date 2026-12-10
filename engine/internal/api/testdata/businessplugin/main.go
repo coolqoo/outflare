@@ -51,6 +51,10 @@ func handle(in connectorplugin.Invocation) connectorplugin.Result {
 		value = `["titles"]`
 	case "PeopleSearcher.SearchPeople":
 		value = `{"People":[{"provider_id":"example-person","title":"Designer"}],"Total":1}`
+	case "CompanyRevealer.RevealCompany", "AnalyticsReader.Report":
+		value = `{}`
+	case "AnalyticsReader.Reports", "AnalyticsReader.Sites", "BotLogReader.BotHits":
+		value = `[]`
 	case "AnswerReader.AnswerEngines":
 		value = `[{"id":"chatgpt","name":"ChatGPT"}]`
 	case "AnswerReader.EstimateAnswer":

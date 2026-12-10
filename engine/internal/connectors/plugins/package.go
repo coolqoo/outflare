@@ -54,6 +54,14 @@ type Metadata struct {
 
 var categories = strings.Fields("email_verification email_sending sequencer mailbox_provider dns tags crm data signals analytics seo social cms code ads partners calendar registrar warehouse notification messaging knowledge support model media fraud custom")
 
+// hasBilling also recognizes packages staged by early prerelease builds.
+func (m Metadata) hasBilling() bool {
+	return m.Category == "payments" || slices.Contains(m.Capabilities, connectors.CapPayments) || slices.Contains(m.Capabilities, connectors.CapPromoCodes) ||
+		slices.ContainsFunc(m.Interfaces, func(i string) bool {
+			return i == "PaymentReader" || i == "PromoCodeWriter" || i == "ManagedPromoCodeWriter"
+		})
+}
+
 func (m Metadata) ConnectorID() string { return "plugin_" + m.Publisher + "__" + m.ID }
 
 type Package struct {
@@ -168,6 +176,9 @@ func Validate(data []byte) (*Package, error) {
 		}
 		p.Metadata.Hosts = []string{u.Host}
 		p.Metadata.Interfaces = []string{}
+		if p.hasBilling() {
+			return nil, invalid("billing capabilities are unavailable for connector plugins")
+		}
 		return p, nil
 	}
 	if p.Hosts == nil {
@@ -177,7 +188,7 @@ func Validate(data []byte) (*Package, error) {
 		len(p.Fields) == 0 || len(p.Fields) > 24 || len(p.fixtures) == 0 {
 		return nil, invalid("WASM plugins require capabilities, interfaces, credential fields and fixtures")
 	}
-	if slices.Contains(p.Capabilities, connectors.CapPayments) || slices.Contains(p.Capabilities, connectors.CapPromoCodes) {
+	if p.hasBilling() {
 		return nil, invalid("billing capabilities are unavailable for connector plugins")
 	}
 	for _, host := range p.Hosts {

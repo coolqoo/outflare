@@ -102,3 +102,28 @@ Use `outflare plugin check PACKAGE` to verify the format, ABI and fixtures. To d
 Set `OUTFLARE_PLUGIN_CATALOG_URL` to the catalog's public HTTPS endpoint and `OUTFLARE_PLUGIN_CATALOG_SIGNER` to the Base64 encoding of its Ed25519 public key. The server keeps the last list verified with that source and key. A workspace administrator refreshes the list in the store.
 
 Serve a JSON envelope with `payload` and `signature`. Both are standard Base64 strings. The payload is the UTF-8 JSON release array. The signature covers the decoded payload bytes. Each release contains the package metadata from the author manifest, its exact ZIP SHA-256 in lowercase hex as `digest`, and a public HTTPS ZIP link as `url`. The download is allowed to stage the release only when its SHA-256 matches the signed digest.
+
+### Workspace selection and upgrades
+
+The AI model picker lists native providers first, then enabled chat-model
+plugins in this workspace; connections to the same plugin are grouped.
+Choose an account and supply prices for models without an engine price.
+Company-reveal settings only offer connected, enabled company lookup
+providers. An explicit selection never falls back to another provider:
+choose a replacement or clear the selection to use automatic selection. A temporarily
+disabled plugin keeps its selection. Disconnecting the selected account pauses company
+lookups for each affected brand; an administrator must deliberately turn them on again.
+Visitor-person webhooks are ignored until the feature and its notice are
+accepted. Plugin visitor enrichment (company lookup or person webhook) is limited to
+a workspace with exactly one brand, active, with a connected, non-split account
+assigned to that brand. Another brand, including an archived one, makes these
+plugins unavailable: neither settings nor old webhook/queued jobs can authorize
+them. This does not disable other interfaces of the plugin. Company lookup jobs
+and cached plugin results are bound to the site key's brand and provider account.
+Parsing a person webhook is local only, even if the plugin has approved outbound hosts. Bot-log status lists enabled plugins able to run an analytics
+sync and read bot logs.
+
+A forward migration also covers databases that ran prerelease store builds.
+Previously staged billing packages are not executable: enabled installations
+are disabled without deleting packages, connections or historical payment
+records. The upgrade makes no provider or payment requests.

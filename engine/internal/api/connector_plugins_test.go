@@ -481,6 +481,25 @@ func TestConnectorPluginBudgetAndMedia(t *testing.T) {
 	upload := base64.StdEncoding.EncodeToString(testPlugin(t, "engine/internal/api/testdata/capabilityplugin", "1.0.0"))
 	p := owner.must(201, "POST", base+"/plugins/packages", map[string]string{"upload": upload})
 	plugin := owner.must(201, "POST", base+"/plugins", map[string]any{"digest": p["digest"]})["connector"].(string)
+	provider := func(path string) map[string]any {
+		t.Helper()
+		list := owner.must(200, "GET", path+"/ai-settings", nil)["providers"].([]any)
+		var found map[string]any
+		for _, raw := range list {
+			v := raw.(map[string]any)
+			if v["connector"] == plugin {
+				if found != nil {
+					t.Fatal("duplicated model provider")
+				}
+				found = v
+			}
+		}
+		return found
+	}
+	otherWS := owner.must(201, "POST", "/v1/workspaces", map[string]string{"name": "Workspace without plugin"})["id"].(string)
+	if p := provider(base); p == nil || p["name"] != "Example provider" || len(p["connections"].([]any)) != 0 || p["pricing_url"] != nil || provider("/v1/workspaces/"+otherWS) != nil {
+		t.Fatalf("installed model visibility: %v", p)
+	}
 	connection := owner.must(201, "POST", base+"/integrations", map[string]any{
 		"connector": plugin, "credentials": map[string]string{"api_key": "test_not_a_real_provider_key"},
 	})["id"].(string)
@@ -555,6 +574,11 @@ func TestConnectorPluginBudgetAndMedia(t *testing.T) {
 	if len(plugin) != 73 {
 		t.Fatalf("fixture should exercise the largest valid connector ID, got %d characters", len(plugin))
 	}
+	otherConn := owner.must(201, "POST", base+"/integrations", map[string]any{"connector": plugin, "name": "Second model key", "credentials": map[string]string{"api_key": "test_not_a_real_provider_key"}})["id"].(string)
+	pick := provider(base)["connections"].([]any)
+	if len(pick) != 2 || pick[0].(map[string]any)["id"] != connection || pick[1].(map[string]any)["id"] != otherConn {
+		t.Fatalf("grouped model picker: %v", pick)
+	}
 	owner.must(200, "PUT", base+"/ai-settings", map[string]any{"integration_id": connection, "model": "example-model", "input_cents_per_million": 500, "output_cents_per_million": 1, "monthly_limit_cents": 1})
 	if _, err := e.srv.JourneyAI().Ask(ctx, ws, journeys.AIQuestion{Prompt: "Fixture", MaxWords: 5, Ref: "fixture-ai"}); err != nil {
 		t.Fatal(err)
@@ -609,6 +633,11 @@ func TestConnectorPluginBudgetAndMedia(t *testing.T) {
 	if g := runGeneration(genID); g["status"] != "failed" || g["error_code"] != "connector_needed" {
 		t.Fatalf("polling used a connection reassigned to another brand: %v", g)
 	}
+	owner.must(200, "PATCH", base+"/plugins/"+plugin, map[string]any{"generation": 1, "status": "disabled"})
+	if p := provider(base); p != nil {
+		t.Fatalf("disabled model offered: %v", p)
+	}
+
 }
 
 func testPlugin(t *testing.T, dir, version string) []byte {

@@ -65976,8 +65976,7 @@ export interface components {
                 message: string;
             };
             providers: {
-                /** @enum {string} */
-                connector: "claude" | "openai" | "gemini" | "mistral" | "xai" | "deepseek" | "openrouter" | "vercel_ai_gateway" | "requesty";
+                connector: components["schemas"]["AIModelConnectorID"];
                 name: string;
                 default_model: string | null;
                 /** @description The lighter model routine check-ins use by default; null uses the main model. */
@@ -65985,9 +65984,9 @@ export interface components {
                 /** @description The cheapest model reply labelling and domain research use by default; null falls back to light_model */
                 cheap_model: string | null;
                 /** Format: uri */
-                key_url: string;
+                key_url: string | null;
                 /** Format: uri */
-                pricing_url: string;
+                pricing_url: string | null;
                 connections: {
                     /** Format: uuid */
                     id: string;

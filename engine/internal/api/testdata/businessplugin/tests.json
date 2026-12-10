@@ -11,5 +11,10 @@
   {"input":{"method":"PeopleSearcher.SearchPeople","args":[{},{},"",1]},"expect":{"values":[{"People":[{"provider_id":"example-person","title":"Designer"}],"Total":1}]}},
   {"input":{"method":"AnswerReader.AnswerEngines","args":[]},"expect":{"values":[[{"id":"chatgpt","name":"ChatGPT"}]]}},
   {"input":{"method":"AnswerReader.EstimateAnswer","args":["chatgpt"]},"expect":{"values":[{}]}},
-  {"input":{"method":"AnswerReader.Answer","args":[{},"chatgpt",{}]},"expect":{"values":[{"engine":"chatgpt","text":"Example answer"}]}}
+  {"input":{"method":"AnswerReader.Answer","args":[{},"chatgpt",{}]},"expect":{"values":[{"engine":"chatgpt","text":"Example answer"}]}},
+  {"input":{"method":"CompanyRevealer.RevealCompany","args":[{},"192.0.2.5"]},"expect":{"values":[{}]}},
+  {"input":{"method":"AnalyticsReader.Reports","args":[]},"expect":{"values":[[]]}},
+  {"input":{"method":"AnalyticsReader.Sites","args":[{}]},"expect":{"values":[[]]}},
+  {"input":{"method":"AnalyticsReader.Report","args":[{},{}]},"expect":{"values":[{}]}},
+  {"input":{"method":"BotLogReader.BotHits","args":[{},[],"2026-12-01"]},"expect":{"values":[[]]}}
 ]

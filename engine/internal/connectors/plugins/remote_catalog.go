@@ -57,9 +57,17 @@ func (s *Store) RemoteCatalogEntries(ctx context.Context, ws string) ([]RemoteRe
 	if err != nil {
 		return nil, err
 	}
+	return cachedReleases(data)
+}
+
+func cachedReleases(data []byte) ([]RemoteRelease, error) {
 	var entries []RemoteRelease
-	err = json.Unmarshal(data, &entries)
-	return entries, err
+	if err := json.Unmarshal(data, &entries); err != nil {
+		return nil, err
+	}
+	// A cache verified with the configured signer can outlive a runtime
+	// interface. Keep usable cached entries when prerelease billing is retired.
+	return slices.DeleteFunc(entries, func(e RemoteRelease) bool { return e.hasBilling() }), nil
 }
 
 func (s *Store) DownloadCatalog(ctx context.Context) ([]RemoteRelease, error) {
@@ -91,7 +99,7 @@ func (c *RemoteCatalog) verify(data []byte) ([]RemoteRelease, error) {
 		e := &entries[i]
 		digest, err := hex.DecodeString(e.Digest)
 		if err != nil || len(digest) != 32 || e.Digest != strings.ToLower(e.Digest) || seen[e.Digest] ||
-			e.ABI != ABI || !idPattern.MatchString(e.ID) || !idPattern.MatchString(e.Publisher) ||
+			e.hasBilling() || e.ABI != ABI || !idPattern.MatchString(e.ID) || !idPattern.MatchString(e.Publisher) ||
 			strings.Contains(e.ID, "__") || strings.Contains(e.Publisher, "__") ||
 			strings.TrimSpace(e.Name) == "" || !versionPattern.MatchString(e.Version) ||
 			!slices.Contains(categories, e.Category) ||

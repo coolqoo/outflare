@@ -345,8 +345,7 @@ func (w *wasmConnector) runWithHTTP(ctx context.Context, method string, in []byt
 	}
 	ctx = context.WithValue(ctx, callKey{}, &callState{
 		packageInfo: w.p, http: client, callbacks: callbacks, remaining: 100, readOnly: method == "Connector.Test" || strings.HasPrefix(method, "Operation."),
-		offline: strings.HasPrefix(method, "Hooked.") || method == "WebhookVendor.ParseWebhook" ||
-			method == "AccountSignIn.SignInURL" || method == "AccountSignInPKCE.SignInURLPKCE",
+		offline: localOnlyMethod(method),
 	})
 	got, err := invoke.Call(ctx, addr[0], uint64(len(in)))
 	if err != nil || len(got) != 1 {
@@ -361,6 +360,11 @@ func (w *wasmConnector) runWithHTTP(ctx context.Context, method string, in []byt
 		return out, errFailed
 	}
 	return out, nil
+}
+
+func localOnlyMethod(method string) bool {
+	return method == "PersonRevealer.ParsePeople" || strings.HasPrefix(method, "Hooked.") || method == "WebhookVendor.ParseWebhook" ||
+		method == "AccountSignIn.SignInURL" || method == "AccountSignInPKCE.SignInURLPKCE"
 }
 
 type fixture struct {

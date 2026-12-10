@@ -49,7 +49,7 @@ func (s *Server) peopleRevealer(ctx context.Context, ws, connector string) (conn
 
 // peopleConnections lists the workspace's connections that name people,
 // with the webhook address for each, for the settings.
-func (s *Server) peopleConnections(ctx context.Context, ws string) ([]map[string]string, error) {
+func (s *Server) peopleConnections(ctx context.Context, ws, brand string) ([]map[string]string, error) {
 	out := []map[string]string{}
 	if s.integrations == nil {
 		return out, nil
@@ -59,6 +59,15 @@ func (s *Server) peopleConnections(ctx context.Context, ws string) ([]map[string
 		return nil, err
 	}
 	for _, i := range list {
+		if strings.HasPrefix(i.Connector, "plugin_") {
+			scope, e := visitorPluginBrand(ctx, s.pool, ws, i.ID, brand)
+			if e != nil {
+				return nil, e
+			}
+			if scope == "" {
+				continue
+			}
+		}
 		parser, err := s.peopleRevealer(ctx, ws, i.Connector)
 		if err != nil {
 			return nil, err
@@ -79,13 +88,8 @@ func (s *Server) visitorHook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusNotFound, "not_found", "no such webhook")
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
-	if err != nil {
-		writeError(w, r, http.StatusRequestEntityTooLarge, "invalid_request", "the body is limited to 1 MiB")
-		return
-	}
 	var ws, connector string
-	err = s.pool.QueryRow(ctx, `SELECT workspace_id::text, connector FROM integrations WHERE id = $1`, id).Scan(&ws, &connector)
+	err := s.pool.QueryRow(ctx, `SELECT workspace_id::text, connector FROM integrations WHERE id = $1`, id).Scan(&ws, &connector)
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, http.StatusNotFound, "not_found", "no such webhook")
 		return
@@ -94,6 +98,18 @@ func (s *Server) visitorHook(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
+	brand := ""
+	if strings.HasPrefix(connector, "plugin_") {
+		brand, err = visitorPluginBrand(ctx, s.pool, ws, id, "")
+		if err != nil {
+			s.internal(w, r, err)
+			return
+		}
+		if brand == "" {
+			writeError(w, r, http.StatusNotFound, "not_found", "no such webhook")
+			return
+		}
+	}
 	parser, err := s.peopleRevealer(ctx, ws, connector)
 	if err != nil {
 		s.internal(w, r, err)
@@ -101,6 +117,23 @@ func (s *Server) visitorHook(w http.ResponseWriter, r *http.Request) {
 	}
 	if parser == nil {
 		writeError(w, r, http.StatusNotFound, "not_found", "no such webhook")
+		return
+	}
+	// The saved opt-in is permission to process personal data, not just to
+	// persist it. While off, do not hand even a well-formed body to a parser.
+	set, err := visitors.Load(ctx, s.pool, ws, brand)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	if !set.RevealPeople || set.PeopleNoticeAcceptedAt == nil {
+		track.Emit(ctx, track.Event{Name: "visitor.people_ignored", WorkspaceID: ws, ActorType: "system", Surface: "api", Outcome: track.Failure, ErrorCode: "feature_off", Props: map[string]any{"connector": connector}})
+		writeJSON(w, http.StatusOK, peopleResult{Ignored: "off"})
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil {
+		writeError(w, r, http.StatusRequestEntityTooLarge, "invalid_request", "the body is limited to 1 MiB")
 		return
 	}
 	people, err := parser.ParsePeople(body)
@@ -116,7 +149,21 @@ func (s *Server) visitorHook(w http.ResponseWriter, r *http.Request) {
 	}
 	var res peopleResult
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		set, err := visitors.Load(ctx, tx, ws, "")
+		if brand != "" {
+			ok, e := visitorPluginBrand(ctx, tx, ws, id, brand)
+			if e != nil {
+				return e
+			}
+			locked, e := lockVisitorConsent(ctx, tx, ws, brand, id, true)
+			if e != nil {
+				return e
+			}
+			if ok == "" || !locked {
+				res.Ignored = "off"
+				return nil
+			}
+		}
+		set, err := visitors.Load(ctx, tx, ws, brand)
 		if err != nil {
 			return err
 		}
@@ -124,7 +171,7 @@ func (s *Server) visitorHook(w http.ResponseWriter, r *http.Request) {
 			res.Ignored = "off"
 			return nil
 		}
-		res, err = s.takePeople(ctx, tx, ws, connector, set, people)
+		res, err = s.takePeople(ctx, tx, ws, brand, connector, set, people)
 		return err
 	})
 	if err != nil {
@@ -155,7 +202,7 @@ type peopleResult struct {
 
 // takePeople adds the people a tool named that the CRM doesn't have yet, as
 // prospects from the tool held for review, and records each sighting.
-func (s *Server) takePeople(ctx context.Context, tx pgx.Tx, ws, connector string, set visitors.Settings, people []connectors.RevealedPerson) (peopleResult, error) {
+func (s *Server) takePeople(ctx context.Context, tx pgx.Tx, ws, brand, connector string, set visitors.Settings, people []connectors.RevealedPerson) (peopleResult, error) {
 	var res peopleResult
 	var list []customers.Person
 	seen := map[string]connectors.RevealedPerson{}
@@ -175,7 +222,7 @@ func (s *Server) takePeople(ctx context.Context, tx pgx.Tx, ws, connector string
 	if len(list) == 0 {
 		return res, nil
 	}
-	ids, err := customers.EnsurePeople(ctx, tx, ws, "prospect", connector, list)
+	ids, err := customers.EnsurePeopleIn(ctx, tx, ws, brand, "prospect", connector, list)
 	if err != nil {
 		return res, err
 	}

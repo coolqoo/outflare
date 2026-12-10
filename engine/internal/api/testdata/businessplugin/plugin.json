@@ -13,7 +13,9 @@
     "blocklist.sync",
     "data.reveal_person",
     "data.search_people",
-    "ai.answers"
+    "ai.answers",
+    "data.reveal_company",
+    "bot_logs.read"
   ],
   "interfaces": [
     "SocialMetrics",
@@ -21,7 +23,10 @@
     "BlocklistReader",
     "PersonRevealer",
     "PeopleSearcher",
-    "AnswerReader"
+    "AnswerReader",
+    "CompanyRevealer",
+    "AnalyticsReader",
+    "BotLogReader"
   ],
   "hosts": [],
   "fields": [

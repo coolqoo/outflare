@@ -3,12 +3,15 @@ package api_test
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/outflareai/outflare/engine/internal/aivis"
 	"github.com/outflareai/outflare/engine/internal/api"
@@ -110,6 +113,28 @@ func TestConnectorPluginBusinessCapabilities(t *testing.T) {
 	owner.must(200, "PATCH", syncs+"/"+id, map[string]bool{"push": false})
 	suppression("second@acme.example", 0)
 
+	// The same workspace-bound eligibility rule governs discovery and selection.
+	visSettings := base + "/visitors/settings"
+	companies := owner.must(200, "GET", visSettings, nil)["reveal_connections"].([]any)
+	if len(companies) != 1 || companies[0].(map[string]any)["id"] != id {
+		t.Fatalf("company resolver: %v", companies)
+	}
+	owner.must(200, "PUT", visSettings, map[string]any{"reveal_integration_id": id, "reveal_companies": true})
+	owner.must(400, "PUT", otherBase+"/visitors/settings", map[string]any{"reveal_integration_id": id})
+	botLogs := func(path string) []any {
+		return owner.must(200, "GET", path+"/ai-bot-hits", nil)["connections"].([]any)
+	}
+	if rows := botLogs(base); len(rows) != 1 || rows[0].(map[string]any)["integration_id"] != id || len(botLogs(otherBase)) != 0 {
+		t.Fatalf("bot log connections: %v", rows)
+	}
+	pre := owner.must(200, "GET", visSettings, nil)["people_connections"].([]any)
+	offHook := strings.TrimPrefix(pre[0].(map[string]any)["webhook_url"].(string), "http://localhost:8080")
+	// An empty envelope is not this fixture's person-list format. While off,
+	// it is acknowledged without invoking that parser at all.
+	if r := owner.must(200, "POST", offHook, map[string]string{}); r["ignored"] != "off" || r["received"] != 0.0 {
+		t.Fatalf("before consent: %v", r)
+	}
+
 	settings := owner.must(200, "PUT", base+"/visitors/settings", map[string]any{"reveal_people": true, "accept_people_notice": true})
 	connections := settings["people_connections"].([]any)
 	if len(connections) != 1 || connections[0].(map[string]any)["id"] != id {
@@ -171,6 +196,10 @@ func TestConnectorPluginBusinessCapabilities(t *testing.T) {
 	}
 
 	owner.must(200, "PATCH", base+"/plugins/"+plugin, map[string]any{"generation": 1, "status": "disabled"})
+	owner.must(400, "PUT", visSettings, map[string]any{"reveal_integration_id": id})
+	if c := owner.must(200, "GET", visSettings, nil)["reveal_connections"].([]any); len(c) != 0 || len(botLogs(base)) != 0 {
+		t.Fatalf("disabled company / logs listed: %v", c)
+	}
 	owner.must(404, "POST", hook, visitor)
 	owner.must(404, "PATCH", syncs+"/"+id, map[string]bool{"push": true})
 	owner.must(409, "POST", base+"/social/accounts/sync", nil)
@@ -186,5 +215,103 @@ func TestConnectorPluginBusinessCapabilities(t *testing.T) {
 	}
 	if n, err := e.srv.QueueDueSocialSyncs(ctx); err != nil || n != 0 {
 		t.Fatalf("paused social sync: %d queued, %v", n, err)
+	}
+	owner.must(200, "PATCH", base+"/plugins/"+plugin, map[string]any{"generation": 2, "status": "enabled"})
+	second := owner.must(201, "POST", base+"/integrations", map[string]any{"connector": plugin, "name": "Other lookup source", "credentials": map[string]string{"api_key": "test_not_real_other"}})["id"].(string)
+	// Another brand deliberately uses automatic selection.
+	auto := owner.must(201, "POST", base+"/brands", map[string]any{"name": "Auto brand", "website": "auto.example"})["id"].(string)
+	autoSettings := "/v1/brands/" + auto + "/visitors/settings"
+	owner.must(200, "PUT", autoSettings, map[string]any{"reveal_companies": true, "reveal_integration_id": nil})
+	owner.must(204, "DELETE", base+"/integrations/"+second, nil)
+	if s := owner.must(200, "GET", visSettings, nil); s["reveal_companies"] != true || s["reveal_integration_id"] != id {
+		t.Fatalf("unrelated deletion changed selection: %v", s)
+	}
+	owner.must(204, "DELETE", base+"/integrations/"+id, nil)
+	if s := owner.must(200, "GET", visSettings, nil); s["reveal_companies"] != false || s["reveal_integration_id"] != nil {
+		t.Fatalf("deleted selected connection did not pause: %v", s)
+	}
+	if s := owner.must(200, "GET", autoSettings, nil); s["reveal_companies"] != true || s["reveal_integration_id"] != nil {
+		t.Fatalf("explicit automatic selection changed: %v", s)
+	}
+
+}
+
+func TestConnectorPluginVisitorBrandScope(t *testing.T) {
+	ctx := t.Context()
+	rt, err := plugins.NewRuntime(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rt.Close(context.Background()) })
+	e := freshEnvWith(t, func(opts *api.Options) {
+		opts.Integrations.Plugins = &plugins.Store{Pool: opts.Integrations.Pool, Runtime: rt}
+	})
+	owner, ws := setupOwner(t, e.h)
+	base := "/v1/workspaces/" + ws
+	brand := owner.must(200, "GET", base+"/brands", nil)["data"].([]any)[0].(map[string]any)["id"].(string)
+	u := base64.StdEncoding.EncodeToString(testPlugin(t, "engine/internal/api/testdata/businessplugin", "1.0.0"))
+	d := owner.must(201, "POST", base+"/plugins/packages", map[string]string{"upload": u})["digest"]
+	plug := owner.must(201, "POST", base+"/plugins", map[string]any{"digest": d})["connector"]
+	id := owner.must(201, "POST", base+"/integrations", map[string]any{"connector": plug, "credentials": map[string]string{"api_key": "test_not_real_scope_key"}})["id"].(string)
+	key := owner.must(201, "POST", "/v1/brands/"+brand+"/site-keys", map[string]any{"name": "Fixture", "origins": []string{"https://acme.example"}})["key"].(string)
+	vis := "/v1/brands/" + brand + "/visitors/settings"
+	s := owner.must(200, "PUT", vis, map[string]any{"reveal_companies": true, "reveal_integration_id": id, "reveal_people": true, "accept_people_notice": true})
+	hook := strings.TrimPrefix(s["people_connections"].([]any)[0].(map[string]any)["webhook_url"].(string), "http://localhost:8080")
+	visit := func(anon string) {
+		t.Helper()
+		b, _ := json.Marshal(map[string]any{"key": key, "consent": true, "batch": []any{map[string]any{"type": "page", "anonymousId": anon, "context": map[string]any{"page": map[string]any{"path": "/pricing", "url": "https://acme.example/pricing"}}}}})
+		req := httptest.NewRequest("POST", "/v1/site/events", strings.NewReader(string(b)))
+		req.Header.Set("Origin", "https://acme.example")
+		req.Header.Set("Content-Type", "text/plain;charset=UTF-8")
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 Safari/605.1.15")
+		req.RemoteAddr = "192.0.2.21:4321"
+		rec := httptest.NewRecorder()
+		e.h.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("visit: %d %s", rec.Code, rec.Body)
+		}
+	}
+	visit("first-brand-consenting")
+	var queued int64
+	if err := e.pool.QueryRow(ctx, `SELECT id FROM jobs WHERE workspace_id=$1 AND kind='visitor_reveal' AND payload->>'brand_id'=$2 AND payload->>'integration_id'=$3`, ws, brand, id).Scan(&queued); err != nil {
+		t.Fatal(err)
+	}
+	// Brand B's default (off) must never inherit A's opt-in. The job was
+	// legitimate when queued but its original single-brand scope no longer is.
+	second := owner.must(201, "POST", base+"/brands", map[string]any{"name": "Separate site", "website": "separate.example"})["id"].(string)
+	for _, bid := range []string{brand, second} {
+		p := "/v1/brands/" + bid + "/visitors/settings"
+		v := owner.must(200, "GET", p, nil)
+		if len(v["reveal_connections"].([]any)) != 0 || len(v["people_connections"].([]any)) != 0 {
+			t.Fatal("ambiguous plugin offered")
+		}
+		owner.must(400, "PUT", p, map[string]string{"reveal_integration_id": id})
+	}
+	owner.must(404, "POST", hook, []map[string]string{{"Email": "fixture@acme.example"}})
+	visit("after-second-brand")
+	var n int
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE workspace_id=$1 AND kind='visitor_reveal'`, ws).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("new ambiguous visitor job: %d %v", n, err)
+	}
+	if _, err := e.pool.Exec(ctx, `UPDATE jobs SET run_at=now() WHERE id=$1`, queued); err != nil {
+		t.Fatal(err)
+	}
+	e.runCRMImports(t)
+	deadline := time.Now().Add(12 * time.Second)
+	for {
+		var status string
+		if err := e.pool.QueryRow(ctx, `SELECT status FROM jobs WHERE id=$1`, queued).Scan(&status); err != nil {
+			t.Fatal(err)
+		}
+		if status == "succeeded" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("stale job: %v", status)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM visitor_ip_lookups WHERE workspace_id=$1`, ws).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("stale result persisted: %d %v", n, err)
 	}
 }

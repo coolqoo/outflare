@@ -186,6 +186,16 @@ func List(ctx context.Context, q connectors.Querier, ws string) ([]Installation,
 	return out, rows.Err()
 }
 
+// EnabledWithInterface discovers installed packages without loading their WASM
+// or any integration credentials. Match inherited interfaces just as Resolve does.
+func EnabledWithInterface(ctx context.Context, q connectors.Querier, ws, name string) ([]Installation, error) {
+	rows, err := q.Query(ctx, installationSelect+` AND i.status='enabled' AND p.metadata->'interfaces' ?| $2::text[] ORDER BY i.connector`, ws, connectors.PluginImplementers(name))
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Installation, error) { return scanInstallation(row) })
+}
+
 func Versions(ctx context.Context, q connectors.Querier, ws, connector string) ([]PackageInfo, error) {
 	rows, err := q.Query(ctx, `SELECT metadata,digest,trusted FROM connector_plugin_packages WHERE workspace_id=$1 AND connector=$2 ORDER BY created_at DESC,digest`, ws, connector)
 	if err != nil {
@@ -214,6 +224,11 @@ func Change(ctx context.Context, tx pgx.Tx, ws, id, digest, status string, gener
 	p, err := GetPackage(ctx, tx, ws, digest)
 	if err != nil {
 		return out, err
+	}
+	// A previous build could already have stored this digest. Retain the
+	// artifact and its history, but never (re)enable inaccessible interfaces.
+	if status == "enabled" && p.hasBilling() {
+		return out, invalid("billing capabilities are unavailable for connector plugins")
 	}
 	if p.ConnectorID() != id {
 		return out, ErrConflict
