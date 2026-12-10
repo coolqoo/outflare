@@ -411,7 +411,7 @@ function MailboxName({ m, go }: { m: Mailbox; go: (tab: Tab, item?: string) => v
     <div className="min-w-0 sm:min-w-[16rem]">
       <div className="flex flex-wrap items-center gap-1.5"><span className="font-mono text-[13px] font-medium break-all">{m.email}</span> <BrandBadge id={m.brand_id} /></div>
       <div className="text-xs text-muted-foreground">
-        {m.has_login === false
+        {m.source === "cf_temp_mail" ? <span>CF Temp Mail · receive only</span> : m.has_login === false
           ? <span title="Outflare has no login for it, so it only sends in that platform's campaigns and has no inbox sync here.">In {(m.platforms ?? []).map((p) => shortPlatform(p.integration_name)).join(", ") || "an outside sequencer"}</span>
           : <>{providerLabel(m.provider)}{m.auth_method === "oauth" ? " · signed in with OAuth" : " · app password"}</>} ·{" "}
         <button className="underline-offset-2 hover:underline" title={`DNS health and settings for ${m.domain}`} onClick={() => go("domains", m.domain)}>{m.domain}</button>
@@ -456,7 +456,7 @@ function Actions({ m, act, setWarmup, allocate, choose, sequencers }: { m: Mailb
   // Mailboxes known only from an outside sequencer have no login here.
   // Warm-up runs in a connected sequencer the mailbox is in.
   const login = m.has_login !== false;
-  const canWarm = sequencers > 0 || m.warmup.enabled;
+  const canWarm = m.source !== "cf_temp_mail" && (sequencers > 0 || m.warmup.enabled);
   return (
     <div className="flex justify-end gap-2 whitespace-nowrap">
       {m.status === "error" && login ? (
@@ -469,13 +469,13 @@ function Actions({ m, act, setWarmup, allocate, choose, sequencers }: { m: Mailb
       <Menu
         items={[
           canWarm && { label: m.warmup.enabled ? "Turn off warm-up" : "Turn on warm-up", onClick: () => setWarmup([m], !m.warmup.enabled) },
-          sequencers > 1 && !!choose && { label: "Warm up in…", onClick: choose },
+          canWarm && sequencers > 1 && !!choose && { label: "Warm up in…", onClick: choose },
           login && m.status === "active" && { label: "Send a test email", onClick: () => act(m, "test") },
-          login && m.status === "active" && { label: "Check for new mail", onClick: () => act(m, "sync") },
+          (login || m.source === "cf_temp_mail") && m.status === "active" && { label: "Check for new mail", onClick: () => act(m, "sync") },
           login && m.status !== "error" && m.status !== "verifying" && { label: "Re-check sign-in", onClick: () => act(m, "verify") },
           m.status === "error" && { label: "Pause", onClick: () => act(m, "pause") },
           !!m.assignment && { label: `Free from ${m.assignment.sequence_name}`, onClick: () => allocate(m, "release") },
-          m.lock?.kind === "manual_only" ? { label: "Allow automatic allocation", onClick: () => allocate(m, "unlock") } : { label: "Only move by hand", onClick: () => allocate(m, "manual_only") },
+          m.source !== "cf_temp_mail" && (m.lock?.kind === "manual_only" ? { label: "Allow automatic allocation", onClick: () => allocate(m, "unlock") } : { label: "Only move by hand", onClick: () => allocate(m, "manual_only") }),
           { label: "Remove", onClick: () => act(m, "delete"), danger: true },
         ]}
       />

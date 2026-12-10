@@ -24,6 +24,7 @@ telegram_sessions
 # Machinery: locks, who is looking at what right now, read markers and caches
 # of answers the other tables already hold.
 analytics_cache
+cf_temp_mail_sync
 conversation_reads
 inbox_presence
 inbox_viewing

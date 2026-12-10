@@ -25,6 +25,7 @@ import (
 
 func (s *Server) routesIntegrations(mux *http.ServeMux) {
 	read, manage := auth.ScopeIntegrationsRead, auth.ScopeIntegrationsManage
+	mux.HandleFunc("POST /v1/workspaces/{ws}/cf-temp-mail/{id}/mailboxes", s.inWorkspace(auth.ScopeMailboxesManage, s.bindCFMailbox))
 	mux.HandleFunc("GET /v1/connectors", s.connectorCatalog)
 	mux.HandleFunc("GET /v1/connectors/{id}/logo.svg", s.connectorLogo)
 	mux.HandleFunc("GET /v1/workspaces/{ws}/connectors", s.inBrand(read, s.workspaceConnectors))

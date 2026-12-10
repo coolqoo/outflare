@@ -51,7 +51,7 @@ const sourceLabel: Record<string, string> = {
   system: "Labelled by Outflare",
 };
 // Where replies come from: Outflare's own mailboxes or a connected sequencer.
-const sources: Record<string, string> = { mailbox: "Outflare mailboxes", emailbison: "EmailBison", instantly: "Instantly", smartlead: "Smartlead", lemlist: "lemlist", apollo: "Apollo" };
+const sources: Record<string, string> = { mailbox: "Outflare mailboxes", cf_temp_mail: "CF Temp Mail", emailbison: "EmailBison", instantly: "Instantly", smartlead: "Smartlead", lemlist: "lemlist", apollo: "Apollo" };
 const sourceName = (s: string) => sources[s] ?? s;
 const detailNames: Record<string, string> = { return_date: "Back on", referral_name: "Referred to", referral_email: "Their email", meeting_time: "Meeting", objection: "Objection" };
 
@@ -535,10 +535,12 @@ function Conversation({ ws, id, canManage, myId, members, tags, onBack, onChange
     toast(on ? `${m.name || m.email} is no longer looped in.` : `${m.name || m.email} is looped in. It shows under their Watching view.`);
   }
 
+  const canReply = !!msg && msg.kind !== "bounce" && !msg.opt_out && msg.source !== "cf_temp_mail";
+
   async function reply(e?: FormEvent) {
     e?.preventDefault();
     if (!body.trim() || busy) return;
-    if (mode === "note" || msg?.kind === "bounce" || msg?.opt_out) return addNote();
+    if (mode === "note" || !canReply) return addNote();
     setBusy(true);
     const { error } = await api.POST("/v1/brands/{brand}/inbox/{id}/reply", { params: { path }, body: { body } });
     setBusy(false);
@@ -581,13 +583,12 @@ function Conversation({ ws, id, canManage, myId, members, tags, onBack, onChange
   const name = msg.lead_name || msg.from_name || msg.from;
   const snoozed = msg.snoozed_until && new Date(msg.snoozed_until) > new Date();
   // A bounce or an opt-out can't be answered, but can still carry notes.
-  const canReply = msg.kind !== "bounce" && !msg.opt_out;
   const shownMode = canReply ? mode : "note";
   const facts: [string, string | null | undefined][] = [
     ["Company", msg.company],
     ["Sequence", msg.sequence_name],
     ["Wrote to", msg.mailbox_email || msg.to],
-    ["Came through", sourceName(msg.source)],
+    ["Came through", msg.source === "cf_temp_mail" ? "CF Temp Mail (receive only)" : sourceName(msg.source)],
     ["Received", stamp(msg.received_at)],
     ["Assigned to", msg.assignee_name || "Nobody"],
     ["Team", msg.team_name || "No team"],

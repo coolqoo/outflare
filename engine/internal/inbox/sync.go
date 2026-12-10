@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/outflareai/outflare/engine/internal/audit"
+	"github.com/outflareai/outflare/engine/internal/connectors"
 	"github.com/outflareai/outflare/engine/internal/jobs"
 	"github.com/outflareai/outflare/engine/internal/leads"
 	"github.com/outflareai/outflare/engine/internal/linkbuild"
@@ -63,9 +64,10 @@ const (
 
 // Syncer reads new mail from connected mailboxes.
 type Syncer struct {
-	Pool *pgxpool.Pool
-	Mail *mailbox.Service
-	Log  *slog.Logger
+	Connectors *connectors.Store
+	Pool       *pgxpool.Pool
+	Mail       *mailbox.Service
+	Log        *slog.Logger
 }
 
 // Register adds the sync job handler to the queue.
@@ -98,7 +100,7 @@ type syncPayload struct {
 func (s *Syncer) QueueDue(ctx context.Context) (int, error) {
 	rows, err := s.Pool.Query(ctx, `
 		SELECT id::text, workspace_id::text FROM mailboxes
-		WHERE status = 'active' AND has_login
+		WHERE status = 'active' AND (has_login OR source = 'cf_temp_mail')
 		  AND (last_synced_at IS NULL OR last_synced_at < now() - make_interval(secs => $1 * power(2, least(sync_failures, $2))))`,
 		syncEvery.Seconds(), maxBackoff)
 	if err != nil {
@@ -149,6 +151,9 @@ func (s *Syncer) syncJob(ctx context.Context, job jobs.Job) error {
 // the syncs until they do.
 func (s *Syncer) Sync(ctx context.Context, workspaceID, mailboxID string) (int, error) {
 	acct, err := s.Mail.Load(ctx, s.Pool, workspaceID, mailboxID)
+	if errors.Is(err, mailbox.ErrReceiveOnly) {
+		return s.syncCF(ctx, workspaceID, mailboxID)
+	}
 	if errors.Is(err, mailbox.ErrNotFound) {
 		return 0, nil
 	}

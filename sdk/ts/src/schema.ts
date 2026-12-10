@@ -20069,6 +20069,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/workspaces/{ws}/cf-temp-mail/{id}/mailboxes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The workspace ID, or its slug (its name in web app URLs). IDs never change; a slug can, so store IDs. */
+                ws: components["parameters"]["Workspace"];
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Connect one CF Temp Mail recipient to the regular Inbox
+         * @description An unrestricted signed-in workspace owner or admin opts this exact Worker envelope address into its connection’s single brand. The normal brand Inbox and its authorized readers and agents can read and triage imported mail. Does not grant sending.
+         */
+        post: operations["bindCFTempMailMailbox"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/workspaces/{ws}/integrations/{id}/models": {
         parameters: {
             query?: never;
@@ -112873,6 +112897,43 @@ export interface operations {
             };
             202: components["responses"]["MissionHeld"];
             404: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    bindCFTempMailMailbox: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The workspace ID, or its slug (its name in web app URLs). IDs never change; a slug can, so store IDs. */
+                ws: components["parameters"]["Workspace"];
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    brand_id: string;
+                    /** Format: email */
+                    recipient: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Receive-only mailbox created; its initial sync is queued. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        mailbox_id: string;
+                    };
+                };
+            };
             default: components["responses"]["Error"];
         };
     };

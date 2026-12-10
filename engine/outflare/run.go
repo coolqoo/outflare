@@ -269,6 +269,7 @@ func Run(ctx context.Context, log *slog.Logger, cmd string, exts ...Extension) e
 	connectors.AddMetadataClients(oauthApps, registry, cfg.PublicURL)
 	integrations := &connectors.Store{Pool: pool, Box: box, Registry: registry, Client: connectorHTTP,
 		OAuthApps: oauthApps}
+	syncer.Connectors = integrations
 	tokens.Integrations = integrations
 	send.Platforms = integrations
 	verifier := &verify.Service{Pool: pool, Store: integrations, Builtin: verifiers.Builtin{Resolver: net.DefaultResolver}, Log: log}

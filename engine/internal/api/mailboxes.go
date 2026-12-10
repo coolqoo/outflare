@@ -501,8 +501,8 @@ func (s *Server) updateMailbox(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		var oldStatus string
-		err := tx.QueryRow(ctx, `SELECT status FROM mailboxes WHERE id = $1 AND workspace_id = $2 FOR UPDATE`, id, a.WorkspaceID).Scan(&oldStatus)
+		var oldStatus, source string
+		err := tx.QueryRow(ctx, `SELECT status, source FROM mailboxes WHERE id = $1 AND workspace_id = $2 FOR UPDATE`, id, a.WorkspaceID).Scan(&oldStatus, &source)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound
 		}
@@ -520,6 +520,9 @@ func (s *Server) updateMailbox(w http.ResponseWriter, r *http.Request) {
 		}
 		// Resuming re-verifies: the mailbox only sends again once its
 		// connection checks pass.
+		if source == "cf_temp_mail" && (req.PoolID.Set || req.Warmup != nil || req.DailyLimit != nil || req.MinGap != nil) {
+			return errInvalid("CF Temp Mail is receive only")
+		}
 		newStatus := oldStatus
 		if req.Status != nil {
 			switch {
@@ -527,6 +530,9 @@ func (s *Server) updateMailbox(w http.ResponseWriter, r *http.Request) {
 				newStatus = "paused"
 			case oldStatus == "paused" || oldStatus == "error":
 				newStatus = "verifying"
+				if source == "cf_temp_mail" {
+					newStatus = "active"
+				}
 			}
 		}
 		_, err = tx.Exec(ctx, `
@@ -652,7 +658,7 @@ func (s *Server) verifyMailbox(w http.ResponseWriter, r *http.Request) {
 		var domain string
 		err := tx.QueryRow(ctx, `
 			UPDATE mailboxes SET status = CASE WHEN status = 'paused' THEN status ELSE 'verifying' END, updated_at = now()
-			WHERE id = $1 AND workspace_id = $2 RETURNING domain`, id, a.WorkspaceID).Scan(&domain)
+			WHERE id = $1 AND workspace_id = $2 AND source <> 'cf_temp_mail' RETURNING domain`, id, a.WorkspaceID).Scan(&domain)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound
 		}

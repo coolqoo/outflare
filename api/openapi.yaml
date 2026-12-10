@@ -27489,6 +27489,38 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "202": { $ref: "#/components/responses/MissionHeld" }
         default: { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{ws}/cf-temp-mail/{id}/mailboxes:
+    parameters:
+      - { $ref: "#/components/parameters/Workspace" }
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [connectors]
+      operationId: bindCFTempMailMailbox
+      x-outflare-access: { scope: mailboxes.manage }
+      security: [{ session: [] }]
+      summary: Connect one CF Temp Mail recipient to the regular Inbox
+      description: An unrestricted signed-in workspace owner or admin opts this exact Worker envelope address into its connection’s single brand. The normal brand Inbox and its authorized readers and agents can read and triage imported mail. Does not grant sending.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [brand_id, recipient]
+              properties:
+                brand_id: { type: string, format: uuid }
+                recipient: { type: string, format: email }
+      responses:
+        "201":
+          description: Receive-only mailbox created; its initial sync is queued.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [mailbox_id]
+                properties:
+                  mailbox_id: { type: string, format: uuid }
+        default: { $ref: "#/components/responses/Error" }
   /v1/workspaces/{ws}/integrations/{id}/models:
     parameters:
       - { $ref: "#/components/parameters/Workspace" }
