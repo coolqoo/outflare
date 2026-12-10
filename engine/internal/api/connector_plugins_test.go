@@ -286,6 +286,9 @@ func TestConnectorPluginHookCleanup(t *testing.T) {
 	if v := owner.must(200, "POST", hookPath+"/rotate", nil); v["status"] != "setting_up" {
 		t.Fatalf("rotate did not queue registration: %v", v)
 	}
+	// The existing registration belongs to the original account; reinstalling
+	// or deleting after changing the key to another account may not repurpose it.
+	owner.must(200, "PATCH", base+"/integrations/"+id, map[string]any{"credentials": map[string]string{"api_key": "test_replacement_account"}})
 	owner.must(200, "DELETE", pluginPath+"?generation=4", nil)
 	waitForCleanup(`SELECT EXISTS(SELECT 1 FROM connection_hooks h JOIN jobs j ON j.id=h.cleanup_job_id
 		JOIN connector_plugin_packages p ON p.workspace_id=h.workspace_id AND p.digest=j.payload->>'Digest'

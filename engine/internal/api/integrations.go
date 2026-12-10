@@ -738,7 +738,7 @@ func (s *Server) testIntegration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	acct, callErr := o.Connector.Test(r.Context(), o.Client, o.Creds)
-	if err := s.integrations.Checked(r.Context(), s.pool, a.WorkspaceID, i.ID, &acct, callErr); err != nil {
+	if err := s.integrations.CheckedOpened(r.Context(), o.Integration, &acct, callErr); err != nil {
 		s.internal(w, r, err)
 		return
 	}

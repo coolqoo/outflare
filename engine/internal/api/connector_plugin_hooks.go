@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/outflareai/outflare/engine/internal/audit"
-	"github.com/outflareai/outflare/engine/internal/connectors"
 	"github.com/outflareai/outflare/engine/internal/connectors/plugins"
 	"github.com/outflareai/outflare/engine/internal/jobs"
 )
@@ -27,26 +26,29 @@ func (s *Server) queuePluginHookCleanup(ctx context.Context, tx pgx.Tx, ws strin
 		AND j.id=h.cleanup_job_id AND j.kind=$3 AND j.status='dead'`, ws, plugin.Connector, cleanupPluginHooksJob); err != nil {
 		return err
 	}
-	rows, err := tx.Query(ctx, `SELECT integration_id,remote_ids,COALESCE(plugin_digest,$3) FROM connection_hooks WHERE workspace_id=$1 AND connector=$2
+	rows, err := tx.Query(ctx, `SELECT integration_id,remote_ids,COALESCE(plugin_digest,$3),COALESCE(plugin_owner_generation,0),plugin_owner_credentials FROM connection_hooks WHERE workspace_id=$1 AND connector=$2
 		AND cleanup_job_id IS NULL FOR UPDATE`, ws, plugin.Connector, plugin.Digest)
 	if err != nil {
 		return err
 	}
 	hooks, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (plugins.HookCleanup, error) {
 		p := plugins.HookCleanup{Connector: plugin.Connector, Retained: true}
-		err := r.Scan(&p.Integration, &p.RemoteIDs, &p.Digest)
+		err := r.Scan(&p.Integration, &p.RemoteIDs, &p.Digest, &p.OwnerGeneration, &p.Credentials)
 		return p, err
 	})
 	if err != nil {
 		return err
 	}
 	for _, h := range hooks {
-		_, creds, err := s.integrations.Load(ctx, tx, ws, h.Integration)
-		if err != nil {
-			return err
-		}
-		if err := h.SealCredentials(s.integrations.Box, ws, creds); err != nil {
-			return err
+		if h.OwnerGeneration > 0 {
+			// Preserve the latest same-account key for retries after disconnect.
+			creds, err := h.OwnerCredentials(ctx, s.integrations, tx, ws)
+			if err != nil {
+				return err
+			}
+			if err := h.SealCredentials(s.integrations.Box, ws, creds); err != nil {
+				return err
+			}
 		}
 		jobID, err := jobs.Enqueue(ctx, tx, jobs.NewJob{Kind: cleanupPluginHooksJob, WorkspaceID: &ws, Payload: h, MaxAttempts: 4})
 		if err != nil {
@@ -73,25 +75,6 @@ func (s *Server) cleanupPluginHooksJob(ctx context.Context, j jobs.Job) error {
 		return errors.New("connector plugins are unavailable")
 	}
 	ws := *j.WorkspaceID
-	var creds connectors.Creds
-	useSnapshot := len(p.Credentials) > 0 && !p.Retained
-	if !useSnapshot {
-		i, saved, err := s.integrations.Load(ctx, s.pool, ws, p.Integration)
-		if err != nil && !errors.Is(err, connectors.ErrNotFound) {
-			return err
-		}
-		if errors.Is(err, connectors.ErrNotFound) {
-			if len(p.Credentials) == 0 {
-				// A job from before snapshots can no longer delete remotely.
-				return jobs.ErrPermanent
-			}
-			useSnapshot = true
-		} else if i.Connector != p.Connector {
-			return jobs.ErrPermanent
-		} else {
-			creds = saved
-		}
-	}
 	if p.Retained {
 		// Ignore a replay after successful teardown, even when this connection
 		// has since registered a fresh subscription.
@@ -105,17 +88,16 @@ func (s *Server) cleanupPluginHooksJob(ctx context.Context, j jobs.Job) error {
 			if connected {
 				return nil
 			}
-			useSnapshot = true
 		} else if err != nil {
 			return err
 		}
 	}
-	if useSnapshot {
-		var err error
-		creds, err = p.OpenCredentials(s.integrations.Box, ws)
-		if err != nil {
-			return err
-		}
+	creds, err := p.OwnerCredentials(ctx, s.integrations, s.pool, ws)
+	if errors.Is(err, plugins.ErrHookOwnerUnknown) {
+		return errors.Join(jobs.ErrPermanent, err)
+	}
+	if err != nil {
+		return err
 	}
 	if err := store.DeleteUninstalledHooks(ctx, ws, p.Connector, p.Digest, s.integrations.Client, creds, p.RemoteIDs); err != nil {
 		return err

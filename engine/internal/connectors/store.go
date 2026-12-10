@@ -27,14 +27,15 @@ const (
 // Integration is a workspace's connected account. Credentials never leave
 // the Store.
 type Integration struct {
-	ID          string          `json:"id"`
-	WorkspaceID string          `json:"-"`
-	Connector   string          `json:"connector"`
-	AuthMethod  string          `json:"auth_method"` // api_key or oauth2: how it was connected
-	Name        string          `json:"name"`
-	Status      string          `json:"status"`
-	Account     Account         `json:"account"`
-	Config      json.RawMessage `json:"config"`
+	ProviderGeneration int64           `json:"-"` // changes when a plugin is connected to a different provider account
+	ID                 string          `json:"id"`
+	WorkspaceID        string          `json:"-"`
+	Connector          string          `json:"connector"`
+	AuthMethod         string          `json:"auth_method"` // api_key or oauth2: how it was connected
+	Name               string          `json:"name"`
+	Status             string          `json:"status"`
+	Account            Account         `json:"account"`
+	Config             json.RawMessage `json:"config"`
 	// The brand that owns the connection, or nil for a workspace
 	// connection. A brand's own connection replaces the workspace's
 	// connections to the same tool for that brand.
@@ -112,13 +113,13 @@ type Querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-const integrationCols = `id, workspace_id, connector, auth_method, name, status, account, config, brand_id, brand_ids::text[], COALESCE(brand_kind, ''), last_checked_at, last_error, created_at, updated_at`
+const integrationCols = `id, workspace_id, connector, auth_method, name, status, account, config, brand_id, brand_ids::text[], COALESCE(brand_kind, ''), last_checked_at, last_error, created_at, updated_at, provider_generation`
 
 func scanIntegration(row pgx.Row) (Integration, error) {
 	var i Integration
 	var account []byte
 	err := row.Scan(&i.ID, &i.WorkspaceID, &i.Connector, &i.AuthMethod, &i.Name, &i.Status, &account, &i.Config,
-		&i.BrandID, &i.BrandIDs, &i.BrandKind, &i.LastCheckedAt, &i.LastError, &i.CreatedAt, &i.UpdatedAt)
+		&i.BrandID, &i.BrandIDs, &i.BrandKind, &i.LastCheckedAt, &i.LastError, &i.CreatedAt, &i.UpdatedAt, &i.ProviderGeneration)
 	if err == nil {
 		_ = json.Unmarshal(account, &i.Account)
 	}
@@ -317,9 +318,28 @@ func (s *Store) Checked(ctx context.Context, q Querier, ws, id string, account *
 		return err
 	}
 	acct, _ := json.Marshal(account)
-	_, err := execQ(ctx, q, `UPDATE integrations SET status = 'connected', last_error = NULL, account = $3, last_checked_at = now(), updated_at = now()
+	_, err := execQ(ctx, q, `UPDATE integrations SET status = 'connected', last_error = NULL, account = CASE WHEN $3::jsonb='null'::jsonb THEN account ELSE $3::jsonb END, last_checked_at = now(), updated_at = now()
 		WHERE workspace_id = $1 AND id = $2`, ws, id, acct)
 	return err
+}
+
+// CheckedOpened records the outcome only for the provider account that did
+// the work. A concurrent reconnect invalidates pending observations.
+func (s *Store) CheckedOpened(ctx context.Context, i Integration, account *Account, callErr error) error {
+	if !strings.HasPrefix(i.Connector, "plugin_") {
+		return s.Checked(ctx, s.Pool, i.WorkspaceID, i.ID, account, callErr)
+	}
+	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		var current int64
+		err := tx.QueryRow(ctx, `SELECT provider_generation FROM integrations WHERE workspace_id=$1 AND id=$2 FOR UPDATE`, i.WorkspaceID, i.ID).Scan(&current)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil || current != i.ProviderGeneration {
+			return err
+		}
+		return s.Checked(ctx, tx, i.WorkspaceID, i.ID, account, callErr)
+	})
 }
 
 // renewRefused handles a call an OAuth connection's provider refused: it
@@ -467,12 +487,29 @@ func (s *Store) Open(ctx context.Context, q Querier, ws, id string) (*Opened, er
 		_ = s.Checked(ctx, q, ws, id, nil, err)
 		return nil, err
 	}
+	// A plugin refresh can reload credentials while provisioning changes the
+	// upstream account. Never return that credential set tagged as its old owner.
+	if strings.HasPrefix(i.Connector, "plugin_") {
+		var current int64
+		err := q.QueryRow(ctx, `SELECT provider_generation FROM integrations WHERE workspace_id=$1 AND id=$2`, ws, id).Scan(&current)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		if err != nil {
+			return nil, err
+		}
+		if current != i.ProviderGeneration {
+			return nil, Errf(ErrUnavailable, "provider account changed while opening the connection; try again")
+		}
+	}
 	return &Opened{Integration: i, Connector: c, Creds: creds, Client: s.Client}, nil
 }
 
 // refreshOwn renews credentials through the connector itself. With a pool
 // it holds a lock on the connection and reads the credentials again under
-// it, so two jobs never spend the same single-use refresh token.
+// it, so two jobs never spend the same single-use refresh token. Lock the
+// actual row as well: a reconnect must not be overwritten by a refresh that
+// started on the previous account.
 func (s *Store) refreshOwn(ctx context.Context, ws, id string, rf CredsRefresher, creds Creds) (Creds, error) {
 	if !rf.RefreshDue(creds) {
 		return creds, nil
@@ -486,7 +523,7 @@ func (s *Store) refreshOwn(ctx context.Context, ws, id string, rf CredsRefresher
 			return err
 		}
 		var sealed []byte
-		if err := tx.QueryRow(ctx, `SELECT credentials FROM integrations WHERE workspace_id = $1 AND id = $2`, ws, id).Scan(&sealed); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT credentials FROM integrations WHERE workspace_id = $1 AND id = $2 FOR UPDATE`, ws, id).Scan(&sealed); err != nil {
 			return err
 		}
 		plain, err := s.Box.Open(sealed, []byte(id))
@@ -516,7 +553,7 @@ func scanIntegrationWith(row pgx.Row, sealed *[]byte) (Integration, error) {
 	var i Integration
 	var account []byte
 	err := row.Scan(&i.ID, &i.WorkspaceID, &i.Connector, &i.AuthMethod, &i.Name, &i.Status, &account, &i.Config,
-		&i.BrandID, &i.BrandIDs, &i.BrandKind, &i.LastCheckedAt, &i.LastError, &i.CreatedAt, &i.UpdatedAt, sealed)
+		&i.BrandID, &i.BrandIDs, &i.BrandKind, &i.LastCheckedAt, &i.LastError, &i.CreatedAt, &i.UpdatedAt, &i.ProviderGeneration, sealed)
 	if err == nil {
 		_ = json.Unmarshal(account, &i.Account)
 	}

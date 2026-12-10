@@ -29,13 +29,14 @@ type Store struct {
 const HookCleanupJob = "connector_plugin.cleanup_hooks"
 
 type HookCleanup struct {
-	Connector   string
-	Digest      string
-	Integration string
-	RemoteIDs   []string
-	Retained    bool   `json:",omitempty"`
-	Credentials []byte `json:"credentials,omitempty"`
-	Completed   bool   `json:"completed,omitempty"`
+	Connector       string
+	Digest          string
+	Integration     string
+	RemoteIDs       []string
+	OwnerGeneration int64  `json:"owner_generation,omitempty"`
+	Retained        bool   `json:",omitempty"`
+	Credentials     []byte `json:"credentials,omitempty"`
+	Completed       bool   `json:"completed,omitempty"`
 }
 
 func (p *HookCleanup) SealCredentials(box *secrets.Box, workspace string, creds connectors.Creds) error {
@@ -58,7 +59,33 @@ func (p HookCleanup) OpenCredentials(box *secrets.Box, workspace string) (connec
 }
 
 func (p HookCleanup) credentialBinding(workspace string) []byte {
-	return []byte(HookCleanupJob + ":" + workspace + ":" + p.Integration + ":" + p.Connector + ":" + p.Digest)
+	return []byte(fmt.Sprintf("%s:%s:%s:%s:%s:%d", HookCleanupJob, workspace, p.Integration, p.Connector, p.Digest, p.OwnerGeneration))
+}
+
+// OwnerCredentials permits refreshed credentials only while the connection
+// still belongs to the registration's verified upstream account. Old jobs
+// without registration evidence must not attempt provider-side deletion.
+var ErrHookOwnerUnknown = errors.New("original webhook account cannot be verified; remove the subscription at the original provider")
+
+func (p HookCleanup) OwnerCredentials(ctx context.Context, s *connectors.Store, q connectors.Querier, ws string) (connectors.Creds, error) {
+	if p.OwnerGeneration < 1 || len(p.Credentials) == 0 {
+		return nil, ErrHookOwnerUnknown
+	}
+	snapshot, err := p.OpenCredentials(s.Box, ws)
+	if err != nil {
+		return nil, err
+	}
+	i, current, err := s.Load(ctx, q, ws, p.Integration)
+	if errors.Is(err, connectors.ErrNotFound) {
+		return snapshot, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if i.Connector == p.Connector && i.ProviderGeneration == p.OwnerGeneration {
+		return current, nil
+	}
+	return snapshot, nil
 }
 
 type PackageInfo struct {

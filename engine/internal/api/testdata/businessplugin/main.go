@@ -19,6 +19,15 @@ func handle(in connectorplugin.Invocation) connectorplugin.Result {
 	switch in.Method {
 	case "Connector.Test":
 		value = `{"id":"example-account"}`
+		var key map[string]string
+		if len(in.Args) > 0 && json.Unmarshal(in.Args[0], &key) == nil {
+			switch key["api_key"] {
+			case "test_replacement_account":
+				value = `{"id":"replacement-account"}`
+			case "test_blank_account_one", "test_blank_account_two":
+				value = `{}`
+			}
+		}
 	case "SocialMetrics.SocialAccounts":
 		value = `[{"Channel":"linkedin","ExternalID":"example-profile","Kind":"profile","Name":"Example profile"},
 		             {"channel":"youtube","ExternalID":"example-profile","Kind":"page","Name":"Example channel"}]`

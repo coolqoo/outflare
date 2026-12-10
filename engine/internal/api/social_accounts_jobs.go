@@ -306,7 +306,7 @@ func (s *Server) SyncSocialAccounts(ctx context.Context, ws, integrationID strin
 		if len(accounts) == 0 {
 			// Nothing on this channel: only mark a removed link's account
 			// disconnected, without an event a day per empty channel.
-			if err := s.saveSocialAccounts(ctx, ws, o.ID, channel, nil, nil); err != nil {
+			if err := s.saveSocialAccounts(ctx, ws, o.ID, channel, nil, nil, false); err != nil {
 				return err
 			}
 			continue
@@ -328,7 +328,7 @@ func (s *Server) SyncSocialAccounts(ctx context.Context, ws, integrationID strin
 func (s *Server) syncSocialChannel(ctx context.Context, ws string, o *connectors.Opened, channel string, m connectors.SocialMetrics, found []connectors.SocialAccount, brands map[string]socialOwner,
 	ev track.Event, start time.Time, failAll func(error) error, retryable func(error) bool) error {
 	ev.Props["channel"] = channel
-	if err := s.saveSocialAccounts(ctx, ws, o.ID, channel, found, brands); err != nil {
+	if err := s.saveSocialAccounts(ctx, ws, o.ID, channel, found, brands, plugins.IsID(o.Integration.Connector) && brands == nil); err != nil {
 		return err
 	}
 	rows, err := s.pool.Query(ctx, `SELECT id::text, external_id, kind, handle, url, failures FROM social_accounts
@@ -389,7 +389,7 @@ func (s *Server) syncSocialChannel(ctx context.Context, ws string, o *connectors
 // their names, and marks the ones it no longer reaches disconnected.
 // brands gives an account's brand by its external id, where its source
 // knows it (a brand's own link); the others get the workspace's only brand.
-func (s *Server) saveSocialAccounts(ctx context.Context, ws, integrationID, channel string, found []connectors.SocialAccount, brands map[string]socialOwner) error {
+func (s *Server) saveSocialAccounts(ctx context.Context, ws, integrationID, channel string, found []connectors.SocialAccount, brands map[string]socialOwner, scoped bool) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		// A workspace with one brand gets its accounts on that brand.
 		var brand *string
@@ -398,8 +398,26 @@ func (s *Server) saveSocialAccounts(ctx context.Context, ws, integrationID, chan
 		}
 		ext := make([]string, 0, len(found))
 		for _, a := range found {
-			ext = append(ext, a.ExternalID)
 			brand := brand
+			if scoped {
+				// Owner first; otherwise retain an active, eligible per-account
+				// assignment. A new split account needs one unambiguous brand.
+				err := tx.QueryRow(ctx, `SELECT COALESCE(
+                   (SELECT b.id::text FROM brands b WHERE b.id=i.brand_id AND b.workspace_id=i.workspace_id AND b.status='active'),
+                   (SELECT b.id::text FROM social_accounts old JOIN brands b ON b.id=old.brand_id
+                     WHERE old.workspace_id=i.workspace_id AND old.integration_id=i.id AND old.channel=$3 AND old.external_id=$4
+                     AND b.workspace_id=i.workspace_id AND b.status='active' AND integration_serves(i,b.id)),
+                   (SELECT min(b.id::text) FROM brands b WHERE b.workspace_id=i.workspace_id AND b.status='active' AND integration_serves(i,b.id)
+                     AND ((SELECT count(*) FROM brands w WHERE w.workspace_id=i.workspace_id AND w.status='active')=1
+                       OR (i.brand_kind='shared' AND cardinality(i.brand_ids)=1)) HAVING count(*)=1))
+                   FROM integrations i WHERE i.workspace_id=$1 AND i.id=$2 FOR SHARE OF i`, ws, integrationID, channel, a.ExternalID).Scan(&brand)
+				if err != nil {
+					return err
+				}
+				if brand == nil {
+					continue
+				}
+			}
 			// A competitor's profile carries its competitor; the brand's
 			// own carry none.
 			var competitor *string
@@ -421,12 +439,17 @@ func (s *Server) saveSocialAccounts(ctx context.Context, ws, integrationID, chan
 					avatar_url = COALESCE(NULLIF(EXCLUDED.avatar_url, ''), social_accounts.avatar_url),
 					status = CASE WHEN social_accounts.status = 'disconnected' THEN 'active' ELSE social_accounts.status END,
 					updated_at = now()
+                WHERE NOT $12 OR (social_accounts.integration_id=EXCLUDED.integration_id AND social_accounts.brand_id=EXCLUDED.brand_id)
 				RETURNING id::text, xmax = 0`,
-				ws, brand, channel, a.Kind, integrationID, a.ExternalID, truncate(a.Handle, 200), truncate(a.Name, 300), truncate(a.URL, 500), truncate(a.AvatarURL, 1000), competitor).
+				ws, brand, channel, a.Kind, integrationID, a.ExternalID, truncate(a.Handle, 200), truncate(a.Name, 300), truncate(a.URL, 500), truncate(a.AvatarURL, 1000), competitor, scoped).
 				Scan(&id, &inserted)
+			if scoped && errors.Is(err, pgx.ErrNoRows) {
+				continue
+			} // same external ID belongs to another account
 			if err != nil {
 				return err
 			}
+			ext = append(ext, a.ExternalID)
 			if inserted {
 				data := map[string]any{"channel": channel, "kind": a.Kind, "integration_id": integrationID}
 				if competitor != nil {

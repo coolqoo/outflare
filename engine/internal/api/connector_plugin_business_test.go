@@ -17,6 +17,7 @@ import (
 	"github.com/outflareai/outflare/engine/internal/api"
 	"github.com/outflareai/outflare/engine/internal/connectors"
 	"github.com/outflareai/outflare/engine/internal/connectors/plugins"
+	"github.com/outflareai/outflare/engine/internal/jobs"
 	"github.com/outflareai/outflare/engine/internal/lists"
 )
 
@@ -220,6 +221,48 @@ func TestConnectorPluginBusinessCapabilities(t *testing.T) {
 	second := owner.must(201, "POST", base+"/integrations", map[string]any{"connector": plugin, "name": "Other lookup source", "credentials": map[string]string{"api_key": "test_not_real_other"}})["id"].(string)
 	// Another brand deliberately uses automatic selection.
 	auto := owner.must(201, "POST", base+"/brands", map[string]any{"name": "Auto brand", "website": "auto.example"})["id"].(string)
+	// The original connection was automatically owned by sole brand A.
+	// Explicitly make it split before exercising per-account assignments.
+	split := owner.must(200, "PATCH", base+"/integrations/"+id, map[string]any{"brand_id": nil, "brand_kind": "split"})
+	if split["brand_kind"] != "split" || split["brand_id"] != nil {
+		t.Fatalf("fixture is not split: %v", split)
+	}
+	// Existing split assignments survive brand B entering the workspace.
+	if _, err := e.pool.Exec(ctx, `UPDATE social_accounts SET next_sync_at=now() WHERE workspace_id=$1`, ws); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.srv.SyncSocialAccounts(ctx, ws, id); err != nil {
+		t.Fatal(err)
+	}
+	// A new multi-brand owner is explicit; exercise first discovery on both
+	// account channels (separate workspace-local profile IDs).
+	owner.must(200, "PATCH", base+"/integrations/"+second, map[string]any{"brand_id": auto, "brand_kind": "brand"})
+	// Both connections happen to report the same external IDs. No takeover.
+	if err := e.srv.SyncSocialAccounts(ctx, ws, second); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM social_accounts WHERE workspace_id=$1 AND integration_id=$2`, ws, second).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("foreign historical account reused: %d, %v", n, err)
+	}
+	// With no prior owner, a split connection must defer rather than error or
+	// assign arbitrarily; a brand-owned one then writes accounts and posts to B.
+	if _, err := e.pool.Exec(ctx, `DELETE FROM social_accounts WHERE workspace_id=$1 AND integration_id=$2`, ws, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.srv.SyncSocialAccounts(ctx, ws, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM social_accounts WHERE workspace_id=$1`, ws).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("ambiguous accounts assigned: %d %v", n, err)
+	}
+	if err := e.srv.SyncSocialAccounts(ctx, ws, second); err != nil {
+		t.Fatal(err)
+	}
+	var posts int
+	if err := e.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM social_accounts WHERE workspace_id=$1 AND integration_id=$2 AND brand_id=$3),(SELECT count(*) FROM social_posts WHERE workspace_id=$1 AND brand_id=$3)`, ws, second, auto).Scan(&n, &posts); err != nil || n != 2 || posts != 2 {
+		t.Fatalf("brand B metrics: accounts=%d, posts=%d, error=%v", n, posts, err)
+	}
 	autoSettings := "/v1/brands/" + auto + "/visitors/settings"
 	owner.must(200, "PUT", autoSettings, map[string]any{"reveal_companies": true, "reveal_integration_id": nil})
 	owner.must(204, "DELETE", base+"/integrations/"+second, nil)
@@ -313,5 +356,143 @@ func TestConnectorPluginVisitorBrandScope(t *testing.T) {
 	}
 	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM visitor_ip_lookups WHERE workspace_id=$1`, ws).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("stale result persisted: %d %v", n, err)
+	}
+}
+
+func TestConnectorPluginVisitorProviderBinding(t *testing.T) {
+	ctx := t.Context()
+	rt, err := plugins.NewRuntime(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rt.Close(context.Background()) })
+	e := freshEnvWith(t, func(opts *api.Options) {
+		opts.Integrations.Plugins = &plugins.Store{Pool: opts.Integrations.Pool, Runtime: rt}
+	})
+	owner, ws := setupOwner(t, e.h)
+	base := "/v1/workspaces/" + ws
+	brand := owner.must(200, "GET", base+"/brands", nil)["data"].([]any)[0].(map[string]any)["id"].(string)
+	u := base64.StdEncoding.EncodeToString(testPlugin(t, "engine/internal/api/testdata/businessplugin", "1.0.0"))
+	d := owner.must(201, "POST", base+"/plugins/packages", map[string]string{"upload": u})["digest"]
+	plug := owner.must(201, "POST", base+"/plugins", map[string]any{"digest": d})["connector"]
+	id := owner.must(201, "POST", base+"/integrations", map[string]any{"connector": plug, "credentials": map[string]string{"api_key": "test_not_real_scope_key"}})["id"].(string)
+	key := owner.must(201, "POST", "/v1/brands/"+brand+"/site-keys", map[string]any{"name": "Fixture", "origins": []string{"https://acme.example"}})["key"].(string)
+	vis := "/v1/brands/" + brand + "/visitors/settings"
+	owner.must(200, "PUT", vis, map[string]any{"reveal_companies": true, "reveal_integration_id": id, "reveal_people": true, "accept_people_notice": true})
+	visit := func(anon string) {
+		t.Helper()
+		b, _ := json.Marshal(map[string]any{"key": key, "consent": true, "batch": []any{map[string]any{"type": "page", "anonymousId": anon, "context": map[string]any{"page": map[string]any{"path": "/pricing", "url": "https://acme.example/pricing"}}}}})
+		req := httptest.NewRequest("POST", "/v1/site/events", strings.NewReader(string(b)))
+		req.Header.Set("Origin", "https://acme.example")
+		req.Header.Set("Content-Type", "text/plain;charset=UTF-8")
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 Safari/605.1.15")
+		req.RemoteAddr = "192.0.2.21:4321"
+		rec := httptest.NewRecorder()
+		e.h.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("visit: %d %s", rec.Code, rec.Body)
+		}
+	}
+
+	// Queue A's lookup, save its first result, and leave another A lookup pending.
+	gen := func() int64 {
+		var v int64
+		if err := e.pool.QueryRow(ctx, `SELECT provider_generation FROM integrations WHERE workspace_id=$1 AND id=$2`, ws, id).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	count := func(sql string) int {
+		var n int
+		if err := e.pool.QueryRow(ctx, sql, ws).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	lookupCount := func() int { return count(`SELECT count(*) FROM visitor_ip_lookups WHERE workspace_id=$1`) }
+	jobsCount := func() int { return count(`SELECT count(*) FROM jobs WHERE workspace_id=$1 AND kind='visitor_reveal'`) }
+	rotate := func(key string) {
+		owner.must(200, "PATCH", base+"/integrations/"+id, map[string]any{"credentials": map[string]string{"api_key": key}})
+	}
+	run := func(anon string) {
+		var jid int64
+		if err := e.pool.QueryRow(ctx, `UPDATE jobs SET run_at=now() WHERE workspace_id=$1 AND kind='visitor_reveal' AND payload->>'anonymous_id'=$2 AND status='queued' RETURNING id`, ws, anon).Scan(&jid); err != nil {
+			t.Fatal(err)
+		}
+		q := jobs.New(e.pool, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		q.Only = []string{"visitor_reveal"}
+		q.PollInterval = 20 * time.Millisecond
+		e.srv.RegisterJobs(q)
+		child, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); _ = q.Run(child, 1) }()
+		defer func() { cancel(); <-done }()
+		until := time.Now().Add(20 * time.Second)
+		for {
+			var status string
+			var why *string
+			if err := e.pool.QueryRow(ctx, `SELECT status,last_error FROM jobs WHERE id=$1`, jid).Scan(&status, &why); err != nil {
+				t.Fatal(err)
+			}
+			if status == "succeeded" {
+				return
+			}
+			if time.Now().After(until) {
+				t.Fatalf("provider job status=%s error=%v", status, why)
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	}
+	a := gen()
+	old, err := e.integrations.Get(ctx, e.pool, ws, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	visit("pending-a")
+	// Hold one pending job independently from a successful lookup for the same IP.
+	if _, err := e.pool.Exec(ctx, `UPDATE jobs SET run_at=now()+interval '2 days' WHERE workspace_id=$1 AND kind='visitor_reveal'`, ws); err != nil {
+		t.Fatal(err)
+	}
+	visit("completed-a")
+	run("completed-a")
+	if lookupCount() != 1 {
+		t.Fatal("A result missing")
+	}
+	rotate("test_rotated_same_provider")
+	if gen() != a {
+		t.Fatal("same-provider key rotation invalidated the binding")
+	}
+	visit("cached-a")
+	if jobsCount() != 2 {
+		t.Fatal("same-account result was not reused")
+	}
+	rotate("test_replacement_account")
+	if gen() == a {
+		t.Fatal("provider replacement retained generation")
+	}
+	if err := e.integrations.CheckedOpened(ctx, old, &old.Account, nil); err != nil {
+		t.Fatal(err)
+	}
+	now, err := e.integrations.Get(ctx, e.pool, ws, id)
+	if err != nil || now.Account.ID != "replacement-account" {
+		t.Fatalf("stale retest replaced current account: %v %v", now.Account.ID, err)
+	}
+	run("pending-a")
+	if lookupCount() != 1 {
+		t.Fatal("stale A job looked up using B")
+	}
+	visit("fresh-b")
+	if jobsCount() != 3 {
+		t.Fatal("A cache reused on B")
+	}
+	run("fresh-b")
+	if lookupCount() != 2 {
+		t.Fatal("B did not get an independent result")
+	}
+	rotate("test_blank_account_one")
+	anonGen := gen()
+	rotate("test_blank_account_two")
+	if anonGen == gen() {
+		t.Fatal("a credential replacement without stable provider identity must revoke the generation")
 	}
 }

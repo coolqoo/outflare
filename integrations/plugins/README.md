@@ -120,6 +120,16 @@ assigned to that brand. Another brand, including an archived one, makes these
 plugins unavailable: neither settings nor old webhook/queued jobs can authorize
 them. This does not disable other interfaces of the plugin. Company lookup jobs
 and cached plugin results are bound to the site key's brand and provider account.
+Switching upstream accounts revokes queued lookups and cache reuse, including in-flight
+results. Key rotation for the same verified account preserves its binding. With no verified
+account ID, replacing credentials starts a new binding instead.
+
+Social metrics use the connection's owning brand or a previously assigned social account
+within its allowed brands. New accounts with no single eligible owner are skipped; one
+connection cannot take over another brand's historical posts. Automated webhook teardown
+keeps the registration credentials encrypted with the registering package and account.
+A key rotated for that same account can be used; switching accounts cannot redirect cleanup.
+Historical subscriptions with no registration proof require manual removal at the original provider.
 Parsing a person webhook is local only, even if the plugin has approved outbound hosts. Bot-log status lists enabled plugins able to run an analytics
 sync and read bot logs.
 
