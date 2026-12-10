@@ -2,4 +2,4 @@
 kind: launch
 area: connectors
 ---
-Connect your own CF Temp Mail Worker and read its incoming mail in Connectors. Reading does not send, import or mark mail as read.
+Connect a CF Temp Mail address to your brand’s normal Inbox. Search, read and triage selected incoming mail alongside other sources. CF Temp Mail cannot send replies.

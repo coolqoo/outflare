@@ -27489,51 +27489,37 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "202": { $ref: "#/components/responses/MissionHeld" }
         default: { $ref: "#/components/responses/Error" }
-  /v1/workspaces/{ws}/cf-temp-mail/{id}/messages:
+  /v1/workspaces/{ws}/cf-temp-mail/{id}/mailboxes:
     parameters:
       - { $ref: "#/components/parameters/Workspace" }
       - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
-    get:
+    post:
       tags: [connectors]
-      operationId: listCFTempMailMessages
+      operationId: bindCFTempMailMailbox
+      x-outflare-access: { scope: mailboxes.manage }
       security: [{ session: [] }]
-      x-outflare-access: { scope: inbox.read }
-      summary: List messages in a connected CF Temp Mail Worker
-      description: Live, read-only access to the entire connected Worker. Requires a signed-in workspace owner or admin. API tokens, connected agents, restricted brand roles and staff support views cannot read mail. No copy is stored in Outflare.
-      parameters:
-        - { name: page, in: query, schema: { type: integer, minimum: 1, maximum: 1000000, default: 1 } }
+      summary: Connect one CF Temp Mail recipient to the regular Inbox
+      description: An unrestricted signed-in workspace owner or admin opts this exact Worker envelope address into its connection’s single brand. The normal brand Inbox and its authorized readers and agents can read and triage imported mail. Does not grant sending.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [brand_id, recipient]
+              properties:
+                brand_id: { type: string, format: uuid }
+                recipient: { type: string, format: email }
       responses:
-        "200":
-          description: One page, newest mail first.
+        "201":
+          description: Receive-only mailbox created; its initial sync is queued.
           content:
             application/json:
               schema:
                 type: object
-                required: [page, pageSize, totalPages, items]
+                required: [mailbox_id]
                 properties:
-                  page: { type: integer }
-                  pageSize: { type: integer }
-                  totalPages: { type: integer }
-                  items: { type: array, items: { $ref: "#/components/schemas/CFTempMailSummary" } }
-        default: { $ref: "#/components/responses/Error" }
-  /v1/workspaces/{ws}/cf-temp-mail/{id}/messages/{message}:
-    parameters:
-      - { $ref: "#/components/parameters/Workspace" }
-      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
-      - { name: message, in: path, required: true, schema: { type: string, format: uuid } }
-    get:
-      tags: [connectors]
-      operationId: getCFTempMailMessage
-      security: [{ session: [] }]
-      x-outflare-access: { scope: inbox.read }
-      summary: Read one CF Temp Mail message
-      description: Live, read-only access to the entire connected Worker. Requires a signed-in workspace owner or admin. API tokens, connected agents, restricted brand roles and staff support views cannot read mail. No copy is stored in Outflare.
-      responses:
-        "200":
-          description: Message with a plain-text body.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/CFTempMailDetail" }
+                  mailbox_id: { type: string, format: uuid }
         default: { $ref: "#/components/responses/Error" }
   /v1/workspaces/{ws}/integrations/{id}/models:
     parameters:
@@ -70988,24 +70974,6 @@ components:
         completed_at: { type: [string, "null"], format: date-time }
         created_at: { type: string, format: date-time }
         url: { type: string, description: The one-time link. Only in the answer to POST. }
-    CFTempMailSummary:
-      type: object
-      required: [id, address, toAddress, sender, subject, receivedAt, isRead]
-      properties:
-        id: { type: string, format: uuid }
-        address: { type: string, description: Envelope recipient. }
-        toAddress: { type: string, description: Original display To header. }
-        sender: { type: string }
-        subject: { type: string }
-        receivedAt: { type: string, format: date-time }
-        isRead: { type: boolean }
-    CFTempMailDetail:
-      allOf:
-        - { $ref: "#/components/schemas/CFTempMailSummary" }
-        - type: object
-          required: [textBody]
-          properties:
-            textBody: { type: [string, "null"], description: Plain text only. }
     Integration:
       type: object
       required: [id, connector, auth_method, connector_name, category, capabilities, name, status, account, config, brand_id, brand_ids, brand_kind, last_checked_at, last_error, created_at, updated_at]

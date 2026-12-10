@@ -220,7 +220,7 @@ func Load(ctx context.Context, tx pgx.Tx, workspaceID string, now time.Time) (*S
 		LEFT JOIN mailbox_assignments a ON a.mailbox_id = m.id
 		LEFT JOIN campaign_links cl ON cl.id = a.link_id
 		-- Support mailboxes answer customers and never send sequences.
-		WHERE m.workspace_id = $1 AND m.purpose = 'outreach'`, workspaceID, now, DefaultSequenceDays)
+		WHERE m.workspace_id = $1 AND m.purpose = 'outreach' AND m.source <> 'cf_temp_mail'`, workspaceID, now, DefaultSequenceDays)
 	if err != nil {
 		return nil, err
 	}

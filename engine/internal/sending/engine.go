@@ -1029,6 +1029,9 @@ func (e *Engine) TestSend(ctx context.Context, workspaceID, mailboxID, to, subje
 		// The workspace check is in Load; lock the row first so the count is exact.
 		en := enrollment{WorkspaceID: workspaceID, MailboxID: &mailboxID}
 		if acct, err = e.Mail.Load(ctx, tx, workspaceID, mailboxID); err != nil {
+			if errors.Is(err, mailbox.ErrReceiveOnly) {
+				return ErrBlocked{err.Error()}
+			}
 			return err
 		}
 		_, v, err := e.pickMailbox(ctx, tx, en, e.now(), false)

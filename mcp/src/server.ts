@@ -884,7 +884,7 @@ export function createServer({ client: gtm, workspace, readOnly = false, brand: 
         status: z.enum(["open", "snoozed", "done", "all"]).optional(),
         category: z.string().optional().describe(`A label, several separated by commas, or none: ${inboxCategories.join(", ")}.`),
         group: z.string().optional().describe(`A group of labels, or several separated by commas: ${inboxGroups.join(", ")}.`),
-        source: z.string().optional().describe("Where replies came from: mailbox, or a sequencer such as emailbison (comma separated for several)."),
+        source: z.string().optional().describe("Source: mailbox, cf_temp_mail (receive-only; use kind=other or all), or a sequencer such as emailbison. Comma separate several."),
         needs_review: z.boolean().optional(),
         min_confidence: z.number().min(0).max(1).optional().describe("Only labels at least this sure, 0 to 1."),
         assigned_to: z.string().optional().describe("A member's user id, or none."),

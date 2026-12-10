@@ -1,54 +1,29 @@
-import { useEffect, useState } from "react";
-import type { components } from "@outflare/sdk";
+import { useState } from "react";
 import { api, errorMessage } from "../api";
-import { Button, Empty, ErrorText, Loading, PageHeader } from "../ui";
-import { stamp } from "../format";
+import { Button, ErrorText, PageHeader } from "../ui";
 
-type Message = components["schemas"]["CFTempMailSummary"];
-type Detail = components["schemas"]["CFTempMailDetail"];
-
-export function CFTempInbox({ ws, id, onBack }: { ws: string; id: string; onBack: () => void }) {
-  const [page, setPage] = useState(1);
-  const [reload, refresh] = useState(0);
-  const [selected, select] = useState("");
-  const [rows, setRows] = useState<{ items: Message[]; totalPages: number } | null>(null);
-  const [detail, setDetail] = useState<Detail | null>(null);
+export function CFTempInbox({ ws, id, brandID, brandName, onBack }: { ws: string; id: string; brandID: string; brandName: string; onBack: () => void }) {
+  const [recipient, setRecipient] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [success, setSuccess] = useState(false);
   const [problem, setProblem] = useState("");
-  useEffect(() => {
-    const abort = new AbortController();
-    setProblem(""); setRows(null); setDetail(null);
-    void (async () => {
-      try {
-        if (selected) {
-          const { data, error } = await api.GET("/v1/workspaces/{ws}/cf-temp-mail/{id}/messages/{message}",
-            { params: { path: { ws, id, message: selected } }, signal: abort.signal });
-          if (abort.signal.aborted) return;
-          if (!data || error) setProblem(errorMessage(error)); else setDetail(data);
-        } else {
-          const { data, error } = await api.GET("/v1/workspaces/{ws}/cf-temp-mail/{id}/messages",
-            { params: { path: { ws, id }, query: { page } }, signal: abort.signal });
-          if (abort.signal.aborted) return;
-          if (!data || error) setProblem(errorMessage(error)); else setRows(data);
-        }
-      } catch { if (!abort.signal.aborted) setProblem("Could not load the inbox. Try again."); }
-    })();
-    return () => abort.abort();
-  }, [ws, id, page, reload, selected]);
-  return <section className="space-y-4 rr-block ph-no-capture" data-of-block>
-    <PageHeader title="CF Temp Mail inbox" back={{label: selected ? "Inbox" : "Connectors", onClick: selected ? () => select("") : onBack}}
-      description="All addresses on the connected Worker. Reading here does not mark messages as read." />
-    <Button variant="ghost" onClick={() => refresh(n => n + 1)}>Refresh</Button>
-    {problem ? <ErrorText>{problem}</ErrorText> : selected ? (detail ? <article className="space-y-2">
-      <h2 className="font-semibold">{detail.subject}</h2>
-      <p>From: {detail.sender}</p><p>Delivered to: {detail.address}</p><p>Received: {stamp(detail.receivedAt)}</p>
-      <pre className="whitespace-pre-wrap break-words font-sans">{detail.textBody || "No readable message body."}</pre>
-    </article> : <Loading />) : rows ? <>
-      {rows.items.length === 0 ? <Empty title="No messages on this page" /> : <ul className="divide-y">
-        {rows.items.map(m => <li key={m.id}><button className="block w-full py-2 text-left" onClick={() => select(m.id)}>
-          <strong>{m.subject}</strong> · {m.sender} → {m.address}<span className="block text-sm text-muted-foreground">{stamp(m.receivedAt)}</span>
-        </button></li>)}</ul>}
-      <div className="flex items-center gap-3"><Button disabled={page === 1} onClick={() => setPage(n => n - 1)}>Previous</Button>
-        <span>Page {page}</span><Button disabled={page >= rows.totalPages} onClick={() => setPage(n => n + 1)}>Next</Button></div>
-    </> : <Loading />}
+  return <section className="space-y-4">
+    <PageHeader title="Add an inbox recipient" back={{ label: "Connectors", onClick: onBack }} />
+    {!brandID ? <p>In Connectors, choose a single brand for this Worker first.</p> : <>
+      <p>Import one exact envelope recipient into <strong>{brandName || "this brand"}</strong>. People and agents with access to its Inbox can read and triage the imported messages, including existing mail. Other addresses stay out. This Worker receives mail only.</p>
+      <form className="flex flex-wrap items-end gap-3" onSubmit={async e => {
+        e.preventDefault(); if (busy) return; setBusy(true); setProblem(""); setSuccess(false);
+        try {
+          const { error } = await api.POST("/v1/workspaces/{ws}/cf-temp-mail/{id}/mailboxes", { params: { path: { ws, id } }, body: { brand_id: brandID, recipient: recipient.trim() } });
+          if (error) setProblem(errorMessage(error)); else { setSuccess(true); setRecipient(""); }
+        } catch { setProblem("The request could not be completed. Check Mailboxes before retrying."); }
+        finally { setBusy(false); }
+      }}>
+        <label>Envelope recipient<input className="block rounded border p-2" type="email" required value={recipient} placeholder="inbox@example.com" onChange={e => setRecipient(e.target.value)} /></label>
+        <Button disabled={busy || !recipient.trim()}>{busy ? "Connecting…" : "Connect recipient"}</Button>
+      </form>
+      {problem && <ErrorText>{problem}</ErrorText>}
+      {success && <p role="status">Connected. The first sync is queued. In this brand’s Inbox, choose Show → Other mail or Everything. Manage syncing in Mailboxes.</p>}
+    </>}
   </section>;
 }

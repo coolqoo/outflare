@@ -319,6 +319,9 @@ func IsTestWorkspace(ctx context.Context, q jobs.Querier, workspaceID string) (b
 // ErrNotFound means no such mailbox in the workspace.
 var ErrNotFound = errors.New("mailbox not found")
 
+// ErrReceiveOnly means the mailbox has no SMTP/IMAP transport.
+var ErrReceiveOnly = errors.New("this mailbox receives mail only")
+
 // ErrCredentials is stored credentials that can't be opened, for example
 // sealed under another secret key. Only connecting the mailbox again
 // fixes it.
@@ -346,21 +349,24 @@ func SignInLost(err error) bool {
 // the auth stage, like a rejected password.
 func (s *Service) Load(ctx context.Context, q jobs.Querier, workspaceID, id string) (*Account, error) {
 	a := &Account{ID: id, WorkspaceID: workspaceID}
-	var smtpHost, imapHost, provider, method string
+	var smtpHost, imapHost, provider, method, source string
 	var smtpPort, imapPort int
 	var sealed []byte
 	var integrationID *string
 	err := q.QueryRow(ctx, `
 		SELECT email, display_name, status, purpose, brand_id::text, smtp_host, smtp_port, smtp_username,
-		       imap_host, imap_port, imap_username, credentials, provider, auth_method, integration_id
+		       imap_host, imap_port, imap_username, credentials, provider, auth_method, integration_id, source
 		FROM mailboxes WHERE id = $1 AND workspace_id = $2`, id, workspaceID,
 	).Scan(&a.Email, &a.DisplayName, &a.Status, &a.Purpose, &a.BrandID, &smtpHost, &smtpPort, &a.SMTPCred.Username,
-		&imapHost, &imapPort, &a.IMAPCred.Username, &sealed, &provider, &method, &integrationID)
+		&imapHost, &imapPort, &a.IMAPCred.Username, &sealed, &provider, &method, &integrationID, &source)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
+	}
+	if source == "cf_temp_mail" {
+		return nil, ErrReceiveOnly
 	}
 	plain, err := s.Box.Open(sealed, []byte(id))
 	if err != nil {

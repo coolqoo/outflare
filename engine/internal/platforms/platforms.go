@@ -358,7 +358,10 @@ func (s *Service) SyncLinking(ctx context.Context, ws, integrationID string, lin
 // login when the platform is the only place it exists.
 func (s *Service) mailbox(ctx context.Context, tx pgx.Tx, ws, connector, email string, m connectors.MailboxState, create bool) (string, error) {
 	var id string
-	err := tx.QueryRow(ctx, `SELECT id::text FROM mailboxes WHERE workspace_id = $1 AND lower(email) = $2`, ws, email).Scan(&id)
+	// A receive-only recipient is not a sending identity. A sequencer
+	// reporting the same address must not adopt it or create a duplicate.
+	const find = `SELECT CASE WHEN source='cf_temp_mail' THEN '' ELSE id::text END FROM mailboxes WHERE workspace_id=$1 AND lower(email)=$2`
+	err := tx.QueryRow(ctx, find, ws, email).Scan(&id)
 	if err == nil || !errors.Is(err, pgx.ErrNoRows) {
 		return id, err
 	}
@@ -373,8 +376,12 @@ func (s *Service) mailbox(ctx context.Context, tx pgx.Tx, ws, connector, email s
 		INSERT INTO mailboxes (workspace_id, email, display_name, provider, smtp_host, smtp_port, smtp_username, imap_host, imap_port,
 		                       imap_username, credentials, status, status_reason, daily_limit, source, has_login, brand_id)
 		VALUES ($1, $2, $3, 'other', '', 0, '', '', 0, '', '\x', 'active', $4, $5, $6, false, outflare_mailbox_brand($1, $2, NULL))
-		RETURNING id::text`,
+		ON CONFLICT DO NOTHING
+        RETURNING id::text`,
 		ws, email, m.Name, "Sends through "+connector+"; Outflare has no login for it.", limit, connector).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = tx.QueryRow(ctx, find, ws, email).Scan(&id)
+	}
 	return id, err
 }
 

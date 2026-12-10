@@ -53,9 +53,10 @@ func (s *Service) syncReplies(ctx context.Context, ws string, op *connectors.Ope
 		err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 			var mailboxID string
 			err := tx.QueryRow(ctx, `
-				SELECT mailbox_id::text FROM mailbox_platforms WHERE integration_id = $1 AND external_id = $2 AND $2 <> ''
+				SELECT p.mailbox_id::text FROM mailbox_platforms p JOIN mailboxes m ON m.id=p.mailbox_id
+                WHERE m.workspace_id=$3 AND m.source <> 'cf_temp_mail' AND p.integration_id = $1 AND p.external_id = $2 AND $2 <> ''
 				UNION ALL
-				SELECT id::text FROM mailboxes WHERE workspace_id = $3 AND lower(email) = $4 AND $4 <> ''
+				SELECT id::text FROM mailboxes WHERE workspace_id = $3 AND source <> 'cf_temp_mail' AND lower(email) = $4 AND $4 <> ''
 				LIMIT 1`, op.Integration.ID, r.MailboxExternalID, ws, r.MailboxEmail).Scan(&mailboxID)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil // a sender email this workspace doesn't hold

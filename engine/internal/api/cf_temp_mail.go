@@ -3,22 +3,28 @@ package api
 import (
 	"errors"
 	"net/http"
-	"strconv"
+	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/outflareai/outflare/engine/internal/auth"
 	"github.com/outflareai/outflare/engine/internal/connectors/cftempmail"
+	"github.com/outflareai/outflare/engine/internal/mailbox"
+	"github.com/outflareai/outflare/engine/internal/quota"
 )
 
-// The Worker secret covers the entire catch-all, not a brand or an individual
-// mailbox. Only an actual workspace owner/admin can open this on-demand view.
-func (s *Server) cfTempInbox(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "private, no-store")
+// Only a workspace administrator may grant normal brand Inbox readers access
+// to a recipient. The key is deployment-wide; headers can never grant access.
+func (s *Server) bindCFMailbox(w http.ResponseWriter, r *http.Request) {
 	a := accessFrom(r.Context())
-	if a.SessionID == "" || a.TokenID != "" || a.ViewID != "" || a.RoleID != nil || (a.Role != auth.RoleAdmin && a.Role != auth.RoleOwner) {
-		writeError(w, r, 403, "forbidden", "A signed-in workspace owner or admin is required to read this inbox.")
+	if a.SessionID == "" || a.TokenID != "" || a.ViewID != "" || a.RoleID != nil || a.Brands != nil || (a.Role != auth.RoleOwner && a.Role != auth.RoleAdmin) {
+		writeError(w, r, 403, "forbidden", "A signed-in workspace owner or admin must bind the recipient.")
 		return
 	}
 	if !s.needIntegrations(w, r) {
+		return
+	}
+	if s.inbox == nil || s.inbox.Connectors == nil {
+		writeError(w, r, http.StatusServiceUnavailable, "unavailable", "The mailbox sync service is not configured on this server.")
 		return
 	}
 	it, ok := s.loadIntegration(w, r)
@@ -29,43 +35,68 @@ func (s *Server) cfTempInbox(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, 404, "not_found", "CF Temp Mail connection not found")
 		return
 	}
-	id := r.PathValue("message")
-	if id != "" && !validUUID(id) {
-		writeError(w, r, 404, "not_found", "message not found")
+	var req struct {
+		Recipient string `json:"recipient"`
+		BrandID   string `json:"brand_id"`
+	}
+	if !decode(w, r, &req) {
 		return
 	}
-	page := 1
-	if id == "" && r.URL.Query().Has("page") {
-		n, err := strconv.Atoi(r.URL.Query().Get("page"))
-		if err != nil || n <= 0 || n > 1000000 {
-			writeError(w, r, 400, "invalid_request", "page must be between 1 and 1000000")
-			return
+	email, ok := validEmail(req.Recipient)
+	if !ok || strings.ContainsAny(email, "*\r\n") || !validUUID(req.BrandID) {
+		writeError(w, r, 400, "invalid_request", "Choose one brand and one exact envelope recipient (not a wildcard or a display name).")
+		return
+	}
+	if !s.allowQuota(w, r, a.WorkspaceID, quota.Mailboxes, 1) {
+		return
+	}
+	ctx := r.Context()
+	var id string
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var tid string
+		err := tx.QueryRow(ctx, `SELECT id FROM integrations WHERE id=$1 AND workspace_id=$2 AND connector='cf_temp_mail' AND status='connected' AND brand_id=$3 FOR UPDATE`, it.ID, a.WorkspaceID, req.BrandID).Scan(&tid)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errInvalid("Assign this connected Worker to this single brand before binding a recipient.")
 		}
-		page = n
-	}
-	o, err := s.integrations.Open(r.Context(), s.pool, a.WorkspaceID, it.ID)
-	if err != nil {
-		connectorError(w, r, err)
-		return
-	}
-	v := cftempmail.Connector{}
-	if id == "" {
-		p, err := v.List(r.Context(), o.Client, o.Creds, page, 20)
 		if err != nil {
-			connectorError(w, r, err)
-			return
+			return err
 		}
-		writeJSON(w, 200, p)
-		return
+		test, err := mailbox.IsTestWorkspace(ctx, tx, a.WorkspaceID)
+		if err != nil {
+			return err
+		}
+		if test {
+			return errInvalid("Test workspaces cannot bind a real Worker mailbox.")
+		}
+		o, err := s.integrations.Open(ctx, tx, a.WorkspaceID, tid)
+		if err != nil {
+			return err
+		}
+		err = tx.QueryRow(ctx, `INSERT INTO mailboxes(workspace_id,brand_id,email,provider,smtp_host,smtp_port,smtp_username,imap_host,imap_port,imap_username,credentials,status,source,has_login,smtp_ok,integration_id)
+   VALUES($1,$2,$3,'other','',0,'','',0,'',''::bytea,'active','cf_temp_mail',false,false,$4)
+   ON CONFLICT DO NOTHING RETURNING id`, a.WorkspaceID, req.BrandID, email, it.ID).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errInvalid("This address is already a mailbox; its existing connection was not changed.")
+		}
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO cf_temp_mail_sync(mailbox_id,integration_id,brand_id,recipient,origin) VALUES($1,$2,$3,$4,$5)`, id, it.ID, req.BrandID, email, o.Creds["origin"])
+		if err != nil {
+			return err
+		}
+		if err = s.inbox.QueueNow(ctx, tx, a.WorkspaceID, id); err != nil {
+			return err
+		}
+		return record(ctx, tx, &a.principal, a.WorkspaceID, "mailbox.connected", "mailbox", id, map[string]any{"source": cftempmail.ID, "integration_id": it.ID, "brand_id": req.BrandID})
+	})
+	var invalid errInvalid
+	switch {
+	case errors.As(err, &invalid):
+		writeError(w, r, 409, "conflict", string(invalid))
+	case err != nil:
+		s.internal(w, r, err)
+	default:
+		writeJSON(w, 201, map[string]string{"mailbox_id": id})
 	}
-	d, err := v.Read(r.Context(), o.Client, o.Creds, id)
-	if errors.Is(err, cftempmail.ErrMissing) {
-		writeError(w, r, 404, "not_found", "message not found")
-		return
-	}
-	if err != nil {
-		connectorError(w, r, err)
-		return
-	}
-	writeJSON(w, 200, d)
 }
