@@ -15,6 +15,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Switch } from "@/components/ui/switch";
 import { ConnectorLogo } from "@/components/connector-logo";
 import { type ConnectionUsage, UsageLimits, usageLine } from "./ConnectionUsage";
+import { CFTempInbox } from "./CFTempInbox";
 import { SupplierMailboxes } from "./SupplierMailboxes";
 import { LiveUpdates } from "@/components/live-updates";
 import { ImportDialog } from "./ImportDialog";
@@ -243,6 +244,7 @@ export function Connectors({ ws, canManage, canVerify, canImport, open, setOpen,
   if (open && !openCategory && !named) {
     // Pages for one integration plug in here, by capability.
     const i = integrations?.find((x) => x.id === open);
+    if (canManage && i?.connector === "cf_temp_mail") return <CFTempInbox key={ws + i.id} ws={ws} id={i.id} onBack={() => setOpen()} />;
     if (i?.capabilities.includes("vendor.mailboxes")) return <SupplierMailboxes ws={ws} integrationId={i.id} supplier={i.connector_name} canManage={canVerify} onBack={() => setOpen()} />;
     const paid = !!i && usage.has(i.id);
     return (
@@ -338,6 +340,7 @@ export function Connectors({ ws, canManage, canVerify, canImport, open, setOpen,
                     meta: { align: "right" },
                     cell: ({ row: { original: i } }) => (
                       <div className="flex items-center justify-end gap-1">
+                        {canManage && i.connector === "cf_temp_mail" && <Button variant="ghost" onClick={() => setOpen(i.id)}>Read inbox</Button>}
                         {i.capabilities.includes("vendor.mailboxes") && <Button variant="ghost" onClick={() => setOpen(i.id)}>Mailboxes</Button>}
                         {i.capabilities.includes("hooks.receive") && <Button variant="ghost" onClick={() => setOpen(i.id)}>Live updates</Button>}
                         {usage.has(i.id) && !i.capabilities.includes("hooks.receive") && <Button variant="ghost" onClick={() => setOpen(i.id)}>Usage</Button>}

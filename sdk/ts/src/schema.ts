@@ -20069,6 +20069,55 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/workspaces/{ws}/cf-temp-mail/{id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The workspace ID, or its slug (its name in web app URLs). IDs never change; a slug can, so store IDs. */
+                ws: components["parameters"]["Workspace"];
+                id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * List messages in a connected CF Temp Mail Worker
+         * @description Live, read-only access to the entire connected Worker. Requires a signed-in workspace owner or admin. API tokens, connected agents, restricted brand roles and staff support views cannot read mail. No copy is stored in Outflare.
+         */
+        get: operations["listCFTempMailMessages"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{ws}/cf-temp-mail/{id}/messages/{message}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The workspace ID, or its slug (its name in web app URLs). IDs never change; a slug can, so store IDs. */
+                ws: components["parameters"]["Workspace"];
+                id: string;
+                message: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * Read one CF Temp Mail message
+         * @description Live, read-only access to the entire connected Worker. Requires a signed-in workspace owner or admin. API tokens, connected agents, restricted brand roles and staff support views cannot read mail. No copy is stored in Outflare.
+         */
+        get: operations["getCFTempMailMessage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/workspaces/{ws}/integrations/{id}/models": {
         parameters: {
             query?: never;
@@ -56716,6 +56765,23 @@ export interface components {
             created_at: string;
             /** @description The one-time link. Only in the answer to POST. */
             url?: string;
+        };
+        CFTempMailSummary: {
+            /** Format: uuid */
+            id: string;
+            /** @description Envelope recipient. */
+            address: string;
+            /** @description Original display To header. */
+            toAddress: string;
+            sender: string;
+            subject: string;
+            /** Format: date-time */
+            receivedAt: string;
+            isRead: boolean;
+        };
+        CFTempMailDetail: components["schemas"]["CFTempMailSummary"] & {
+            /** @description Plain text only. */
+            textBody: string | null;
         };
         Integration: {
             /** Format: uuid */
@@ -112873,6 +112939,64 @@ export interface operations {
             };
             202: components["responses"]["MissionHeld"];
             404: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    listCFTempMailMessages: {
+        parameters: {
+            query?: {
+                page?: number;
+            };
+            header?: never;
+            path: {
+                /** @description The workspace ID, or its slug (its name in web app URLs). IDs never change; a slug can, so store IDs. */
+                ws: components["parameters"]["Workspace"];
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page, newest mail first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        page: number;
+                        pageSize: number;
+                        totalPages: number;
+                        items: components["schemas"]["CFTempMailSummary"][];
+                    };
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getCFTempMailMessage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The workspace ID, or its slug (its name in web app URLs). IDs never change; a slug can, so store IDs. */
+                ws: components["parameters"]["Workspace"];
+                id: string;
+                message: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Message with a plain-text body. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CFTempMailDetail"];
+                };
+            };
             default: components["responses"]["Error"];
         };
     };

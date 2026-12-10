@@ -1,0 +1,5 @@
+# CF Temp Mail inbox
+
+Connect a dedicated deployment of [CF Temp Mail](https://github.com/coolqoo/cf_temp_mail) under **Connectors → CF Temp Mail**. Enter the public HTTPS origin of the Worker (not the admin dashboard) and its API secret. In the connected account row, select **Read inbox**. Use Previous/Next to page through messages, open a subject to read it, or Refresh to fetch again.
+
+The secret covers **every recipient on that Worker** and the source API also supports writes; it is not a read-only or per-address token. This connector only makes GET requests and seals the supplied credentials with the workspace’s integration keys. Use separate Workers when different teams or brands must not see the same inbox. Only signed-in, unrestricted workspace owners and admins may read the inbox; brand sharing, support views, API tokens and connected AI apps do not grant access. Outflare does not send, delete, mark mail as read, copy it to CRM, or sync it in the background. Images, tracking resources and links are not opened.

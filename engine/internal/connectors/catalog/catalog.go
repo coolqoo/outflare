@@ -11,6 +11,7 @@ import (
 	"github.com/outflareai/outflare/engine/internal/connectors/analytics"
 	"github.com/outflareai/outflare/engine/internal/connectors/attio"
 	"github.com/outflareai/outflare/engine/internal/connectors/calendars"
+	"github.com/outflareai/outflare/engine/internal/connectors/cftempmail"
 	"github.com/outflareai/outflare/engine/internal/connectors/cheapinboxes"
 	"github.com/outflareai/outflare/engine/internal/connectors/cms"
 	"github.com/outflareai/outflare/engine/internal/connectors/data"
@@ -56,7 +57,7 @@ func Available() []c.Connector {
 	out = append(out, data.All()...)
 	out = append(out, parallel.Connector{})
 	out = append(out, guards.All()...)
-	out = append(out, emailbison.EmailBison{}, instantly.Instantly{}, smartlead.Smartlead{}, cheapinboxes.Connector{}, inboxkit.Connector{})
+	out = append(out, emailbison.EmailBison{}, instantly.Instantly{}, smartlead.Smartlead{}, cheapinboxes.Connector{}, inboxkit.Connector{}, cftempmail.Connector{})
 	out = append(out, googleworkspace.Connector{})
 	out = append(out, mailsignin.All()...)
 	out = append(out, calendars.All()...)
