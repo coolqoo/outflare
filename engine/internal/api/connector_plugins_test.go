@@ -120,6 +120,16 @@ func TestConnectorPluginLifecycle(t *testing.T) {
 	})
 	otherID := otherConnection["id"].(string)
 	request := map[string]any{"integration_id": otherID, "operation": "status", "input": map[string]any{}}
+	// A queued read, including a historical unbound row, must never be
+	// attributed to a subsequent verified account on the same integration.
+	oldOwner := owner.must(202, "POST", brandPath+"/plugin-runs", map[string]any{"integration_id": intID, "operation": "status", "input": map[string]any{}})
+	historical := owner.must(202, "POST", brandPath+"/plugin-runs", map[string]any{"integration_id": intID, "operation": "status", "input": map[string]any{}})
+	if _, err := e.pool.Exec(ctx, `UPDATE connector_plugin_runs SET provider_generation=NULL WHERE id=$1`, historical["id"]); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.integrations.Checked(ctx, e.pool, ws, intID, &connectors.Account{ID: "different-fixture-provider"}, nil); err != nil {
+		t.Fatal(err)
+	}
 	queuedBeforeSplit := owner.must(202, "POST", brandPath+"/plugin-runs", request)
 	owner.must(200, "PATCH", base+"/integrations/"+otherID, map[string]string{"brand_kind": connectors.KindSplit})
 	if ops := owner.must(200, "GET", brandPath+"/integrations/"+otherID+"/operations", nil)["data"].([]any); len(ops) != 0 {
@@ -177,6 +187,12 @@ func TestConnectorPluginLifecycle(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	owner.must(200, "GET", brandPath+"/plugin-runs", nil)
+	for _, prior := range []map[string]any{oldOwner, historical} {
+		v := owner.must(200, "GET", brandPath+"/plugin-runs/"+prior["id"].(string), nil)
+		if v["status"] != "failed" || v["result"] != nil || v["error_code"] != "provider_account_changed" {
+			t.Fatalf("read followed a new account: %v", v)
+		}
+	}
 	blocked := owner.must(200, "GET", brandPath+"/plugin-runs/"+queuedBeforeSplit["id"].(string), nil)
 	if blocked["status"] != "failed" || blocked["error_code"] != "not_available" || blocked["result"] != nil {
 		t.Fatalf("run queued before allocation changed: %v", blocked)

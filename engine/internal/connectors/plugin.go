@@ -165,6 +165,9 @@ func unmarshalPluginValue(raw json.RawMessage, dst any) error {
 }
 
 // ErrPluginPaused reports that an installed connector cannot accept new work.
+// ErrPluginNotDispatched is attached by the host only when a paid media
+// start has not entered guest code. A generic provider error cannot prove it.
+var ErrPluginNotDispatched = errors.New("plugin start not dispatched")
 var ErrPluginPaused = errors.New("connector plugin is paused or changed version")
 
 func (s *Store) Resolve(ctx context.Context, q Querier, ws, id string) (Connector, error) {

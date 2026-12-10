@@ -272,6 +272,12 @@ func (w *wasmConnector) Test(ctx context.Context, _ *connectors.Client, creds co
 
 func (w *wasmConnector) PluginInvoke(ctx context.Context, method string, args []any, callbacks map[string]any, values []any) error {
 
+	before := func(err error) error {
+		if method == "MediaGenerator.StartMedia" {
+			return errors.Join(err, connectors.ErrPluginNotDispatched)
+		}
+		return err
+	}
 	r := w.r
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -279,23 +285,23 @@ func (w *wasmConnector) PluginInvoke(ctx context.Context, method string, args []
 	case r.slots <- struct{}{}:
 		defer func() { <-r.slots }()
 	case <-ctx.Done():
-		return connectors.Errf(connectors.ErrUnavailable, "connector plugin is busy")
+		return before(connectors.Errf(connectors.ErrUnavailable, "connector plugin is busy"))
 	}
 	wire := connectorplugin.Invocation{Method: method, Args: make([]json.RawMessage, len(args))}
 	for i, a := range args {
 		var err error
 		wire.Args[i], err = json.Marshal(a)
 		if err != nil {
-			return connectors.Errf(connectors.ErrInvalid, "could not encode plugin input")
+			return before(connectors.Errf(connectors.ErrInvalid, "could not encode plugin input"))
 		}
 	}
 	in, err := json.Marshal(wire)
 	if err != nil || len(in) > maxMessage {
-		return connectors.Errf(connectors.ErrInvalid, "plugin input is too large")
+		return before(connectors.Errf(connectors.ErrInvalid, "plugin input is too large"))
 	}
 	if w.admit != nil {
 		if err := w.admit(ctx); err != nil {
-			return err
+			return before(err)
 		}
 	}
 	result, err := w.run(ctx, method, in, callbacks)

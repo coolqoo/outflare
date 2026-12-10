@@ -20,28 +20,30 @@ import (
 
 const runConnectorPluginJob = "connector_plugin.run"
 
+var errPluginAccountChanged = errors.New("the provider account changed; request a new report for the current account")
 var errSplitPluginOperation = errors.New("custom operations are unavailable on split connections because provider accounts are assigned to brands individually")
 
 type connectorPluginRun struct {
-	ID          string          `json:"id"`
-	Brand       string          `json:"brand_id"`
-	Integration *string         `json:"integration_id,omitempty"`
-	Connector   string          `json:"connector"`
-	Digest      string          `json:"digest"`
-	Operation   string          `json:"operation"`
-	Status      string          `json:"status"`
-	Input       json.RawMessage `json:"input"`
-	Result      json.RawMessage `json:"result,omitempty"`
-	ErrorCode   string          `json:"error_code,omitempty"`
-	CreatedAt   time.Time       `json:"created_at"`
-	FinishedAt  *time.Time      `json:"finished_at,omitempty"`
+	providerGeneration *int64
+	ID                 string          `json:"id"`
+	Brand              string          `json:"brand_id"`
+	Integration        *string         `json:"integration_id,omitempty"`
+	Connector          string          `json:"connector"`
+	Digest             string          `json:"digest"`
+	Operation          string          `json:"operation"`
+	Status             string          `json:"status"`
+	Input              json.RawMessage `json:"input"`
+	Result             json.RawMessage `json:"result,omitempty"`
+	ErrorCode          string          `json:"error_code,omitempty"`
+	CreatedAt          time.Time       `json:"created_at"`
+	FinishedAt         *time.Time      `json:"finished_at,omitempty"`
 }
 
-const pluginRunColumns = `id,brand_id,integration_id,connector,digest,operation,status,input,result,coalesce(error_code,''),created_at,finished_at`
+const pluginRunColumns = `id,brand_id,integration_id,connector,digest,operation,status,input,result,coalesce(error_code,''),created_at,finished_at,provider_generation`
 
 func pluginRunRow(row pgx.Row) (connectorPluginRun, error) {
 	var r connectorPluginRun
-	err := row.Scan(&r.ID, &r.Brand, &r.Integration, &r.Connector, &r.Digest, &r.Operation, &r.Status, &r.Input, &r.Result, &r.ErrorCode, &r.CreatedAt, &r.FinishedAt)
+	err := row.Scan(&r.ID, &r.Brand, &r.Integration, &r.Connector, &r.Digest, &r.Operation, &r.Status, &r.Input, &r.Result, &r.ErrorCode, &r.CreatedAt, &r.FinishedAt, &r.providerGeneration)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = plugins.ErrNotFound
 	}
@@ -61,8 +63,8 @@ func (s *Server) pluginConnection(ctx context.Context, q connectors.Querier, ws,
 		return connectors.Integration{}, plugins.ErrNotFound
 	}
 	i := connectors.Integration{ID: id}
-	err := q.QueryRow(ctx, `SELECT connector, coalesce(brand_kind,'') FROM integrations i
-		WHERE workspace_id=$1 AND id=$2 AND integration_serves_assigned_brand(i,$3) FOR SHARE`, ws, id, brand).Scan(&i.Connector, &i.BrandKind)
+	err := q.QueryRow(ctx, `SELECT connector, coalesce(brand_kind,''), provider_generation FROM integrations i
+		WHERE workspace_id=$1 AND id=$2 AND integration_serves_assigned_brand(i,$3) FOR SHARE`, ws, id, brand).Scan(&i.Connector, &i.BrandKind, &i.ProviderGeneration)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return i, plugins.ErrNotFound
@@ -138,9 +140,15 @@ func (s *Server) startPluginRun(w http.ResponseWriter, r *http.Request) {
 	}
 	var out connectorPluginRun
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		var err error
-		out, err = pluginRunRow(tx.QueryRow(ctx, `INSERT INTO connector_plugin_runs(workspace_id,brand_id,integration_id,connector,digest,operation,input)
-			VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING `+pluginRunColumns, a.WorkspaceID, a.Brand, i.ID, i.Connector, p.Digest, req.Operation, req.Input))
+		locked, err := s.pluginConnection(ctx, tx, a.WorkspaceID, a.Brand, req.Integration)
+		if err != nil {
+			return err
+		}
+		if locked.ProviderGeneration != i.ProviderGeneration {
+			return plugins.ErrConflict
+		}
+		out, err = pluginRunRow(tx.QueryRow(ctx, `INSERT INTO connector_plugin_runs(workspace_id,brand_id,integration_id,connector,digest,operation,input,provider_generation)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING `+pluginRunColumns, a.WorkspaceID, a.Brand, i.ID, i.Connector, p.Digest, req.Operation, req.Input, i.ProviderGeneration))
 		if err != nil {
 			return err
 		}
@@ -232,9 +240,13 @@ func (s *Server) runPluginJob(ctx context.Context, j jobs.Job) error {
 		if err == nil {
 			// Allocation can change while the provider request is in flight.
 			// Hold the connection row until the result is committed.
-			_, err = s.pluginConnection(ctx, tx, ws, run.Brand, *run.Integration)
+			var current connectors.Integration
+			current, err = s.pluginConnection(ctx, tx, ws, run.Brand, *run.Integration)
 			if err != nil && !errors.Is(err, plugins.ErrNotFound) && !errors.Is(err, errSplitPluginOperation) {
 				return err
+			}
+			if err == nil && !run.owns(current) {
+				err = errPluginAccountChanged
 			}
 		}
 		code, status := "", "succeeded"
@@ -243,6 +255,8 @@ func (s *Server) runPluginJob(ctx context.Context, j jobs.Job) error {
 			switch {
 			case errors.Is(err, plugins.ErrNotFound):
 				code = "not_found"
+			case errors.Is(err, errPluginAccountChanged):
+				code = "provider_account_changed"
 			case errors.Is(err, errSplitPluginOperation):
 				code = "not_available"
 			default:
@@ -262,13 +276,16 @@ func (s *Server) runPluginJob(ctx context.Context, j jobs.Job) error {
 	})
 }
 
+func (run connectorPluginRun) owns(i connectors.Integration) bool {
+	return run.providerGeneration != nil && *run.providerGeneration > 0 && *run.providerGeneration == i.ProviderGeneration && i.Connector == run.Connector
+}
 func (s *Server) invokePluginRun(ctx context.Context, ws string, run connectorPluginRun) (json.RawMessage, error) {
 	i, err := s.pluginConnection(ctx, s.pool, ws, run.Brand, *run.Integration)
 	if err != nil {
 		return nil, err
 	}
-	if i.Connector != run.Connector {
-		return nil, plugins.ErrNotFound
+	if !run.owns(i) {
+		return nil, errPluginAccountChanged
 	}
 	c, err := s.pluginStore().ResolveVersion(ctx, ws, run.Connector, run.Digest)
 	if err != nil {
@@ -286,6 +303,9 @@ func (s *Server) invokePluginRun(ctx context.Context, ws string, run connectorPl
 	o, err := s.integrations.Open(ctx, s.pool, ws, *run.Integration)
 	if err != nil {
 		return nil, err
+	}
+	if !run.owns(o.Integration) {
+		return nil, errPluginAccountChanged
 	}
 	return op.RunPluginOperation(ctx, o.Creds, operations[index], run.Input)
 }

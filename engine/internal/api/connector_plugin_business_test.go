@@ -93,6 +93,40 @@ func TestConnectorPluginBusinessCapabilities(t *testing.T) {
 		t.Fatalf("second sync changed account identity from %s to %s", first, next)
 	}
 
+	// An empty full snapshot must not end discovery forever, or resume accounts
+	// the owner deliberately paused. Move the previous job to yesterday's
+	// idempotency bucket to emulate the next scheduled pass without a wall clock.
+	owner.must(200, "PATCH", base+"/social/accounts/"+first, map[string]any{"status": "paused"})
+	owner.must(200, "PATCH", base+"/integrations/"+id, map[string]any{"credentials": map[string]string{"api_key": "test_empty_social_snapshot"}})
+	if err := e.srv.SyncSocialAccounts(ctx, ws, id); err != nil {
+		t.Fatal(err)
+	}
+	var key string
+	if err := e.pool.QueryRow(ctx, `SELECT idempotency_key FROM jobs WHERE workspace_id=$1 AND kind='social.sync' AND idempotency_key ~ ':[0-9]+$' LIMIT 1`, ws).Scan(&key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.pool.Exec(ctx, `UPDATE jobs SET idempotency_key=idempotency_key||':prior' WHERE workspace_id=$1 AND idempotency_key=$2`, ws, key); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if n, err := e.srv.QueueDueSocialSyncs(ctx); err != nil || n != 1 {
+			t.Fatalf("rediscovery candidates: %d %v", n, err)
+		}
+	}
+	var once int
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE workspace_id=$1 AND idempotency_key=$2`, ws, key).Scan(&once); err != nil || once != 1 {
+		t.Fatal("not exactly one rediscovery in this bucket")
+	}
+	owner.must(200, "PATCH", base+"/integrations/"+id, map[string]any{"credentials": map[string]string{"api_key": "test_not_a_real_business_key"}})
+	if err := e.srv.SyncSocialAccounts(ctx, ws, id); err != nil {
+		t.Fatal(err)
+	}
+	var paused, active int
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FILTER(WHERE status='paused'),count(*) FILTER(WHERE status='active') FROM social_accounts WHERE workspace_id=$1 AND integration_id=$2`, ws, id).Scan(&paused, &active); err != nil || paused != 1 || active != 1 {
+		t.Fatalf("restored accounts: %d paused %d active %v", paused, active, err)
+	}
+	owner.must(200, "PATCH", base+"/social/accounts/"+first, map[string]any{"status": "active"})
+
 	// A real sync pushes the first suppression. The next one remains local
 	// after the admin turns pushing off for this connection.
 	syncs := base + "/suppression-syncs"

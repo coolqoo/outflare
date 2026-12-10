@@ -103,7 +103,7 @@ func (s *Server) socialMetricsConnectors() (all, readers []string) {
 // Both the recurring and manual syncs use the installation in the
 // connection's workspace to select the social readers.
 const socialSyncConnections = `WITH social_connections AS (
-	SELECT i.id, i.workspace_id, (i.connector = ANY($2)
+	SELECT i.id, i.workspace_id, COALESCE(p.social_metrics,false) AS plugin_metrics,(i.connector = ANY($2)
 		OR (COALESCE(p.social_pages, false) AND NOT COALESCE(p.social_metrics, false))) AS page_reader
 	FROM integrations i
 	LEFT JOIN LATERAL (
@@ -144,7 +144,9 @@ func (s *Server) QueueDueSocialSyncs(ctx context.Context) (int, error) {
 			UNION
 			SELECT i.workspace_id::text, i.id::text, false FROM social_connections i
 			WHERE NOT EXISTS (SELECT 1 FROM social_accounts a WHERE a.workspace_id = i.workspace_id AND a.integration_id = i.id)
-			UNION
+             OR (i.plugin_metrics AND EXISTS (SELECT 1 FROM social_accounts a WHERE a.workspace_id=i.workspace_id AND a.integration_id=i.id AND a.status='disconnected')
+                 AND NOT EXISTS (SELECT 1 FROM social_accounts a WHERE a.workspace_id=i.workspace_id AND a.integration_id=i.id AND a.status='active'))
+            UNION
 			SELECT i.workspace_id::text, i.id::text, true FROM social_connections i
 			WHERE i.page_reader
 			  AND EXISTS (SELECT 1 FROM brands b, jsonb_array_elements(b.links) l
@@ -462,8 +464,8 @@ func (s *Server) saveSocialAccounts(ctx context.Context, ws, integrationID, chan
 			}
 		}
 		gone, err := tx.Query(ctx, `UPDATE social_accounts SET status = 'disconnected', updated_at = now()
-			WHERE workspace_id = $1 AND integration_id = $2 AND channel = $4 AND status <> 'disconnected' AND NOT (external_id = ANY($3))
-			RETURNING id::text`, ws, integrationID, ext, channel)
+			WHERE workspace_id = $1 AND integration_id = $2 AND channel = $4 AND status <> 'disconnected' AND (NOT $5 OR status<>'paused') AND NOT (external_id = ANY($3))
+			RETURNING id::text`, ws, integrationID, ext, channel, scoped)
 		if err != nil {
 			return err
 		}

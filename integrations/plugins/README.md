@@ -137,3 +137,13 @@ A forward migration also covers databases that ran prerelease store builds.
 Previously staged billing packages are not executable: enabled installations
 are disabled without deleting packages, connections or historical payment
 records. The upgrade makes no provider or payment requests.
+
+Paid media starts are submitted at most once after guest code begins. An uncertain
+response ends the request with instructions to check the original provider's history;
+Outflare does not submit another paid job. A host-side admission pause is safe to
+resume. Polls of a known run ID may retry. Media requests (including reference files)
+and custom read operations are bound to the upstream account generation at request
+time, not just the integration ID. Jobs without that proof need a new explicit request.
+Social metrics connections with disconnected accounts and no active accounts are
+rediscovered at most once per 12-hour scheduling bucket. An empty snapshot does not
+undo a person's explicit account pause.

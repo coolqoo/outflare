@@ -100,8 +100,9 @@ type generationView struct {
 	StartedAt  *time.Time         `json:"started_at"`
 	FinishedAt *time.Time         `json:"finished_at"`
 
-	runID, ws         string
-	providerAccountID *string
+	runID, ws          string
+	providerAccountID  *string
+	providerGeneration *int64
 }
 
 // generationRef is one brand file a generation is made from.
@@ -115,14 +116,14 @@ type generationRef struct {
 
 const generationColumns = `g.id::text, g.brand_id::text, g.kind, g.connector, g.integration_id::text, g.model, g.prompt, g.voice, g.options, g.asset_kind, g.name,
 	g.status, NULLIF(g.error_code, ''), NULLIF(g.error, ''), g.asset_id::text, g.usage, g.created_by::text, g.created_at, g.started_at, g.finished_at, g.run_id, g.workspace_id::text,
-	g.refs, g.request, g.response, g.recipe_of::text, g.provider_account_id`
+	g.refs, g.request, g.response, g.recipe_of::text, g.provider_account_id,g.provider_generation`
 
 func scanGeneration(row pgx.CollectableRow) (generationView, error) {
 	var v generationView
 	var options, usage, refs, request, response []byte
 	err := row.Scan(&v.ID, &v.BrandID, &v.Kind, &v.Provider, &v.IntegrationID, &v.Model, &v.Prompt, &v.Voice, &options, &v.AssetKind, &v.Name,
 		&v.Status, &v.ErrorCode, &v.Error, &v.AssetID, &usage, &v.CreatedBy, &v.CreatedAt, &v.StartedAt, &v.FinishedAt, &v.runID, &v.ws,
-		&refs, &request, &response, &v.RecipeOf, &v.providerAccountID)
+		&refs, &request, &response, &v.RecipeOf, &v.providerAccountID, &v.providerGeneration)
 	v.Options, v.Usage, v.References = map[string]any{}, map[string]float64{}, []generationRef{}
 	_ = json.Unmarshal(refs, &v.References)
 	v.Request, v.Response = recipeJSON(request), recipeJSON(response)
@@ -494,6 +495,34 @@ func (s *Server) readyGeneration(ctx context.Context, ws, brand string, in gener
 		" account: connect it under Connectors (Pictures, video and voice; OpenAI is under AI models). Outflare has no account of its own for this.")
 }
 
+var errMediaOwnerChanged = errors.New("media provider account changed")
+
+const mediaOwnerMessage = "The account authorized for this request is no longer available to this brand. Outflare will not send it again. Check the original provider's history before starting another request."
+
+// Media requests follow the integration AND its original provider account.
+// A legacy plugin row with no generation cannot prove that binding.
+func mediaOwner(ctx context.Context, q connectors.Querier, ws, brand, id, plugin string, generation *int64) error {
+	if !plugins.IsID(plugin) {
+		return nil
+	}
+	if generation == nil || *generation < 1 {
+		return errMediaOwnerChanged
+	}
+	var current int64
+	err := q.QueryRow(ctx, `SELECT provider_generation FROM integrations i WHERE workspace_id=$1 AND id=$2 AND connector=$3
+    AND status='connected' AND integration_serves_assigned_brand(i,$4) FOR SHARE OF i`, ws, id, plugin, brand).Scan(&current)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && current != *generation) {
+		return errMediaOwnerChanged
+	}
+	return err
+}
+func (g generationView) checkOwner(ctx context.Context, q connectors.Querier) error {
+	if g.IntegrationID == nil {
+		return errMediaOwnerChanged
+	}
+	return mediaOwner(ctx, q, g.ws, g.BrandID, *g.IntegrationID, g.Provider, g.providerGeneration)
+}
+
 // queueGeneration writes a checked request and its job, in the caller's
 // transaction.
 func queueGeneration(ctx context.Context, tx pgx.Tx, a *access, g readyGeneration) (generationView, error) {
@@ -512,10 +541,20 @@ func queueGeneration(ctx context.Context, tx pgx.Tx, a *access, g readyGeneratio
 	if a.ActorID != "" {
 		by = &a.ActorID
 	}
+	var generation *int64
+	if plugins.IsID(g.conn.Connector) {
+		generation = &g.conn.ProviderGeneration
+		if err := mediaOwner(ctx, tx, a.WorkspaceID, a.Brand, g.conn.ID, g.conn.Connector, generation); err != nil {
+			if errors.Is(err, errMediaOwnerChanged) {
+				return generationView{}, errConflictMsg("The selected provider account changed. Review it and try again.")
+			}
+			return generationView{}, err
+		}
+	}
 	var id string
-	if err := tx.QueryRow(ctx, `INSERT INTO brand_generations (workspace_id, brand_id, kind, connector, integration_id, model, prompt, voice, options, asset_kind, name, created_by, refs, recipe_of, provider_account_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NULLIF($15,'')) RETURNING id::text`,
-		a.WorkspaceID, a.Brand, g.q.Kind, g.conn.Connector, g.conn.ID, g.q.Model, g.q.Prompt, g.q.Voice, g.options, g.assetKind, g.name, by, g.refs, g.recipeOf, g.conn.Account.ID).Scan(&id); err != nil {
+	if err := tx.QueryRow(ctx, `INSERT INTO brand_generations (workspace_id, brand_id, kind, connector, integration_id, model, prompt, voice, options, asset_kind, name, created_by, refs, recipe_of, provider_account_id,provider_generation)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NULLIF($15,''),$16) RETURNING id::text`,
+		a.WorkspaceID, a.Brand, g.q.Kind, g.conn.Connector, g.conn.ID, g.q.Model, g.q.Prompt, g.q.Voice, g.options, g.assetKind, g.name, by, g.refs, g.recipeOf, g.conn.Account.ID, generation).Scan(&id); err != nil {
 		return generationView{}, err
 	}
 	if err := enqueueGeneration(ctx, tx, a.WorkspaceID, id, 0, 0); err != nil {
@@ -720,6 +759,19 @@ func (s *Server) RunGeneration(ctx context.Context, ws, id string) error {
 	if !allowed {
 		return s.failGeneration(ctx, g, "connector_needed", "the connection this was to run on is no longer available to this brand. Choose a connection and ask again.")
 	}
+	plugin := plugins.IsID(g.Provider)
+	check := func() error { return g.checkOwner(ctx, s.pool) }
+	finish := func(err error) error {
+		if errors.Is(err, errMediaOwnerChanged) {
+			return s.failGeneration(ctx, g, "connector_needed", mediaOwnerMessage)
+		}
+		return err
+	}
+	if plugin {
+		if e := check(); e != nil {
+			return finish(e)
+		}
+	}
 	o, err := s.integrations.Open(ctx, s.pool, ws, *g.IntegrationID)
 	if err != nil {
 		var ce *connectors.Error
@@ -731,8 +783,8 @@ func (s *Server) RunGeneration(ctx context.Context, ws, id string) error {
 		}
 		return err
 	}
-	if g.providerAccountID != nil && o.Account.ID != *g.providerAccountID {
-		return s.failGeneration(ctx, g, "connector_needed", "the account this was to run on changed. Choose a connection and ask again.")
+	if (plugin && (g.providerGeneration == nil || o.ProviderGeneration != *g.providerGeneration || o.Integration.Connector != g.Provider)) || (g.providerAccountID != nil && o.Account.ID != *g.providerAccountID) {
+		return s.failGeneration(ctx, g, "connector_needed", mediaOwnerMessage)
 	}
 	gen, ok := connectors.As[connectors.MediaGenerator](o.Connector)
 	if !ok {
@@ -768,9 +820,36 @@ func (s *Server) RunGeneration(ctx context.Context, ws, id string) error {
 			return ferr
 		}
 		q.Files = files
+		if plugin {
+			if e := check(); e != nil {
+				return finish(e)
+			}
+		}
 		run, err = gen.StartMedia(ctx, o.Client, o.Creds, q)
 		if err != nil {
 			var ce *connectors.Error
+			if plugin {
+				if !errors.Is(err, connectors.ErrPluginNotDispatched) {
+					return s.failGeneration(ctx, g, "generation_interrupted", "The provider may have accepted this paid request, but Outflare could not confirm the outcome. It will not be sent again. Check the provider's history before making another request.")
+				}
+				if errors.As(err, &ce) && ce.Kind == connectors.ErrInvalid {
+					return s.generationRefused(ctx, g, err)
+				}
+				// No guest code ran, including a host admission pause. Release
+				// the claim before handing this attempt back to the queue.
+				release, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+				defer cancel()
+				if _, e := s.pool.Exec(release, `UPDATE brand_generations SET status='queued', started_at=NULL WHERE id=$1 AND status='running' AND run_id=''`, g.ID); e != nil {
+					return e
+				}
+				if errors.Is(err, connectors.ErrPluginPaused) {
+					return err
+				}
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				return fmt.Errorf("%w: %w", errGenerationWaiting, err)
+			}
 			if errors.As(err, &ce) && ce.Kind == connectors.ErrUnavailable && !connectors.IsTimeout(err) && ctx.Err() == nil {
 				// Not reached, so nothing was made: free it for the next try.
 				if _, uerr := s.pool.Exec(ctx, `UPDATE brand_generations SET status = 'queued', started_at = NULL WHERE id = $1 AND status = 'running'`, g.ID); uerr != nil {
@@ -782,11 +861,19 @@ func (s *Server) RunGeneration(ctx context.Context, ws, id string) error {
 			}
 			return s.generationRefused(ctx, g, err)
 		}
+		if plugin && !run.Done && run.Failure == "" && run.RunID == "" {
+			return s.failGeneration(ctx, g, "generation_interrupted", "The provider did not confirm this paid request or return a run ID. Check its history before asking again.")
+		}
 		if !run.Done && run.RunID != "" {
-			if _, err := s.pool.Exec(ctx, `UPDATE brand_generations SET run_id = $2, request = $3 WHERE id = $1`, g.ID, run.RunID, recipeOrNil(run.Request)); err != nil {
-				return err
-			}
-			return enqueueGeneration(ctx, s.pool, ws, g.ID, int(time.Now().Unix()), 10*time.Second)
+			return finish(pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+				if err := g.checkOwner(ctx, tx); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `UPDATE brand_generations SET run_id = $2, request = $3 WHERE id = $1`, g.ID, run.RunID, recipeOrNil(run.Request)); err != nil {
+					return err
+				}
+				return enqueueGeneration(ctx, tx, ws, g.ID, int(time.Now().Unix()), 10*time.Second)
+			}))
 		}
 	} else {
 		if plugins.IsID(o.Connector.Definition().ID) && len(g.References) > 0 {
@@ -799,6 +886,11 @@ func (s *Server) RunGeneration(ctx context.Context, ws, id string) error {
 			}
 			q.Files = files
 		}
+		if plugin {
+			if e := check(); e != nil {
+				return finish(e)
+			}
+		}
 		run, err = gen.FetchMedia(ctx, o.Client, o.Creds, q, g.runID)
 		if err != nil {
 			var ce *connectors.Error
@@ -807,6 +899,11 @@ func (s *Server) RunGeneration(ctx context.Context, ws, id string) error {
 				return fmt.Errorf("%w: %w", errGenerationWaiting, err)
 			}
 			return s.generationRefused(ctx, g, err)
+		}
+	}
+	if plugin {
+		if e := check(); e != nil {
+			return finish(e)
 		}
 	}
 	switch {
@@ -933,6 +1030,9 @@ func (s *Server) keepGeneration(ctx context.Context, g generationView, run conne
 	}
 	done := false
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := g.checkOwner(ctx, tx); err != nil {
+			return err
+		}
 		if stored {
 			var width, height *int
 			if info.Width > 0 && info.Height > 0 {
@@ -960,6 +1060,9 @@ func (s *Server) keepGeneration(ctx context.Context, g generationView, run conne
 		if stored {
 			_ = s.files.Delete(ctx, assetKey(ws, g.BrandID, assetID, "original"))
 			_ = s.files.Delete(ctx, assetKey(ws, g.BrandID, assetID, "w"+strconv.Itoa(assetThumbWidth)))
+		}
+		if errors.Is(err, errMediaOwnerChanged) {
+			return s.failGeneration(ctx, g, "connector_needed", mediaOwnerMessage)
 		}
 		if g.runID == "" {
 			// It can't be fetched again, so say what happened.

@@ -29,6 +29,11 @@ func handle(in connectorplugin.Invocation) connectorplugin.Result {
 			}
 		}
 	case "SocialMetrics.SocialAccounts":
+		var key map[string]string
+		if len(in.Args) > 0 && json.Unmarshal(in.Args[0], &key) == nil && key["api_key"] == "test_empty_social_snapshot" {
+			value = "[]"
+			break
+		}
 		value = `[{"Channel":"linkedin","ExternalID":"example-profile","Kind":"profile","Name":"Example profile"},
 		             {"channel":"youtube","ExternalID":"example-profile","Kind":"page","Name":"Example channel"}]`
 	case "SocialMetrics.SocialStats", "SocialMetrics.SocialPosts":
