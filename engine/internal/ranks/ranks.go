@@ -184,7 +184,7 @@ func SERPConnectors(reg *connectors.Registry) []string {
 	var ids []string
 	for _, d := range reg.All() {
 		if c, ok := reg.Get(d.ID); ok && d.Status == connectors.Available {
-			if _, ok := c.(connectors.SERPReader); ok {
+			if _, ok := connectors.As[connectors.SERPReader](c); ok {
 				ids = append(ids, d.ID)
 			}
 		}
@@ -323,8 +323,8 @@ func (s *Service) checkWith(ctx context.Context, ws, siteID, host, integrationID
 	if err != nil {
 		return s.fail(ctx, ws, list, err, res)
 	}
-	r, ok := o.Connector.(connectors.SERPReader)
-	if _, imports := o.Connector.(connectors.TrackedRankReader); !ok && imports {
+	r, ok := connectors.As[connectors.SERPReader](o.Connector)
+	if _, imports := connectors.As[connectors.TrackedRankReader](o.Connector); !ok && imports {
 		// Its keywords are the tracker's own: read them again instead.
 		got, err := s.importLocked(ctx, ws, siteID, integrationID)
 		if err != nil {

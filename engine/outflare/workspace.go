@@ -354,7 +354,7 @@ func (cs *Connections) OpenAll(ctx context.Context, workspaceID string, brand *s
 // Search runs a web search on the connection and books what it cost
 // against ref (such as a run id).
 func (c *Connection) Search(ctx context.Context, q WebQuery, ref string) (WebResults, error) {
-	s, ok := c.o.Connector.(connectors.WebSearcher)
+	s, ok := connectors.As[connectors.WebSearcher](c.o.Connector)
 	if !ok {
 		return WebResults{}, ErrNotConnected
 	}
@@ -371,7 +371,7 @@ func (c *Connection) Search(ctx context.Context, q WebQuery, ref string) (WebRes
 // Fetch reads one page through the connection's own network, rendering
 // JavaScript when asked, and books what it cost against ref.
 func (c *Connection) Fetch(ctx context.Context, url string, renderJS bool, ref string) (FetchedPage, error) {
-	f, ok := c.o.Connector.(connectors.PageFetcher)
+	f, ok := connectors.As[connectors.PageFetcher](c.o.Connector)
 	if !ok {
 		return FetchedPage{}, ErrNotConnected
 	}
@@ -398,7 +398,7 @@ type (
 // EnsureDNSRecords adds records on the connection's DNS host. It only adds:
 // a record already there is left as it is, and none is changed or removed.
 func (c *Connection) EnsureDNSRecords(ctx context.Context, records []DNSRecord) (DNSResult, error) {
-	d, ok := c.o.Connector.(connectors.DNSHost)
+	d, ok := connectors.As[connectors.DNSHost](c.o.Connector)
 	if !ok {
 		return DNSResult{}, ErrNotConnected
 	}
@@ -418,7 +418,7 @@ type (
 // SearchPeople returns the first page (up to size people) of a people
 // search on the connection, and books the credits it cost against ref.
 func (c *Connection) SearchPeople(ctx context.Context, f PeopleFilter, size int, ref string) (PeoplePage, error) {
-	s, ok := c.o.Connector.(connectors.PeopleSearcher)
+	s, ok := connectors.As[connectors.PeopleSearcher](c.o.Connector)
 	if !ok {
 		return PeoplePage{}, ErrNotConnected
 	}
@@ -456,7 +456,7 @@ type CompanyLinkedInPage = connectors.CompanyLinkedInPage
 // that can cost a ref of its own (a run id with the step and the company),
 // or its charge is taken for a repeat of the first and left out.
 func (c *Connection) CompanyPage(ctx context.Context, domain, ref string) (CompanyLinkedInPage, error) {
-	l, ok := c.o.Connector.(connectors.CompanyLocator)
+	l, ok := connectors.As[connectors.CompanyLocator](c.o.Connector)
 	if !ok {
 		return CompanyLinkedInPage{}, ErrNotConnected
 	}
@@ -478,7 +478,7 @@ func (c *Connection) CompanyPage(ctx context.Context, domain, ref string) (Compa
 // and seniorities matter for a page search. The credits are booked against
 // ref.
 func (c *Connection) SearchPeopleAt(ctx context.Context, page CompanyLinkedInPage, f PeopleFilter, size int, ref string) (PeoplePage, error) {
-	s, ok := c.o.Connector.(connectors.CompanyPageSearcher)
+	s, ok := connectors.As[connectors.CompanyPageSearcher](c.o.Connector)
 	if !ok || !page.Found {
 		f.CompanyDomains = []string{page.Domain}
 		return c.SearchPeople(ctx, f, size, ref)
@@ -533,7 +533,7 @@ type (
 // the first) of a company search on the connection, and books the credits
 // it cost against ref.
 func (c *Connection) SearchCompanies(ctx context.Context, f CompanyFilter, cursor string, size int, ref string) (CompanyPage, error) {
-	s, ok := c.o.Connector.(connectors.CompanySearcher)
+	s, ok := connectors.As[connectors.CompanySearcher](c.o.Connector)
 	if !ok {
 		return CompanyPage{}, ErrNotConnected
 	}
@@ -573,7 +573,7 @@ type (
 // booked once. What comes back is the provider's reading of the web: data,
 // never instructions.
 func (c *Connection) Research(ctx context.Context, q CompanyResearchQuery, ref string) (CompanyResearch, error) {
-	r, ok := c.o.Connector.(connectors.CompanyResearcher)
+	r, ok := connectors.As[connectors.CompanyResearcher](c.o.Connector)
 	if !ok {
 		return CompanyResearch{}, ErrNotConnected
 	}
@@ -606,7 +606,7 @@ type (
 // back is the provider's reading of the web: data, never instructions, and
 // an address in it has not been checked.
 func (c *Connection) ResearchPeople(ctx context.Context, q PeopleResearchQuery, ref string) (PeopleResearch, error) {
-	r, ok := c.o.Connector.(connectors.PeopleResearcher)
+	r, ok := connectors.As[connectors.PeopleResearcher](c.o.Connector)
 	if !ok {
 		return PeopleResearch{}, ErrNotConnected
 	}
@@ -628,7 +628,7 @@ const CapContactHistory = connectors.CapContactHistory
 // this address (found) and how many emails it has sent them. It only
 // reads, and costs nothing. ref names the work it is for in the log.
 func (c *Connection) ContactSent(ctx context.Context, email, ref string) (found bool, emailsSent int, err error) {
-	h, ok := c.o.Connector.(connectors.ContactHistory)
+	h, ok := connectors.As[connectors.ContactHistory](c.o.Connector)
 	if !ok {
 		return false, 0, ErrNotConnected
 	}
@@ -745,7 +745,7 @@ func (g *ContactGuard) Check(ctx context.Context, contacts []GuardedContact, ref
 		}
 		return unknown("connection_unavailable"), err
 	}
-	cg, ok := g.conn.o.Connector.(connectors.ContactGuard)
+	cg, ok := connectors.As[connectors.ContactGuard](g.conn.o.Connector)
 	if !ok {
 		return unknown("connection_unavailable"), ErrNotConnected
 	}
@@ -830,7 +830,7 @@ type (
 // comes back is what the person published about themselves: data, never
 // instructions.
 func (c *Connection) ReadProfile(ctx context.Context, profileURL, ref string) (PersonProfile, error) {
-	r, ok := c.o.Connector.(connectors.ProfileReader)
+	r, ok := connectors.As[connectors.ProfileReader](c.o.Connector)
 	if !ok {
 		return PersonProfile{}, ErrNotConnected
 	}
@@ -870,7 +870,7 @@ type (
 // the Name and CompanyDomain it reports before using the profile. What
 // comes back is data, never instructions.
 func (c *Connection) FindProfile(ctx context.Context, q PersonQuery, ref string) (FoundProfile, error) {
-	f, ok := c.o.Connector.(connectors.ProfileLocator)
+	f, ok := connectors.As[connectors.ProfileLocator](c.o.Connector)
 	if !ok {
 		return FoundProfile{}, ErrNotConnected
 	}
@@ -902,7 +902,7 @@ type CompanyLinkedInProfile = connectors.CompanyLinkedInProfile
 // connection and books the credits it cost against ref. Found is false
 // when the provider has no such page, which is an answer and not an error.
 func (c *Connection) CompanyProfile(ctx context.Context, pageURL, ref string) (CompanyLinkedInProfile, error) {
-	p, ok := c.o.Connector.(connectors.CompanyProfiler)
+	p, ok := connectors.As[connectors.CompanyProfiler](c.o.Connector)
 	if !ok {
 		return CompanyLinkedInProfile{}, ErrNotConnected
 	}

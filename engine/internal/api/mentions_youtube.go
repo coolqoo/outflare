@@ -59,7 +59,7 @@ func (s *Server) mentionsFromYouTube(ctx context.Context, ws, brand string, last
 	if err != nil {
 		return nil, 0, "connector_" + connectors.KindOf(err), nil
 	}
-	searcher, ok := o.Connector.(connectors.WebSearcher)
+	searcher, ok := connectors.As[connectors.WebSearcher](o.Connector)
 	if !ok {
 		return nil, 0, "connector_needed", nil
 	}
@@ -284,7 +284,7 @@ func (s *Server) ReadMentionVideo(ctx context.Context, ws, id string) error {
 	if err != nil {
 		return setAside("connector_error", "connector_"+connectors.KindOf(err), err)
 	}
-	fetcher, ok := o.Connector.(connectors.PageFetcher)
+	fetcher, ok := connectors.As[connectors.PageFetcher](o.Connector)
 	if !ok {
 		return setAside("connector_needed", "connector_needed", errors.New("the connection does not read pages"))
 	}

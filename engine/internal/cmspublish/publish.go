@@ -139,7 +139,7 @@ func (p *Publisher) Apply(ctx context.Context, ws, publishID string, last bool) 
 	}
 	connector = o.Connector.Definition().ID
 	ev.Props["connector"] = connector
-	m, ok := o.Connector.(connectors.CMSPublisher)
+	m, ok := connectors.As[connectors.CMSPublisher](o.Connector)
 	if !ok {
 		return fail("failed", "connector_invalid", fmt.Errorf("%s cannot publish content", o.Connector.Definition().Name))
 	}

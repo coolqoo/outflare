@@ -101,7 +101,7 @@ func (s *Server) createConnectRequest(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	def, ok := s.integrations.Registry.Definition(req.Connector)
+	def, ok := s.integrations.ConnectorDefinitionIn(r.Context(), a.WorkspaceID, req.Connector)
 	switch {
 	case !ok:
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "unknown connector "+req.Connector+"; GET /v1/connectors lists them")
@@ -119,7 +119,7 @@ func (s *Server) createConnectRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	// A mailbox sign-in adds a mailbox, so asking for one needs what adding
 	// a mailbox needs.
-	if _, mail := s.mailSignIn(def.ID); mail {
+	if _, mail := s.mailSignIn(r.Context(), a.WorkspaceID, def.ID); mail {
 		if msg := mailboxRefusal(a); msg != "" {
 			writeError(w, r, http.StatusForbidden, "forbidden", msg)
 			return
@@ -294,7 +294,7 @@ func (s *Server) openLink(w http.ResponseWriter, r *http.Request, token string) 
 		return p, connectors.Definition{}, false
 	}
 	// Signing in to a mailbox adds it, so the person needs mailboxes.manage too.
-	if _, mail := s.mailSignIn(p.Connector); mail && !auth.Grants(scopes, auth.ScopeMailboxesManage) {
+	if _, mail := s.mailSignIn(r.Context(), p.Workspace, p.Connector); mail && !auth.Grants(scopes, auth.ScopeMailboxesManage) {
 		writeError(w, r, http.StatusForbidden, "forbidden", "your role in this workspace can't add mailboxes: ask a workspace admin to open the link")
 		return p, connectors.Definition{}, false
 	}
@@ -318,7 +318,7 @@ func (s *Server) openLink(w http.ResponseWriter, r *http.Request, token string) 
 		writeError(w, r, http.StatusGone, "expired", "this link has expired; ask for a new one")
 		return p, connectors.Definition{}, false
 	}
-	def, ok := s.integrations.Registry.Definition(p.Connector)
+	def, ok := s.integrations.ConnectorDefinitionIn(r.Context(), p.Workspace, p.Connector)
 	if !ok || def.Status != connectors.Available {
 		writeError(w, r, http.StatusGone, "not_available", "this connector is no longer available")
 		return p, connectors.Definition{}, false
@@ -370,7 +370,7 @@ func (s *Server) connectComplete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	account, err := s.integrations.Test(r.Context(), def.ID, creds)
+	account, err := s.integrations.TestIn(r.Context(), p.Workspace, def.ID, creds)
 	if err != nil {
 		connectorError(w, r, err)
 		return

@@ -192,8 +192,8 @@ export function AIModelCard({ ws, canManage }: { ws: string; canManage: boolean 
         {needsPrice && chosen && (
           <div>
             <p className="mb-2 text-[13px] text-muted-foreground">
-              Outflare doesn't know what {model} costs. Enter {chosen.provider.name}'s price so spend limits work (
-              <a className="underline underline-offset-2" href={chosen.provider.pricing_url} target="_blank" rel="noreferrer">pricing page</a>).
+              Outflare doesn't know what {model} costs. Enter {chosen.provider.name}'s price so spend limits work.
+              {chosen.provider.pricing_url && <> <a className="underline underline-offset-2" href={chosen.provider.pricing_url} target="_blank" rel="noreferrer">See pricing</a>.</>}
             </p>
             <div className="grid gap-3 sm:grid-cols-2">
               <PriceInput label="Input, US$ per million tokens" value={inPrice} onChange={setInPrice} disabled={!canManage} />

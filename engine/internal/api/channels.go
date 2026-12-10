@@ -42,7 +42,7 @@ func (s *Server) channelReadiness(ctx context.Context, ws, brand string) ([]chan
 			if i.Status != connectors.StatusConnected {
 				continue
 			}
-			if d, ok := s.integrations.Registry.Definition(i.Connector); ok {
+			if d, ok := s.integrations.ConnectorDefinitionIn(ctx, i.WorkspaceID, i.Connector); ok {
 				connected = append(connected, playbooks.ConnectorInfo{Category: d.Category, Capabilities: d.Capabilities})
 			}
 		}

@@ -1,0 +1,18 @@
+[
+  {"input":{"method":"Connector.Test","args":[{}]},"expect":{"values":[{"id":"example-ads"}]}},
+  {"input":{"method":"AdsReader.AdAccounts","args":[{}]},"expect":{"values":[[{"id":"example-ads","name":"Example ads","currency":"USD"}]]}},
+  {"input":{"method":"AdsReader.AdCampaigns","args":[{},{}]},"expect":{"values":[[{"id":"example-campaign","name":"Example campaign","status":"active"}]]}},
+  {"input":{"method":"AdsReader.AdDays","args":[{},{},"2026-11-01","2026-12-01"]},"expect":{"values":[[{"campaign_id":"example-campaign","date":"2026-12-01","spend_micros":1000000}]]}},
+  {"input":{"method":"AdChangeReader.AdChangeEvents","args":[{},{},"2026-11-01T00:00:00Z"]},"expect":{"values":[[{"id":"example-change","at":"2026-11-30T12:00:00Z","resource_type":"CAMPAIGN","operation":"UPDATE","campaign_id":"example-campaign"}]]}},
+  {"input":{"method":"AdCreator.DraftKinds"},"expect":{"values":[["ad","ad_group"]]}},
+  {"input":{"method":"AdCreator.CheckDraft","args":[{"kind":"ad","name":"Example draft","ad_group_id":"example-ad-group"}]},"expect":{}},
+  {"input":{"method":"AdCreator.CreateAds","args":[{},{},{"kind":"ad_group","name":"Example draft","campaign_id":"example-campaign"}]},"expect":{"values":[{"ad_id":"example-ad","ad_group_id":"","campaign_id":"example-campaign"}]}},
+  {"input":{"method":"AdCreator.GoLive","args":[{},{},{}]},"expect":{}},
+  {"input":{"method":"AudienceSyncer.Audiences","args":[{},{}]},"expect":{"values":[[]]}},
+  {"input":{"method":"AudienceSyncer.SyncAudience","args":[{},{},"example-audience","add",{}]},"expect":{}},
+  {"input":{"method":"AudienceFeeder.IngestAudience","args":[{},{},"example-audience","add",[]]},"expect":{"values":["example-audience-request"]}},
+  {"input":{"method":"AudienceCreator.CreateAudience","args":[{},{},"Example audience",""]},"expect":{"values":["example-audience"]}},
+  {"input":{"method":"ConversionSender.ConversionTargets","args":[{},{}]},"expect":{"values":[[{"id":"example-pixel","name":"Example pixel","event_types":["Purchase"]}]]}},
+  {"input":{"method":"ConversionSender.SendConversions","args":[{},{},"example-pixel",[]]},"expect":{"values":[[]]}},
+  {"input":{"method":"MatchQualityReader.MatchQuality","args":[{},{},"example-pixel"]},"expect":{"values":[[{"Event":"Purchase","Score":8}]]}}
+]

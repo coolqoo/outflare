@@ -7596,6 +7596,244 @@ paths:
           description: Not changed since the `ETag` in `If-None-Match`.
         "404": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
+  /v1/brands/{brand}/integrations/{id}/operations:
+    parameters:
+      - { $ref: "#/components/parameters/BrandID" }
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: listConnectorPluginOperations
+      tags: [connectors]
+      summary: List a connection’s custom operations
+      description: Split connections return an empty list because their provider accounts are assigned to brands individually.
+      x-outflare-access: { scope: integrations.read, brand: true }
+      responses:
+        "200":
+          description: Connector operation response.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConnectorPluginOperations" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/brands/{brand}/plugin-runs:
+    parameters:
+      - { $ref: "#/components/parameters/BrandID" }
+    post:
+      operationId: runConnectorPluginOperation
+      tags: [connectors]
+      summary: Queue a custom connector operation
+      description: Requires a brand or shared connection. Split connections cannot run custom operations.
+      x-outflare-access: { scope: integrations.manage, brand: true }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ConnectorPluginRunInput" }
+      responses:
+        "202":
+          description: Connector operation response.
+          content:
+            application/json:
+              schema: { oneOf: [{ $ref: "#/components/schemas/ConnectorPluginRun" }, { $ref: "#/components/schemas/MissionHeld" }] }
+        "409": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+    get:
+      operationId: listConnectorPluginRuns
+      tags: [connectors]
+      summary: List recent custom connector operations
+      x-outflare-access: { scope: integrations.read, brand: true }
+      responses:
+        "200":
+          description: Connector operation response.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConnectorPluginRuns" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/brands/{brand}/plugin-runs/{id}:
+    parameters:
+      - { $ref: "#/components/parameters/BrandID" }
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: getConnectorPluginRun
+      tags: [connectors]
+      summary: Read an operation status and result
+      x-outflare-access: { scope: integrations.read, brand: true }
+      responses:
+        "200":
+          description: Connector operation response.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConnectorPluginRun" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{ws}/plugins/catalog:
+    parameters:
+      - { $ref: "#/components/parameters/Workspace" }
+    get:
+      operationId: listConnectorPlugins
+      tags: [connectors]
+      summary: Browse reviewed connector plugin packages
+      x-outflare-access: { scope: integrations.read }
+      responses:
+        "200":
+          description: Plugin store response.
+          content:
+            application/json:
+              schema: { type: object, required: [data, refresh_available], properties: { refresh_available: { type: boolean }, data: { type: array, items: { $ref: "#/components/schemas/ConnectorPluginPackage" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{ws}/plugins/catalog/refresh:
+    parameters: [{ $ref: "#/components/parameters/Workspace" }]
+    post:
+      operationId: refreshConnectorPluginCatalog
+      tags: [connectors]
+      summary: Queue a refresh of the configured signed plugin catalog
+      x-outflare-access: { scope: integrations.manage }
+      responses:
+        "202":
+          description: The catalog refresh task or a mission approval.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: "#/components/schemas/ConnectorPluginDownload" }
+                  - { $ref: "#/components/schemas/MissionHeld" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{ws}/plugins/packages:
+    parameters:
+      - { $ref: "#/components/parameters/Workspace" }
+    post:
+      operationId: prepareConnectorPlugin
+      tags: [connectors]
+      summary: Validate an uploaded or catalog package, or queue a download
+      x-outflare-access: { scope: integrations.manage }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ConnectorPluginSource" }
+      responses:
+        "201":
+          description: Plugin store response.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConnectorPluginPackage" }
+        "202":
+          description: Plugin store response.
+          content:
+            application/json:
+              schema: { oneOf: [{ $ref: "#/components/schemas/ConnectorPluginDownload" }, { $ref: "#/components/schemas/MissionHeld" }] }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{ws}/plugins/packages/{digest}:
+    parameters:
+      - { $ref: "#/components/parameters/Workspace" }
+      - { name: digest, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getConnectorPluginPackage
+      tags: [connectors]
+      summary: Read a validated package before approving its permissions
+      x-outflare-access: { scope: integrations.read }
+      responses:
+        "200":
+          description: Plugin store response.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConnectorPluginPackage" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{ws}/plugins/downloads/{id}:
+    parameters:
+      - { $ref: "#/components/parameters/Workspace" }
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: getConnectorPluginDownload
+      tags: [connectors]
+      summary: Read the status of a package download
+      x-outflare-access: { scope: integrations.read }
+      responses:
+        "200":
+          description: Plugin store response.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConnectorPluginDownload" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{ws}/plugins:
+    parameters:
+      - { $ref: "#/components/parameters/Workspace" }
+    get:
+      operationId: listInstalledConnectorPlugins
+      tags: [connectors]
+      summary: List plugin installations and their status
+      x-outflare-access: { scope: integrations.read }
+      responses:
+        "200":
+          description: Plugin store response.
+          content:
+            application/json:
+              schema: { type: object, required: [data], properties: { data: { type: array, items: { $ref: "#/components/schemas/ConnectorPlugin" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: installConnectorPlugin
+      tags: [connectors]
+      summary: Install a previously validated package by digest
+      x-outflare-access: { scope: integrations.manage }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ConnectorPluginInstall" }
+      responses:
+        "201":
+          description: Plugin store response.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConnectorPlugin" }
+        "202": { $ref: "#/components/responses/MissionHeld" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{ws}/plugins/{connector}:
+    parameters:
+      - { $ref: "#/components/parameters/Workspace" }
+      - { name: connector, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getInstalledConnectorPlugin
+      tags: [connectors]
+      summary: Read an installation and its available versions
+      x-outflare-access: { scope: integrations.read }
+      responses:
+        "200":
+          description: Plugin store response.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConnectorPluginDetail" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateInstalledConnectorPlugin
+      tags: [connectors]
+      summary: Enable, disable, upgrade or roll back a connector plugin
+      x-outflare-access: { scope: integrations.manage }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ConnectorPluginUpdate" }
+      responses:
+        "200":
+          description: Plugin store response.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConnectorPlugin" }
+        "202": { $ref: "#/components/responses/MissionHeld" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: removeInstalledConnectorPlugin
+      tags: [connectors]
+      summary: Remove an installation and retain its connections and history
+      x-outflare-access: { scope: integrations.manage }
+      parameters:
+        - { name: generation, in: query, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        "200":
+          description: Plugin store response.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConnectorPlugin" }
+        "202": { $ref: "#/components/responses/MissionHeld" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/workspaces/{ws}/connectors:
     parameters: [{ $ref: "#/components/parameters/Workspace" }]
     get:
@@ -66724,7 +66962,7 @@ components:
       properties:
         kind: { $ref: "#/components/schemas/BrandGenerationKind" }
         references: { type: array, maxItems: 12, items: { $ref: "#/components/schemas/BrandGenerationReference" }, description: "Brand files to make it from: a picture of a person or a scene to keep the same, a voice-over a video is made to, a video to upscale. Not for a voice." }
-        provider: { type: string, enum: [openai, fal, elevenlabs], description: "Which account makes it. Left out, the first one the brand has connected for the kind: OpenAI then fal.ai for a picture, fal.ai for a video, ElevenLabs for a voice." }
+        provider: { type: string, description: "The connector ID that produces the asset. If omitted, use the first connected provider for the kind." }
         model: { type: string, maxLength: 200, description: "The provider's own id for the model, such as an OpenAI image model, a fal.ai endpoint (owner/app/path) or an ElevenLabs model id." }
         prompt: { type: string, maxLength: 32000, description: "What to make; for a voice, the script to read out. Needed unless the model only works on a reference file, as an upscaler does." }
         voice: { type: string, maxLength: 100, description: "For a voice: the id of the voice that reads the script, from the voices list." }
@@ -69491,6 +69729,112 @@ components:
           type: [string, "null"]
           enum: [site, name, same_sign_in, email_domain, null]
           description: "Why the brand is suggested: a site it tags or a DNS zone it reports is on the brand's domain (site), an account or container is named after the brand (name), the same outside account is the brand's in another connection (same_sign_in), or it signed in with an address at the brand's domain (email_domain)."
+    ConnectorPluginOperation:
+      type: object
+      required: [id, summary, input_schema, output_schema]
+      properties:
+        id: { type: string }
+        summary: { type: string }
+        input_schema: { type: object, additionalProperties: true }
+        output_schema: { type: object, additionalProperties: true }
+    ConnectorPluginOperations:
+      type: object
+      required: [data]
+      properties:
+        data: { type: array, items: { $ref: "#/components/schemas/ConnectorPluginOperation" } }
+    ConnectorPluginRunInput:
+      type: object
+      required: [integration_id, operation, input]
+      properties:
+        integration_id: { type: string, format: uuid }
+        operation: { type: string }
+        input: { type: object, additionalProperties: true }
+    ConnectorPluginRun:
+      type: object
+      required: [id, brand_id, connector, operation, digest, status, input, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        brand_id: { type: string, format: uuid }
+        integration_id: { type: string, format: uuid }
+        connector: { type: string }
+        operation: { type: string }
+        digest: { type: string }
+        status: { type: string, enum: [queued, succeeded, failed] }
+        input: { type: object, additionalProperties: true }
+        result: { type: object, additionalProperties: true }
+        error_code: { type: string }
+        created_at: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time }
+    ConnectorPluginRuns:
+      type: object
+      required: [data]
+      properties:
+        data: { type: array, items: { $ref: "#/components/schemas/ConnectorPluginRun" } }
+    ConnectorPluginSource:
+      type: object
+      description: Provide exactly one package source. Uploads are Base64 encoded ZIP files.
+      properties:
+        upload: { type: string }
+        url: { type: string, format: uri }
+        catalog_digest: { type: string }
+    ConnectorPluginPackage:
+      type: object
+      required: [abi, id, publisher, version, name, category, summary, website, docs_url, capabilities, interfaces, hosts, fields, digest, trusted]
+      properties:
+        abi: { type: integer }
+        id: { type: string }
+        publisher: { type: string }
+        version: { type: string }
+        name: { type: string }
+        category: { $ref: "#/components/schemas/ConnectorCategory" }
+        summary: { type: string }
+        website: { type: string, format: uri }
+        docs_url: { type: string, format: uri }
+        brand_kind: { $ref: "#/components/schemas/ConnectionKind" }
+        capabilities: { type: array, items: { type: string } }
+        interfaces: { type: array, items: { type: string } }
+        hosts: { type: array, items: { type: string } }
+        fields: { type: array, items: { $ref: "#/components/schemas/ConnectorField" } }
+        digest: { type: string, description: SHA-256 of the exact ZIP. }
+        trusted: { type: boolean, description: The exact package is reviewed and shipped in the store. }
+        logo: { type: string, description: Optional Base64 encoded PNG from the package. }
+        operations: { type: array, items: { $ref: "#/components/schemas/ConnectorPluginOperation" } }
+    ConnectorPlugin:
+      allOf:
+        - { $ref: "#/components/schemas/ConnectorPluginPackage" }
+        - type: object
+          required: [connector, status, generation, updated_at]
+          properties:
+            connector: { type: string }
+            status: { type: string, enum: [enabled, disabled, removed] }
+            generation: { type: integer, minimum: 1 }
+            updated_at: { type: string, format: date-time }
+    ConnectorPluginDetail:
+      type: object
+      required: [installation, versions]
+      properties:
+        installation: { $ref: "#/components/schemas/ConnectorPlugin" }
+        versions: { type: array, items: { $ref: "#/components/schemas/ConnectorPluginPackage" } }
+    ConnectorPluginDownload:
+      type: object
+      required: [id, status]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [queued, ready, failed] }
+        digest: { type: string }
+        error_code: { type: string }
+    ConnectorPluginInstall:
+      type: object
+      required: [digest]
+      properties:
+        digest: { type: string }
+    ConnectorPluginUpdate:
+      type: object
+      required: [generation, status]
+      properties:
+        generation: { type: integer, minimum: 1, description: Generation from the installation the caller reviewed. }
+        status: { type: string, enum: [enabled, disabled] }
+        digest: { type: string, description: Validated package digest for upgrades or rollbacks. }
     Connector:
       type: object
       required: [id, name, category, summary, description, website, docs_url, auth_options, fields, capabilities, status, configured, connected, logo_url, logo_dark_url, trust, brand_kind]
@@ -73705,9 +74049,9 @@ components:
       type: object
       required: [integration_id, model]
       properties:
-        integration_id: { type: string, format: uuid, description: "One of the workspace's AI model connections, or for surface screen one of its answer readers (DataForSEO)." }
+        integration_id: { type: string, format: uuid, description: "One of the workspace's AI model connections, or for surface screen one of its connected answer readers." }
         surface: { type: string, enum: [api, screen], description: "api (the default) asks the model's API; screen reads the assistant's own screen, as a signed-out person in the cohort's country sees it, through an answer reader. The settings list what each answer reader can ask under screens." }
-        model: { type: string, example: openai/gpt-5, description: "The model id, or for surface screen the assistant: chatgpt or gemini." }
+        model: { type: string, example: openai/gpt-5, description: "The model id, or for surface screen an assistant listed by the selected answer reader." }
         web_search: { type: boolean, description: "Let the model search the web before it answers (Claude, OpenRouter, OpenAI search models; for a screen, make the assistant search). Off when left out." }
         input_cents_per_million: { type: number, description: "What the model costs, when Outflare doesn't know and the provider doesn't say." }
         output_cents_per_million: { type: number }
@@ -73716,7 +74060,10 @@ components:
       required: [integration_id, provider, model, web_search]
       properties:
         integration_id: { type: string, format: uuid }
-        provider: { type: string, enum: [claude, openai, gemini, mistral, xai, deepseek, openrouter, vercel_ai_gateway, requesty, dataforseo] }
+        provider:
+          anyOf:
+            - { $ref: "#/components/schemas/AIModelConnectorID" }
+            - { type: string, enum: [dataforseo] }
         surface: { type: string, enum: [api, screen] }
         model: { type: string }
         web_search: { type: boolean }
@@ -78238,6 +78585,10 @@ components:
       properties:
         input_cents_per_million: { type: number, example: 400 }
         output_cents_per_million: { type: number, example: 2000 }
+    AIModelConnectorID:
+      anyOf:
+        - { type: string, enum: [claude, openai, gemini, mistral, xai, deepseek, openrouter, vercel_ai_gateway, requesty] }
+        - { type: string, pattern: "^plugin_[a-z][a-z0-9_]{1,31}__[a-z][a-z0-9_]{1,31}$" }
     AISettings:
       type: object
       required: [integration_id, model, input_cents_per_million, output_cents_per_million, monthly_limit_cents, task_models, tasks, spent_this_month_cents, domain_research, domain_research_limit_cents, domain_research_spent_this_month_cents, active, problem, providers, updated_at]
@@ -78254,7 +78605,7 @@ components:
             type: object
             required: [provider, model]
             properties:
-              provider: { type: string, enum: [claude, openai, gemini, mistral, xai, deepseek, openrouter, vercel_ai_gateway, requesty] }
+              provider: { $ref: "#/components/schemas/AIModelConnectorID" }
               model: { type: string }
               input_cents_per_million: { type: number }
               output_cents_per_million: { type: number }
@@ -78286,7 +78637,7 @@ components:
             - type: object
               required: [provider, provider_name, integration_id, model, price, price_source]
               properties:
-                provider: { type: string, enum: [claude, openai, gemini, mistral, xai, deepseek, openrouter, vercel_ai_gateway, requesty] }
+                provider: { $ref: "#/components/schemas/AIModelConnectorID" }
                 provider_name: { type: string }
                 integration_id: { type: string, format: uuid }
                 model: { type: string }
@@ -78307,13 +78658,13 @@ components:
             type: object
             required: [connector, name, default_model, light_model, cheap_model, key_url, pricing_url, connections, known_prices]
             properties:
-              connector: { type: string, enum: [claude, openai, gemini, mistral, xai, deepseek, openrouter, vercel_ai_gateway, requesty] }
+              connector: { $ref: "#/components/schemas/AIModelConnectorID" }
               name: { type: string }
               default_model: { type: [string, "null"] }
               light_model: { type: [string, "null"], description: The lighter model routine check-ins use by default; null uses the main model. }
               cheap_model: { type: [string, "null"], description: The cheapest model reply labelling and domain research use by default; null falls back to light_model, then the main model. }
-              key_url: { type: string, format: uri }
-              pricing_url: { type: string, format: uri }
+              key_url: { type: [string, "null"], format: uri }
+              pricing_url: { type: [string, "null"], format: uri }
               connections:
                 type: array
                 items:

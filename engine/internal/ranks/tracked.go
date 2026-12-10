@@ -53,7 +53,7 @@ func TrackedConnectors(reg *connectors.Registry) []string {
 	var ids []string
 	for _, d := range reg.All() {
 		if c, ok := reg.Get(d.ID); ok && d.Status == connectors.Available {
-			if _, ok := c.(connectors.TrackedRankReader); ok {
+			if _, ok := connectors.As[connectors.TrackedRankReader](c); ok {
 				ids = append(ids, d.ID)
 			}
 		}
@@ -179,7 +179,7 @@ func (s *Service) importLocked(ctx context.Context, ws, siteID, integrationID st
 	if err != nil {
 		return fail(err)
 	}
-	r, ok := o.Connector.(connectors.TrackedRankReader)
+	r, ok := connectors.As[connectors.TrackedRankReader](o.Connector)
 	if !ok {
 		return fail(connectors.Errf(connectors.ErrInvalid, "%s cannot import tracked keywords", o.Name))
 	}

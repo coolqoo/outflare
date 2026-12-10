@@ -99,7 +99,7 @@ func (s *Server) playbookReadiness(ctx context.Context, ws string, list []playbo
 				rows.Close()
 				return nil, err
 			}
-			if d, ok := s.integrations.Registry.Definition(id); ok {
+			if d, ok := s.integrations.ConnectorDefinitionIn(ctx, ws, id); ok {
 				connected = append(connected, playbooks.ConnectorInfo{Category: d.Category, Capabilities: d.Capabilities})
 			}
 		}

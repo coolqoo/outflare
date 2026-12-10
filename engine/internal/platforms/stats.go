@@ -29,7 +29,7 @@ const (
 // (mailbox_platform_days). A failed read is an event and a log line; it
 // never fails the mailbox sync around it.
 func (s *Service) syncStats(ctx context.Context, ws string, op *connectors.Opened) int {
-	src, ok := op.Connector.(connectors.MailboxStatReader)
+	src, ok := connectors.As[connectors.MailboxStatReader](op.Connector)
 	if !ok {
 		return 0
 	}

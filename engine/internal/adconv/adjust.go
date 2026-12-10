@@ -105,7 +105,7 @@ func (s *Sender) AdjustRule(ctx context.Context, ws, ruleID string) (Result, err
 	}
 	// Restatements of conversions that went through the data feed go
 	// back the same way; the rest, and every retraction, as adjustments.
-	feeder, hasFeed := o.Connector.(connectors.FeedSender)
+	feeder, hasFeed := connectors.As[connectors.FeedSender](o.Connector)
 	var restate, rest []adjustment
 	for _, a := range list {
 		if viaFeed(a, hasFeed) {
@@ -123,7 +123,7 @@ func (s *Sender) AdjustRule(ctx context.Context, ws, ruleID string) (Result, err
 	if len(list) == 0 {
 		return res, nil
 	}
-	adj, ok := o.Connector.(connectors.ConversionAdjuster)
+	adj, ok := connectors.As[connectors.ConversionAdjuster](o.Connector)
 	if !ok {
 		reason := o.Connector.Definition().Name + " can't change a conversion after it was sent, so refunds aren't sent to it"
 		for _, a := range list {

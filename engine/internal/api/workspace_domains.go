@@ -207,7 +207,7 @@ func (s *Server) listAllConnections(w http.ResponseWriter, r *http.Request) {
 	list = integrationsFor(list, sel)
 	out := []connectedAccount{}
 	for _, i := range list {
-		v := s.view(i)
+		v := s.view(ctx, i)
 		out = append(out, connectedAccount{Kind: "integration", ID: v.ID, Connector: v.Connector, Name: v.Name, Category: v.Category,
 			Status: v.Status, BrandID: v.BrandID, CreatedAt: v.CreatedAt})
 	}

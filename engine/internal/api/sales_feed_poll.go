@@ -268,7 +268,7 @@ func (s *Server) feedOpen(ctx context.Context, a *access, ch feedChannel) (*conn
 	if err != nil {
 		return nil, nil, feedErr(err)
 	}
-	reader, ok := o.Connector.(connectors.FeedReader)
+	reader, ok := connectors.As[connectors.FeedReader](o.Connector)
 	if !ok {
 		return nil, nil, refused
 	}

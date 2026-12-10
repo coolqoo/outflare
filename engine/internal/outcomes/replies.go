@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -24,33 +23,13 @@ const JobPushReply = "outcomes.push_reply"
 
 // PushReply is a labelled reply to write into a CRM: the contact, a note
 // with the reply, and optionally a task to follow up.
-type PushReply struct {
-	Email, FirstName, LastName, Company string
-	// Label is the reply's label, such as interested; LabelText says it
-	// in words ("Interested").
-	Label, LabelText string
-	Sequence         string
-	// Body is the reply's new text, without the quoted thread.
-	Body       string
-	ReceivedAt time.Time
-	// URL opens the reply in Outflare.
-	URL string
-	// Task adds a follow-up task, due a day after the reply, for OwnerEmail
-	// when the CRM has a user with that address.
-	Task       bool
-	OwnerEmail string
-}
+type PushReply = connectors.PushReply
 
 // PushedReply is what the CRM made.
-type PushedReply struct {
-	ContactID, NoteID, TaskID string
-}
+type PushedReply = connectors.PushedReply
 
 // ReplyWriter writes labelled replies into a CRM.
-type ReplyWriter interface {
-	connectors.Connector
-	PushReply(ctx context.Context, c *connectors.Client, creds connectors.Creds, r PushReply) (PushedReply, error)
-}
+type ReplyWriter = connectors.ReplyWriter
 
 // QueueReplyPush queues a reply for every connected CRM whose push_replies
 // includes its label. expand turns the configured labels and groups into
@@ -58,8 +37,10 @@ type ReplyWriter interface {
 func QueueReplyPush(ctx context.Context, q jobs.Querier, ws, inboundID, category string, expand func([]string) []string) error {
 	var ids []string
 	var configs []string
-	if err := q.QueryRow(ctx, `SELECT COALESCE(array_agg(id::text ORDER BY created_at), '{}'), COALESCE(array_agg(config::text ORDER BY created_at), '{}')
-		FROM integrations WHERE workspace_id = $1 AND status = 'connected' AND jsonb_array_length(COALESCE(config->'push_replies', '[]')) > 0`, ws).
+	if err := q.QueryRow(ctx, `SELECT COALESCE(array_agg(i.id::text ORDER BY i.created_at, i.id), '{}'), COALESCE(array_agg(i.config::text ORDER BY i.created_at, i.id), '{}')
+		FROM inbound_messages m JOIN integrations i ON i.workspace_id=m.workspace_id
+		WHERE m.workspace_id=$1 AND m.id=$2 AND m.brand_id IS NOT NULL AND integration_serves_assigned_brand(i,m.brand_id)
+		  AND i.status='connected' AND jsonb_array_length(COALESCE(i.config->'push_replies','[]')) > 0`, ws, inboundID).
 		Scan(&ids, &configs); err != nil {
 		return err
 	}
@@ -103,26 +84,27 @@ func (s *Syncer) HandlePushReply(ctx context.Context, job jobs.Job) error {
 		return err
 	}
 	ev.Props = map[string]any{"connector": o.Connector.Definition().ID}
-	w, ok := o.Connector.(ReplyWriter)
+	w, ok := connectors.As[ReplyWriter](o.Connector)
 	if !ok || !o.Connector.Definition().Has(CapPushReplies) {
 		return nil
 	}
 	var cfg SourceConfig
 	_ = json.Unmarshal(o.Config, &cfg)
 	r := PushReply{Task: cfg.ReplyTasks}
-	var slug string
+	var slug, brand string
 	err = s.Pool.QueryRow(ctx, `
 		SELECT COALESCE(l.email, i.from_email), COALESCE(l.first_name, ''), COALESCE(l.last_name, ''), COALESCE(l.company, ''),
 			COALESCE(i.category, ''), COALESCE(sq.name, ''), COALESCE(i.body, ''), i.received_at,
-			COALESCE(ua.email, us.email, ''), COALESCE(NULLIF(w.slug, ''), w.id::text)
+			COALESCE(ua.email, us.email, ''), COALESCE(NULLIF(w.slug, ''), w.id::text), i.brand_id
 		FROM inbound_messages i
 		JOIN workspaces w ON w.id = i.workspace_id
-		LEFT JOIN leads l ON l.id = i.lead_id
-		LEFT JOIN sequences sq ON sq.id = i.sequence_id
+		LEFT JOIN leads l ON l.id=i.lead_id AND l.workspace_id=i.workspace_id AND l.brand_id=i.brand_id
+		LEFT JOIN sequences sq ON sq.id=i.sequence_id AND sq.workspace_id=i.workspace_id AND sq.brand_id=i.brand_id
 		LEFT JOIN users ua ON ua.id = i.assigned_to
 		LEFT JOIN users us ON us.actor_id = sq.created_by
-		WHERE i.id = $1 AND i.workspace_id = $2`, p.Inbound, ws).
-		Scan(&r.Email, &r.FirstName, &r.LastName, &r.Company, &r.Label, &r.Sequence, &r.Body, &r.ReceivedAt, &r.OwnerEmail, &slug)
+		JOIN integrations c ON c.workspace_id=i.workspace_id AND c.id=$3
+		WHERE i.id=$1 AND i.workspace_id=$2 AND i.brand_id IS NOT NULL AND integration_serves_assigned_brand(c,i.brand_id)`, p.Inbound, ws, p.Integration).
+		Scan(&r.Email, &r.FirstName, &r.LastName, &r.Company, &r.Label, &r.Sequence, &r.Body, &r.ReceivedAt, &r.OwnerEmail, &slug, &brand)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -147,7 +129,7 @@ func (s *Syncer) HandlePushReply(ctx context.Context, job jobs.Job) error {
 		}
 		return err
 	}
-	return audit.Record(ctx, s.Pool, audit.Event{WorkspaceID: ws, ActorType: "system", Action: "crm.reply_pushed",
+	return audit.Record(ctx, s.Pool, audit.Event{WorkspaceID: ws, BrandID: brand, ActorType: "system", Action: "crm.reply_pushed",
 		TargetType: "inbound_message", TargetID: p.Inbound,
 		Data: map[string]any{"integration_id": o.ID, "connector": o.Connector.Definition().ID, "category": r.Label,
 			"contact_id": out.ContactID, "note_id": out.NoteID, "task_id": nilIfEmpty(out.TaskID)},

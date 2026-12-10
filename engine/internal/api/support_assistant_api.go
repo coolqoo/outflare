@@ -523,7 +523,7 @@ func (s *Server) openMessageReader(w http.ResponseWriter, r *http.Request, a *ac
 		s.connectorFailed(w, r, err)
 		return openedReader{}, false
 	}
-	reader, ok := o.Connector.(connectors.MessageReader)
+	reader, ok := connectors.As[connectors.MessageReader](o.Connector)
 	if !ok {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "that connection can't read channels; connect Slack (knowledge) under Connectors")
 		return openedReader{}, false

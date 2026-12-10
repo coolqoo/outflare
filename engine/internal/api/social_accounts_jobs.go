@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"strconv"
 	"time"
 
@@ -10,6 +12,7 @@ import (
 
 	"github.com/outflareai/outflare/engine/internal/audit"
 	"github.com/outflareai/outflare/engine/internal/connectors"
+	"github.com/outflareai/outflare/engine/internal/connectors/plugins"
 	"github.com/outflareai/outflare/engine/internal/jobs"
 	"github.com/outflareai/outflare/engine/internal/metrics"
 	"github.com/outflareai/outflare/engine/internal/retry"
@@ -51,11 +54,21 @@ func (s *Server) registerSocialAccountJobs(q *jobs.Queue) {
 // watchSocialConnections reads a new connection that reaches accounts
 // straight away.
 func (s *Server) watchSocialConnections() {
-	if s.integrations == nil || s.integrations.Registry == nil {
+	if s.integrations == nil {
 		return
 	}
 	s.integrations.OnConnect = append(s.integrations.OnConnect, func(ctx context.Context, tx pgx.Tx, i connectors.Integration) error {
-		if c, ok := s.integrations.Registry.Get(i.Connector); ok && (c.Definition().Has(connectors.CapSocialMetrics) || c.Definition().Has(connectors.CapCrawlFetch)) {
+		c, err := s.integrations.Resolve(ctx, tx, i.WorkspaceID, i.Connector)
+		if err != nil {
+			return err
+		}
+		if c == nil {
+			return nil
+		}
+		d := c.Definition()
+		_, metrics := connectors.As[connectors.SocialMetrics](c)
+		_, pages := connectors.As[connectors.PageFetcher](c)
+		if (metrics && d.Has(connectors.CapSocialMetrics)) || (pages && d.Has(connectors.CapCrawlFetch)) {
 			return enqueueSocialSync(ctx, tx, i.WorkspaceID, i.ID, "connected")
 		}
 		return nil
@@ -73,7 +86,7 @@ func enqueueSocialSync(ctx context.Context, tx pgx.Tx, ws, integrationID, key st
 // socialMetricsConnectors are the connector ids that reach accounts, and
 // of those the page readers, which read the public profiles in brand links.
 func (s *Server) socialMetricsConnectors() (all, readers []string) {
-	if s.integrations == nil {
+	if s.integrations == nil || s.integrations.Registry == nil {
 		return nil, nil
 	}
 	for _, d := range s.integrations.Registry.All() {
@@ -87,6 +100,27 @@ func (s *Server) socialMetricsConnectors() (all, readers []string) {
 	return all, readers
 }
 
+// Both the recurring and manual syncs use the installation in the
+// connection's workspace to select the social readers.
+const socialSyncConnections = `WITH social_connections AS (
+	SELECT i.id, i.workspace_id, COALESCE(p.social_metrics,false) AS plugin_metrics,(i.connector = ANY($2)
+		OR (COALESCE(p.social_pages, false) AND NOT COALESCE(p.social_metrics, false))) AS page_reader
+	FROM integrations i
+	LEFT JOIN LATERAL (
+		SELECT pp.metadata->'interfaces' ?| $3 AND pp.metadata->'capabilities' ? 'social.metrics' AS social_metrics,
+		       pp.metadata->'interfaces' ?| $4 AND pp.metadata->'capabilities' ? 'crawl.fetch' AS social_pages
+		FROM connector_plugins pi
+		JOIN connector_plugin_packages pp ON pp.workspace_id = pi.workspace_id AND pp.digest = pi.digest
+		WHERE pi.workspace_id = i.workspace_id AND pi.connector = i.connector AND pi.status = 'enabled'
+	) p ON true
+	WHERE i.status = 'connected' AND (i.connector = ANY($1) OR p.social_metrics OR p.social_pages)
+)`
+
+func (s *Server) socialSyncArgs() []any {
+	ids, readers := s.socialMetricsConnectors()
+	return []any{ids, readers, connectors.PluginImplementers("SocialMetrics"), connectors.PluginImplementers("PageFetcher")}
+}
+
 // QueueDueSocialSyncs queues a sync for each connection with an account
 // that is due (every hour, so a failed read is tried again the same day),
 // for each connection with no accounts yet (twice a day), and
@@ -96,28 +130,28 @@ func (s *Server) socialMetricsConnectors() (all, readers []string) {
 // only the accounts that are due, so this costs no reads), and reports how
 // many it queued.
 func (s *Server) QueueDueSocialSyncs(ctx context.Context) (int, error) {
-	ids, readers := s.socialMetricsConnectors()
-	if len(ids) == 0 {
+	if s.integrations == nil {
 		return 0, nil
 	}
 	bucket := strconv.FormatInt(time.Now().Unix()/(12*3600), 10)
 	hour := "h" + strconv.FormatInt(time.Now().Unix()/3600, 10)
 	n := 0
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `
+		rows, err := tx.Query(ctx, socialSyncConnections+`
 			SELECT DISTINCT a.workspace_id::text, a.integration_id::text, true FROM social_accounts a
-			JOIN integrations i ON i.id = a.integration_id AND i.workspace_id = a.workspace_id
-			WHERE a.status = 'active' AND a.next_sync_at <= now() AND i.status = 'connected'
+			JOIN social_connections i ON i.id = a.integration_id AND i.workspace_id = a.workspace_id
+			WHERE a.status = 'active' AND a.next_sync_at <= now()
 			UNION
-			SELECT i.workspace_id::text, i.id::text, false FROM integrations i
-			WHERE i.connector = ANY($1) AND i.status = 'connected'
-			  AND NOT EXISTS (SELECT 1 FROM social_accounts a WHERE a.workspace_id = i.workspace_id AND a.integration_id = i.id)
-			UNION
-			SELECT i.workspace_id::text, i.id::text, true FROM integrations i
-			WHERE i.connector = ANY($2) AND i.status = 'connected'
+			SELECT i.workspace_id::text, i.id::text, false FROM social_connections i
+			WHERE NOT EXISTS (SELECT 1 FROM social_accounts a WHERE a.workspace_id = i.workspace_id AND a.integration_id = i.id)
+             OR (i.plugin_metrics AND EXISTS (SELECT 1 FROM social_accounts a WHERE a.workspace_id=i.workspace_id AND a.integration_id=i.id AND a.status='disconnected')
+                 AND NOT EXISTS (SELECT 1 FROM social_accounts a WHERE a.workspace_id=i.workspace_id AND a.integration_id=i.id AND a.status='active'))
+            UNION
+			SELECT i.workspace_id::text, i.id::text, true FROM social_connections i
+			WHERE i.page_reader
 			  AND EXISTS (SELECT 1 FROM brands b, jsonb_array_elements(b.links) l
-				WHERE b.workspace_id = i.workspace_id AND b.status = 'active' AND l->>'kind' = ANY($3))
-			LIMIT 500`, ids, readers, sociallinks.PublicKinds)
+				WHERE b.workspace_id = i.workspace_id AND b.status = 'active' AND l->>'kind' = ANY($5))
+			LIMIT 500`, append(s.socialSyncArgs(), sociallinks.PublicKinds)...)
 		if err != nil {
 			return err
 		}
@@ -205,17 +239,62 @@ func (s *Server) SyncSocialAccounts(ctx context.Context, ws, integrationID strin
 	if errors.Is(err, connectors.ErrNotFound) {
 		return nil
 	}
+	if errors.Is(err, connectors.ErrPluginPaused) {
+		return err
+	}
 	if err != nil {
 		return failAll(err)
 	}
-	ev.Props["connector"] = o.Connector.Definition().ID
-	if m, ok := o.Connector.(connectors.SocialMetrics); ok {
-		return s.syncSocialChannel(ctx, ws, o, o.Connector.Definition().ID, m, nil, ev, start, failAll, retryable)
+	d := o.Connector.Definition()
+	ev.Props["connector"] = d.ID
+	if m, ok := connectors.As[connectors.SocialMetrics](o.Connector); ok && d.Has(connectors.CapSocialMetrics) {
+		found, err := m.SocialAccounts(ctx, o.Client, o.Creds)
+		if errors.Is(err, connectors.ErrPluginPaused) {
+			return err
+		}
+		if err != nil {
+			_ = s.integrations.Checked(ctx, s.pool, ws, o.ID, nil, err)
+			return failAll(err)
+		}
+		byChannel := map[string][]connectors.SocialAccount{}
+		if plugins.IsID(d.ID) {
+			for _, account := range found {
+				if !slices.Contains(sociallinks.PublicKinds, account.Channel) {
+					return failAll(connectors.Errf(connectors.ErrInvalid, "social metrics plugin returned an unsupported account channel"))
+				}
+				byChannel[account.Channel] = append(byChannel[account.Channel], account)
+			}
+			// Discoveries are a full snapshot. Disconnect accounts even
+			// when an entire channel disappears from the next snapshot.
+			rows, err := s.pool.Query(ctx, `SELECT DISTINCT channel FROM social_accounts WHERE workspace_id = $1 AND integration_id = $2`, ws, o.ID)
+			if err != nil {
+				return err
+			}
+			channels, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				return err
+			}
+			for _, channel := range channels {
+				if _, seen := byChannel[channel]; !seen {
+					byChannel[channel] = nil
+				}
+			}
+		} else {
+			byChannel[d.ID] = found
+		}
+		for _, channel := range slices.Sorted(maps.Keys(byChannel)) {
+			channelEvent := ev
+			channelEvent.Props = maps.Clone(ev.Props)
+			if err := s.syncSocialChannel(ctx, ws, o, channel, m, byChannel[channel], nil, channelEvent, start, failAll, retryable); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	// A page reader reads the public profiles in brand links, channel by
 	// channel.
-	f, isFetcher := o.Connector.(connectors.PageFetcher)
-	if !isFetcher {
+	f, isFetcher := connectors.As[connectors.PageFetcher](o.Connector)
+	if !isFetcher || !d.Has(connectors.CapCrawlFetch) {
 		return nil
 	}
 	// One channel's outage (a slow page, Geonode busy) doesn't stop the
@@ -229,14 +308,14 @@ func (s *Server) SyncSocialAccounts(ctx context.Context, ws, integrationID strin
 		if len(accounts) == 0 {
 			// Nothing on this channel: only mark a removed link's account
 			// disconnected, without an event a day per empty channel.
-			if err := s.saveSocialAccounts(ctx, ws, o.ID, channel, nil, nil); err != nil {
+			if err := s.saveSocialAccounts(ctx, ws, o.ID, channel, nil, nil, false); err != nil {
 				return err
 			}
 			continue
 		}
 		ev := track.Event{Name: ev.Name, WorkspaceID: ws, ActorType: "system", Surface: "job",
 			Props: map[string]any{"integration_id": integrationID, "connector": ev.Props["connector"], "source": "public_page"}}
-		if err := s.syncSocialChannel(ctx, ws, o, channel, publicProfiles{channel: channel, fetch: f, accounts: accounts}, brands, ev, start, failAll, retryable); err != nil {
+		if err := s.syncSocialChannel(ctx, ws, o, channel, publicProfiles{channel: channel, fetch: f, accounts: accounts}, accounts, brands, ev, start, failAll, retryable); err != nil {
 			if !retryable(err) {
 				return err
 			}
@@ -248,15 +327,10 @@ func (s *Server) SyncSocialAccounts(ctx context.Context, ws, integrationID strin
 
 // syncSocialChannel saves the accounts a connection reaches on one channel
 // and reads the ones that are due.
-func (s *Server) syncSocialChannel(ctx context.Context, ws string, o *connectors.Opened, channel string, m connectors.SocialMetrics, brands map[string]socialOwner,
+func (s *Server) syncSocialChannel(ctx context.Context, ws string, o *connectors.Opened, channel string, m connectors.SocialMetrics, found []connectors.SocialAccount, brands map[string]socialOwner,
 	ev track.Event, start time.Time, failAll func(error) error, retryable func(error) bool) error {
 	ev.Props["channel"] = channel
-	found, err := m.SocialAccounts(ctx, o.Client, o.Creds)
-	if err != nil {
-		_ = s.integrations.Checked(ctx, s.pool, ws, o.ID, nil, err)
-		return failAll(err)
-	}
-	if err := s.saveSocialAccounts(ctx, ws, o.ID, channel, found, brands); err != nil {
+	if err := s.saveSocialAccounts(ctx, ws, o.ID, channel, found, brands, plugins.IsID(o.Integration.Connector) && brands == nil); err != nil {
 		return err
 	}
 	rows, err := s.pool.Query(ctx, `SELECT id::text, external_id, kind, handle, url, failures FROM social_accounts
@@ -270,7 +344,7 @@ func (s *Server) syncSocialChannel(ctx context.Context, ws string, o *connectors
 		failures int
 	}
 	var due []acct
-	var x acct
+	x := acct{a: connectors.SocialAccount{Channel: channel}}
 	if _, err := pgx.ForEachRow(rows, []any{&x.id, &x.a.ExternalID, &x.a.Kind, &x.a.Handle, &x.a.URL, &x.failures}, func() error { due = append(due, x); return nil }); err != nil {
 		return err
 	}
@@ -278,6 +352,9 @@ func (s *Server) syncSocialChannel(ctx context.Context, ws string, o *connectors
 	var lastErr, broken error
 	for _, d := range due {
 		n, err := s.syncSocialAccount(ctx, ws, d.id, channel, m, o, d.a, d.failures)
+		if errors.Is(err, connectors.ErrPluginPaused) {
+			return err
+		}
 		if err != nil {
 			metrics.SocialAccountRead(channel, readOutcome(readCode(err)))
 			lastErr = err
@@ -314,7 +391,7 @@ func (s *Server) syncSocialChannel(ctx context.Context, ws string, o *connectors
 // their names, and marks the ones it no longer reaches disconnected.
 // brands gives an account's brand by its external id, where its source
 // knows it (a brand's own link); the others get the workspace's only brand.
-func (s *Server) saveSocialAccounts(ctx context.Context, ws, integrationID, channel string, found []connectors.SocialAccount, brands map[string]socialOwner) error {
+func (s *Server) saveSocialAccounts(ctx context.Context, ws, integrationID, channel string, found []connectors.SocialAccount, brands map[string]socialOwner, scoped bool) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		// A workspace with one brand gets its accounts on that brand.
 		var brand *string
@@ -323,8 +400,26 @@ func (s *Server) saveSocialAccounts(ctx context.Context, ws, integrationID, chan
 		}
 		ext := make([]string, 0, len(found))
 		for _, a := range found {
-			ext = append(ext, a.ExternalID)
 			brand := brand
+			if scoped {
+				// Owner first; otherwise retain an active, eligible per-account
+				// assignment. A new split account needs one unambiguous brand.
+				err := tx.QueryRow(ctx, `SELECT COALESCE(
+                   (SELECT b.id::text FROM brands b WHERE b.id=i.brand_id AND b.workspace_id=i.workspace_id AND b.status='active'),
+                   (SELECT b.id::text FROM social_accounts old JOIN brands b ON b.id=old.brand_id
+                     WHERE old.workspace_id=i.workspace_id AND old.integration_id=i.id AND old.channel=$3 AND old.external_id=$4
+                     AND b.workspace_id=i.workspace_id AND b.status='active' AND integration_serves(i,b.id)),
+                   (SELECT min(b.id::text) FROM brands b WHERE b.workspace_id=i.workspace_id AND b.status='active' AND integration_serves(i,b.id)
+                     AND ((SELECT count(*) FROM brands w WHERE w.workspace_id=i.workspace_id AND w.status='active')=1
+                       OR (i.brand_kind='shared' AND cardinality(i.brand_ids)=1)) HAVING count(*)=1))
+                   FROM integrations i WHERE i.workspace_id=$1 AND i.id=$2 FOR SHARE OF i`, ws, integrationID, channel, a.ExternalID).Scan(&brand)
+				if err != nil {
+					return err
+				}
+				if brand == nil {
+					continue
+				}
+			}
 			// A competitor's profile carries its competitor; the brand's
 			// own carry none.
 			var competitor *string
@@ -346,12 +441,17 @@ func (s *Server) saveSocialAccounts(ctx context.Context, ws, integrationID, chan
 					avatar_url = COALESCE(NULLIF(EXCLUDED.avatar_url, ''), social_accounts.avatar_url),
 					status = CASE WHEN social_accounts.status = 'disconnected' THEN 'active' ELSE social_accounts.status END,
 					updated_at = now()
+                WHERE NOT $12 OR (social_accounts.integration_id=EXCLUDED.integration_id AND social_accounts.brand_id=EXCLUDED.brand_id)
 				RETURNING id::text, xmax = 0`,
-				ws, brand, channel, a.Kind, integrationID, a.ExternalID, truncate(a.Handle, 200), truncate(a.Name, 300), truncate(a.URL, 500), truncate(a.AvatarURL, 1000), competitor).
+				ws, brand, channel, a.Kind, integrationID, a.ExternalID, truncate(a.Handle, 200), truncate(a.Name, 300), truncate(a.URL, 500), truncate(a.AvatarURL, 1000), competitor, scoped).
 				Scan(&id, &inserted)
+			if scoped && errors.Is(err, pgx.ErrNoRows) {
+				continue
+			} // same external ID belongs to another account
 			if err != nil {
 				return err
 			}
+			ext = append(ext, a.ExternalID)
 			if inserted {
 				data := map[string]any{"channel": channel, "kind": a.Kind, "integration_id": integrationID}
 				if competitor != nil {
@@ -364,8 +464,8 @@ func (s *Server) saveSocialAccounts(ctx context.Context, ws, integrationID, chan
 			}
 		}
 		gone, err := tx.Query(ctx, `UPDATE social_accounts SET status = 'disconnected', updated_at = now()
-			WHERE workspace_id = $1 AND integration_id = $2 AND channel = $4 AND status <> 'disconnected' AND NOT (external_id = ANY($3))
-			RETURNING id::text`, ws, integrationID, ext, channel)
+			WHERE workspace_id = $1 AND integration_id = $2 AND channel = $4 AND status <> 'disconnected' AND (NOT $5 OR status<>'paused') AND NOT (external_id = ANY($3))
+			RETURNING id::text`, ws, integrationID, ext, channel, scoped)
 		if err != nil {
 			return err
 		}
@@ -389,6 +489,9 @@ func (s *Server) saveSocialAccounts(ctx context.Context, ws, integrationID, chan
 // unless only a person can fix it (a wrong address).
 func (s *Server) syncSocialAccount(ctx context.Context, ws, id, channel string, m connectors.SocialMetrics, o *connectors.Opened, a connectors.SocialAccount, failures int) (int, error) {
 	fail := func(err error) (int, error) {
+		if errors.Is(err, connectors.ErrPluginPaused) {
+			return 0, err
+		}
 		code := readCode(err)
 		wait := retry.After(failures + 1)
 		if waitsForPerson(code) {

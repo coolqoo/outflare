@@ -275,7 +275,7 @@ func (s *Server) installChecks(ctx context.Context, ws, brand string) (installHe
 				continue
 			}
 			name := i.Connector
-			if d, ok := s.integrations.Registry.Definition(i.Connector); ok {
+			if d, ok := s.integrations.ConnectorDefinitionIn(ctx, i.WorkspaceID, i.Connector); ok {
 				name = d.Name
 			}
 			detail := "Outflare can't reach it with the saved sign-in, so nothing from it updates."

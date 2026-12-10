@@ -246,7 +246,7 @@ func (r *Runner) readSignals(ctx context.Context, c *campaign) {
 	if err != nil {
 		return
 	}
-	rd, ok := o.Connector.(connectors.AdSignalsReader)
+	rd, ok := connectors.As[connectors.AdSignalsReader](o.Connector)
 	if !ok {
 		return
 	}

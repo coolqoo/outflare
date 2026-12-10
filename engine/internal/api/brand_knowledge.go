@@ -391,7 +391,7 @@ func (s *Server) ReadBrandKnowledge(ctx context.Context, ws, brandID string) err
 	if err != nil {
 		return fail("connector_"+connectors.KindOf(err), err)
 	}
-	f, ok := o.Connector.(connectors.PageFetcher)
+	f, ok := connectors.As[connectors.PageFetcher](o.Connector)
 	if !ok {
 		return nil
 	}

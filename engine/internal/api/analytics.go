@@ -57,7 +57,7 @@ type analyticsSource struct {
 // filtersTestAccounts reports whether a site's reports leave out the tool's
 // own internal and test users, as set on the site.
 func filtersTestAccounts(o *connectors.Opened, reader connectors.AnalyticsReader, site string) bool {
-	if _, ok := reader.(connectors.TestAccountFilterer); !ok {
+	if _, ok := connectors.As[connectors.TestAccountFilterer](reader); !ok {
 		return false
 	}
 	for _, x := range analyticsync.ParseConfig(o.Integration.Config).Sites {
@@ -86,11 +86,11 @@ func (s *Server) analyticsSources(ctx context.Context, ws string, sel brandSel) 
 	list = integrationsFor(list, sel)
 	out := []analyticsSource{}
 	for _, i := range list {
-		c, ok := s.integrations.Registry.Get(i.Connector)
+		c, ok := s.integrations.ConnectorIn(ctx, i.WorkspaceID, i.Connector)
 		if !ok {
 			continue
 		}
-		r, ok := c.(connectors.AnalyticsReader)
+		r, ok := connectors.As[connectors.AnalyticsReader](c)
 		if !ok {
 			continue
 		}
@@ -179,8 +179,8 @@ func (s *Server) openAnalytics(w http.ResponseWriter, r *http.Request) (*connect
 	if !ok {
 		return nil, nil, false
 	}
-	c, _ := s.integrations.Registry.Get(i.Connector)
-	reader, isReader := c.(connectors.AnalyticsReader)
+	c, _ := s.integrations.ConnectorIn(r.Context(), i.WorkspaceID, i.Connector)
+	reader, isReader := connectors.As[connectors.AnalyticsReader](c)
 	if !isReader {
 		writeError(w, r, http.StatusBadRequest, "not_analytics", i.Name+" is not an analytics connection; GET /v1/brands/{brand}/analytics lists them")
 		return nil, nil, false
@@ -205,7 +205,7 @@ func (s *Server) analyticsFailed(w http.ResponseWriter, r *http.Request, o *conn
 }
 
 func cacheTTL(reader connectors.AnalyticsReader) time.Duration {
-	if c, ok := reader.(connectors.AnalyticsCacher); ok && c.CacheFor() > analyticsCacheFor {
+	if c, ok := connectors.As[connectors.AnalyticsCacher](reader); ok && c.CacheFor() > analyticsCacheFor {
 		return c.CacheFor()
 	}
 	return analyticsCacheFor
@@ -301,14 +301,14 @@ func (s *Server) updateAnalyticsSite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.FilterTestAccounts != nil {
-		if _, ok := reader.(connectors.TestAccountFilterer); !ok {
+		if _, ok := connectors.As[connectors.TestAccountFilterer](reader); !ok {
 			writeError(w, r, http.StatusBadRequest, "invalid_request", o.Name+" keeps no filters for internal and test users; PostHog does")
 			return
 		}
 	}
 	var events []string
 	if req.ConversionEvents != nil {
-		if _, ok := reader.(connectors.PageConversionReader); !ok {
+		if _, ok := connectors.As[connectors.PageConversionReader](reader); !ok {
 			writeError(w, r, http.StatusBadRequest, "invalid_request", o.Name+" cannot count conversions by landing page; PostHog can")
 			return
 		}
@@ -594,7 +594,7 @@ func (s *Server) analyticsFetch(ctx context.Context, o *connectors.Opened, reade
 	if !connectors.Supports(reader, q.Report) {
 		return out, connectors.NotSupported(o.Connector.Definition().Name, q.Report)
 	}
-	if n, ok := reader.(connectors.SearchNarrower); q.Narrowed() && (!ok || !n.NarrowsSearch()) {
+	if n, ok := connectors.As[connectors.SearchNarrower](reader); q.Narrowed() && (!ok || !n.NarrowsSearch()) {
 		return out, connectors.Errf(connectors.ErrInvalid, "%s can't narrow a report to one page or search query; Search Console and Bing Webmaster Tools can", o.Connector.Definition().Name)
 	}
 	site, err := s.resolveSite(ctx, o, reader, q.Site)
@@ -781,7 +781,7 @@ func (s *Server) analyticsSummary(w http.ResponseWriter, r *http.Request) {
 				fail(err.Error())
 				return
 			}
-			reader := o.Connector.(connectors.AnalyticsReader)
+			reader := connectors.Require[connectors.AnalyticsReader](o.Connector)
 			rq := q
 			if !connectors.Supports(reader, connectors.ReportTraffic) {
 				fail(o.Connector.Definition().Name + " has no traffic report")

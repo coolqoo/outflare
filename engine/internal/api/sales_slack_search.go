@@ -146,7 +146,7 @@ func (s *Server) searchSalesLeadSlack(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, out)
 		return
 	}
-	hits, err := o.Connector.(connectors.MessageSearcher).Search(r.Context(), s.integrations.Client, o.Creds, out.Query, slackSearchAsk)
+	hits, err := connectors.Require[connectors.MessageSearcher](o.Connector).Search(r.Context(), s.integrations.Client, o.Creds, out.Query, slackSearchAsk)
 	if err != nil {
 		code := slackSearchCode(err)
 		// Slack's own code says why ("not_allowed_token_type") without

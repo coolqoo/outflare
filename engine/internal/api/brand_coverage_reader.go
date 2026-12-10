@@ -75,7 +75,7 @@ func (s *Server) coverageReader(ctx context.Context, ws, brand, placement string
 	if err != nil {
 		return nil, err
 	}
-	reader, ok := opened.Connector.(connectors.PageFetcher)
+	reader, ok := connectors.As[connectors.PageFetcher](opened.Connector)
 	if !ok {
 		return nil, connectors.ErrNoCapable
 	}

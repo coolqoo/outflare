@@ -204,7 +204,7 @@ func (s *Sender) customerType(ctx context.Context, ws string, r rule, q queued) 
 // and the batch goes that way at once when the platform still takes it.
 // It returns the results, the transport taken and the feed's request id.
 func (s *Sender) deliver(ctx context.Context, ws string, o *connectors.Opened, r *rule, target connectors.ConversionTarget, convs []connectors.AdConversion) ([]connectors.ConversionResult, string, string, error) {
-	feeder, hasFeed := o.Connector.(connectors.FeedSender)
+	feeder, hasFeed := connectors.As[connectors.FeedSender](o.Connector)
 	if hasFeed && r.feed.Transport != connectors.TransportAdsAPI {
 		res, err := feeder.SendConversionsFeed(ctx, o.Client, o.Creds, r.acct, target, convs)
 		if err == nil {
@@ -221,7 +221,7 @@ func (s *Sender) deliver(ctx context.Context, ws string, o *connectors.Opened, r
 		track.Emit(ctx, track.Event{Name: "ad_feed.transport_changed", WorkspaceID: ws, ActorType: "system", Surface: "job", Outcome: track.Failure, ErrorCode: "connector_" + connectors.KindOf(err),
 			Props: map[string]any{"ad_account_id": r.accountID, "connector": r.connector, "transport": connectors.TransportAdsAPI, "reason": fr.Reason}})
 	}
-	sender, ok := o.Connector.(connectors.ConversionSender)
+	sender, ok := connectors.As[connectors.ConversionSender](o.Connector)
 	if !ok {
 		return nil, connectors.TransportAdsAPI, "", connectors.Errf(connectors.ErrInvalid, "%s cannot take conversions yet", o.Connector.Definition().Name)
 	}

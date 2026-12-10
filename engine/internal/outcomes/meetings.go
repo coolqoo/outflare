@@ -3,6 +3,7 @@ package outcomes
 import (
 	"context"
 	"errors"
+	"github.com/outflareai/outflare/engine/internal/connectors"
 	"strings"
 	"time"
 
@@ -28,48 +29,19 @@ const (
 )
 
 // Meeting is a meeting with a lead.
-type Meeting struct {
-	ID                string     `json:"id"`
-	SequenceID        *string    `json:"sequence_id"`
-	MissionID         *string    `json:"mission_id"`
-	LeadID            *string    `json:"lead_id"`
-	InboundID         *string    `json:"inbound_id"`
-	Source            string     `json:"source"`
-	IntegrationID     *string    `json:"integration_id"`
-	ExternalID        *string    `json:"external_id"`
-	Title             string     `json:"title"`
-	StartsAt          time.Time  `json:"starts_at"`
-	EndsAt            *time.Time `json:"ends_at"`
-	BookedAt          time.Time  `json:"booked_at"`
-	Status            string     `json:"status"`
-	AttendeeEmail     string     `json:"attendee_email"`
-	AttendeeName      string     `json:"attendee_name"`
-	OrganizerEmail    string     `json:"organizer_email"`
-	Attribution       string     `json:"attribution"`
-	AttributionPinned bool       `json:"attribution_pinned"`
-	Qualified         *bool      `json:"qualified"`
-	Notes             string     `json:"notes"`
-	CreatedBy         *string    `json:"created_by"`
-	CreatedAt         time.Time  `json:"created_at"`
-	UpdatedAt         time.Time  `json:"updated_at"`
-	// Joined for display.
-	LeadEmail    *string `json:"lead_email"`
-	SequenceName *string `json:"sequence_name"`
-	// The brand it belongs to.
-	BrandID *string `json:"brand_id"`
-}
+type Meeting = connectors.Meeting
 
 // ErrNotFound means no such row in the workspace.
 var ErrNotFound = errors.New("not found")
 
-const meetingCols = `m.id, m.sequence_id, m.mission_id, m.lead_id, m.inbound_id, m.source, m.integration_id, m.external_id,
+const meetingCols = `m.id, m.sequence_id, m.mission_id, m.lead_id, m.inbound_id, m.source, m.integration_id, COALESCE(m.connection_external_id,m.external_id),
 	m.title, m.starts_at, m.ends_at, m.booked_at, m.status, m.attendee_email, m.attendee_name, m.organizer_email,
 	m.attribution, m.attribution_pinned, m.qualified, m.notes, m.created_by, m.created_at, m.updated_at,
 	l.email, s.name, m.brand_id`
 
 const meetingFrom = ` FROM meetings m
-	LEFT JOIN leads l ON l.id = m.lead_id
-	LEFT JOIN sequences s ON s.id = m.sequence_id`
+	LEFT JOIN leads l ON l.id=m.lead_id AND l.workspace_id=m.workspace_id AND l.brand_id IS NOT DISTINCT FROM m.brand_id
+	LEFT JOIN sequences s ON s.id=m.sequence_id AND s.workspace_id=m.workspace_id AND s.brand_id IS NOT DISTINCT FROM m.brand_id`
 
 func scanMeeting(row pgx.Row) (Meeting, error) {
 	var m Meeting
@@ -335,36 +307,42 @@ func DeleteMeeting(ctx context.Context, tx pgx.Tx, ws, id string) error {
 }
 
 // SyncedMeeting is a meeting as a calendar, booking tool or CRM reports it.
-type SyncedMeeting struct {
-	ExternalID string
-	Title      string
-	StartsAt   time.Time
-	EndsAt     *time.Time
-	BookedAt   *time.Time
-	Canceled   bool
-	// Status reported by the source when it knows more than booked or
-	// canceled, e.g. a CRM meeting outcome: held or no_show.
-	Status         string
-	OrganizerEmail string
-	// Every attendee, including the workspace's own people.
-	Attendees []Attendee
-	// LeadID when the source already resolved a lead (e.g. a CRM contact).
-	LeadID *string
-	// Private: the calendar marks the event private or confidential.
-	Private bool
-}
+type SyncedMeeting = connectors.SyncedMeeting
 
 // Attendee is one invitee.
-type Attendee struct {
-	Email string
-	Name  string
-}
+type Attendee = connectors.Attendee
 
 // UpsertSynced records a synced meeting. It returns false without storing
 // anything when no attendee is tied to outreach: the rest of a calendar is
 // never copied. A meeting already stored keeps its pinned attribution and
 // any status a person set (held, no_show), unless the source canceled it.
 func UpsertSynced(ctx context.Context, tx pgx.Tx, ws, source, integrationID string, sm SyncedMeeting, ownDomains []string) (bool, error) {
+	if integrationID != "" && sm.ExternalID != "" {
+		var linked string
+		var allowed bool
+		err := tx.QueryRow(ctx, `SELECT m.id, COALESCE(integration_serves_assigned_brand(i,m.brand_id), false)
+			FROM outcome_links k JOIN integrations i ON i.workspace_id=k.workspace_id AND i.id=k.integration_id
+			JOIN meetings m ON m.workspace_id=k.workspace_id AND m.id=k.local_id
+			WHERE k.workspace_id=$1 AND k.integration_id=$2 AND k.kind='meeting' AND k.external_id=$3
+			LIMIT 1 FOR UPDATE OF m`, ws, integrationID, sm.ExternalID).Scan(&linked, &allowed)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return false, err
+		}
+		if linked != "" {
+			// Read back a meeting that Outflare already pushed. Preserve the
+			// authored meeting and accept the CRM's attendance outcome.
+			status := sm.Status
+			if sm.Canceled {
+				status = MeetingCanceled
+			}
+			if !allowed || (status != MeetingHeld && status != MeetingNoShow && status != MeetingCanceled) {
+				return false, nil
+			}
+			tag, err := tx.Exec(ctx, `UPDATE meetings SET status=$3,updated_at=now()
+				WHERE workspace_id=$1 AND id=$2 AND status='booked'`, ws, linked, status)
+			return tag.RowsAffected() != 0, err
+		}
+	}
 	emails := make([]string, 0, len(sm.Attendees))
 	names := map[string]string{}
 	for _, a := range sm.Attendees {
@@ -379,35 +357,42 @@ func UpsertSynced(ctx context.Context, tx pgx.Tx, ws, source, integrationID stri
 	if sm.BookedAt != nil {
 		booked = *sm.BookedAt
 	}
-	var m Match
-	if sm.LeadID != nil {
-		m, err = AttributeLead(ctx, tx, ws, *sm.LeadID, booked)
-	} else {
-		m, err = Attribute(ctx, tx, ws, ext, booked)
-	}
-	if err != nil {
+	existing, brand, allowed, err := syncedOutcome(ctx, tx, "meetings", ws, source, integrationID, sm.ExternalID)
+	if err != nil || !allowed {
 		return false, err
 	}
-	var existing string
-	err = tx.QueryRow(ctx, `SELECT id FROM meetings WHERE workspace_id = $1 AND source = $2 AND external_id = $3`,
-		ws, source, sm.ExternalID).Scan(&existing)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return false, err
-	}
+	legacyID, connectionID := syncedExternalIDs(source, integrationID, sm.ExternalID)
 	if sm.StartsAt.IsZero() {
 		// A deletion notice without the event: cancel a stored meeting.
 		if existing == "" || !sm.Canceled {
 			return false, nil
 		}
-		_, err = tx.Exec(ctx, `UPDATE meetings SET status = 'canceled', updated_at = now() WHERE id = $1`, existing)
+		_, err = tx.Exec(ctx, `UPDATE meetings SET status='canceled', external_id=$3, connection_external_id=$4, updated_at=now()
+			WHERE workspace_id=$1 AND id=$2`, ws, existing, legacyID, connectionID)
 		return err == nil, err
+	}
+	m := Match{Attribution: AttrNone}
+	if sm.LeadID != nil {
+		m, err = syncedLead(ctx, tx, ws, *sm.LeadID, integrationID, booked)
+	}
+	if err == nil && m.Attribution == AttrNone {
+		m, err = attribute(ctx, tx, ws, ext, booked, integrationID)
+	}
+	if err == nil && brand != nil {
+		err = inBrand(ctx, tx, *brand, &m)
+	}
+	if err != nil {
+		return false, err
 	}
 	if m.Attribution == AttrNone && existing == "" {
 		return false, nil
 	}
 	attendee := ""
 	if m.LeadID != nil {
-		_ = tx.QueryRow(ctx, `SELECT lower(email) FROM leads WHERE id = $1`, *m.LeadID).Scan(&attendee)
+		err := tx.QueryRow(ctx, `SELECT lower(email) FROM leads WHERE workspace_id=$1 AND id=$2`, ws, *m.LeadID).Scan(&attendee)
+		if err != nil {
+			return false, err
+		}
 	}
 	if attendee == "" && len(ext) > 0 {
 		attendee = ext[0]
@@ -432,7 +417,7 @@ func UpsertSynced(ctx context.Context, tx pgx.Tx, ws, source, integrationID stri
 		}
 		if dup != "" {
 			if status == MeetingHeld || status == MeetingNoShow {
-				_, err = tx.Exec(ctx, `UPDATE meetings SET status = $2, updated_at = now() WHERE id = $1 AND status = 'booked'`, dup, status)
+				_, err = tx.Exec(ctx, `UPDATE meetings SET status = $2, updated_at = now() WHERE workspace_id=$3 AND id = $1 AND status = 'booked'`, dup, status, ws)
 			}
 			return false, err
 		}
@@ -440,11 +425,11 @@ func UpsertSynced(ctx context.Context, tx pgx.Tx, ws, source, integrationID stri
 	if existing == "" {
 		_, err = tx.Exec(ctx, `
 			INSERT INTO meetings (workspace_id, sequence_id, lead_id, inbound_id, source, integration_id, external_id,
-				title, starts_at, ends_at, booked_at, status, attendee_email, attendee_name, organizer_email, attribution)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
-			ws, m.SequenceID, m.LeadID, m.InboundID, source, ptr(integrationID), sm.ExternalID,
+				title, starts_at, ends_at, booked_at, status, attendee_email, attendee_name, organizer_email, attribution, connection_external_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
+			ws, m.SequenceID, m.LeadID, m.InboundID, source, ptr(integrationID), legacyID,
 			truncate(sm.Title, 500), sm.StartsAt, sm.EndsAt, booked, status, attendee, truncate(names[attendee], 200),
-			strings.ToLower(sm.OrganizerEmail), m.Attribution)
+			strings.ToLower(sm.OrganizerEmail), m.Attribution, connectionID)
 		return err == nil, err
 	}
 	reported := "" // a status the source knows better than booked
@@ -461,10 +446,10 @@ func UpsertSynced(ctx context.Context, tx pgx.Tx, ws, source, integrationID stri
 			sequence_id = CASE WHEN attribution_pinned THEN sequence_id ELSE COALESCE($9, sequence_id) END,
 			inbound_id = COALESCE(inbound_id, $10),
 			attribution = CASE WHEN attribution_pinned OR $11 = 'none' THEN attribution ELSE $11 END,
-			updated_at = now()
+			external_id=$13, connection_external_id=$14, updated_at=now()
 		WHERE workspace_id = $1 AND id = $2`,
 		ws, existing, truncate(sm.Title, 500), sm.StartsAt, sm.EndsAt, sm.Canceled, strings.ToLower(sm.OrganizerEmail),
-		m.LeadID, m.SequenceID, m.InboundID, m.Attribution, reported)
+		m.LeadID, m.SequenceID, m.InboundID, m.Attribution, reported, legacyID, connectionID)
 	return err == nil, err
 }
 

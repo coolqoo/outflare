@@ -104,12 +104,12 @@ func (s *Service) log() *slog.Logger {
 var ErrNotVendor = errors.New("this integration is not a mailbox supplier")
 
 // IsVendor reports whether a connector id is a mailbox supplier.
-func (s *Service) IsVendor(connector string) bool {
-	c, ok := s.Store.Registry.Get(connector)
+func (s *Service) IsVendor(ctx context.Context, ws, connector string) bool {
+	c, ok := s.Store.ConnectorIn(ctx, ws, connector)
 	if !ok {
 		return false
 	}
-	_, ok = c.(connectors.MailboxVendor)
+	_, ok = connectors.As[connectors.MailboxVendor](c)
 	return ok
 }
 
@@ -126,7 +126,7 @@ func (s *Service) Ensure(ctx context.Context, tx pgx.Tx, ws, integrationID strin
 	if err != nil {
 		return false, err
 	}
-	if !s.IsVendor(connector) {
+	if !s.IsVendor(ctx, ws, connector) {
 		return false, ErrNotVendor
 	}
 	tag, err := tx.Exec(ctx, `INSERT INTO vendor_syncs (integration_id, workspace_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, integrationID, ws)
@@ -175,7 +175,7 @@ func (s *Service) open(ctx context.Context, ws, id string) (*connectors.Opened, 
 	if err != nil {
 		return nil, nil, err
 	}
-	v, ok := o.Connector.(connectors.MailboxVendor)
+	v, ok := connectors.As[connectors.MailboxVendor](o.Connector)
 	if !ok {
 		return nil, nil, ErrNotVendor
 	}
@@ -548,7 +548,7 @@ func (s *Service) importJob(ctx context.Context, job jobs.Job) error {
 	if err != nil {
 		return err
 	}
-	_, canAppPassword := v.(connectors.AppPasswordVendor)
+	_, canAppPassword := connectors.As[connectors.AppPasswordVendor](v)
 	needAppPasswords := false
 	for _, m := range batch {
 		if m.Status != connectors.VendorActive && m.Status != connectors.VendorCancelling {

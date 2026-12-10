@@ -244,10 +244,9 @@ var errNoSocialConnection = errors.New("no social connection")
 func (s *Server) syncSocialAccounts(w http.ResponseWriter, r *http.Request) {
 	a := accessFrom(r.Context())
 	ctx := r.Context()
-	ids, _ := s.socialMetricsConnectors()
 	n := 0
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT id::text FROM integrations WHERE workspace_id = $1 AND connector = ANY($2) AND status = 'connected'`, a.WorkspaceID, ids)
+		rows, err := tx.Query(ctx, socialSyncConnections+` SELECT id::text FROM social_connections WHERE workspace_id = $5`, append(s.socialSyncArgs(), a.WorkspaceID)...)
 		if err != nil {
 			return err
 		}

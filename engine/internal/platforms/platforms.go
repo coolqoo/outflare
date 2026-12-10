@@ -58,7 +58,7 @@ func (s *Service) Register(q *jobs.Queue) {
 	q.Handle(JobWarmup, s.warmupJob)
 	// A newly connected sequencer is read straight away.
 	s.Store.OnConnect = append(s.Store.OnConnect, func(ctx context.Context, tx pgx.Tx, i connectors.Integration) error {
-		if !s.observes(i.Connector) {
+		if !s.observes(ctx, i.WorkspaceID, i.Connector) {
 			return nil
 		}
 		return RequestSync(ctx, tx, i.WorkspaceID, i.ID, 0)
@@ -82,12 +82,12 @@ func RequestSync(ctx context.Context, q jobs.Querier, ws, integrationID string, 
 	return err
 }
 
-func (s *Service) observes(connector string) bool {
-	c, ok := s.Store.Registry.Get(connector)
+func (s *Service) observes(ctx context.Context, ws, connector string) bool {
+	c, ok := s.Store.ConnectorIn(ctx, ws, connector)
 	if !ok {
 		return false
 	}
-	_, ok = c.(connectors.Observer)
+	_, ok = connectors.As[connectors.Observer](c)
 	return ok
 }
 
@@ -125,7 +125,7 @@ func (s *Service) queueDue(ctx context.Context) error {
 		return err
 	}
 	for _, d := range list {
-		if s.observes(d.connector) {
+		if s.observes(ctx, d.ws, d.connector) {
 			if err := RequestSync(ctx, s.Pool, d.ws, d.id, 0); err != nil {
 				return err
 			}
@@ -192,7 +192,7 @@ func (s *Service) SyncLinking(ctx context.Context, ws, integrationID string, lin
 	if err != nil {
 		return res, err
 	}
-	obs, ok := op.Connector.(connectors.Observer)
+	obs, ok := connectors.As[connectors.Observer](op.Connector)
 	if !ok {
 		return res, ErrNotPlatform
 	}
@@ -201,7 +201,7 @@ func (s *Service) SyncLinking(ctx context.Context, ws, integrationID string, lin
 		ON CONFLICT (integration_id) DO UPDATE SET attempted_at = $3`, integrationID, ws, s.now()); err != nil {
 		return res, err
 	}
-	_, controls := op.Connector.(connectors.Controller)
+	_, controls := connectors.As[connectors.Controller](op.Connector)
 	control := links.ReadOnly
 	if controls {
 		control = links.Full
@@ -293,7 +293,7 @@ func (s *Service) SyncLinking(ctx context.Context, ws, integrationID string, lin
 			// Warm-up already running here, on a mailbox Outflare isn't
 			// warming up, is taken as this platform's: Outflare shows it
 			// and leaves the mailbox out of its own warm-up.
-			if _, warms := op.Connector.(connectors.WarmupController); warms && m.WarmupEnabled {
+			if _, warms := connectors.As[connectors.WarmupController](op.Connector); warms && m.WarmupEnabled {
 				var adopted bool
 				if err := tx.QueryRow(ctx, `
 					UPDATE mailboxes SET warmup_enabled = true, warmup_integration_id = $2, warmup_started_at = COALESCE(warmup_started_at, $3), updated_at = $3
@@ -519,7 +519,7 @@ func (s *Service) Apply(ctx context.Context, p allocation.PlatformOp) error {
 	if err != nil {
 		return err
 	}
-	ctl, ok := op.Connector.(connectors.Controller)
+	ctl, ok := connectors.As[connectors.Controller](op.Connector)
 	if !ok {
 		return s.refused(ctx, p, seqID, op.Integration.Name+" cannot be told which mailboxes a campaign uses.")
 	}

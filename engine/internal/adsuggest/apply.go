@@ -426,13 +426,13 @@ func (r *Runner) ApplyFindingChange(ctx context.Context, ws, changeID string, la
 	var mirror func(tx pgx.Tx) error
 	switch kind {
 	case ChangeNegativeRemove:
-		k, ok := o.Connector.(connectors.AdKeywordEditor)
+		k, ok := connectors.As[connectors.AdKeywordEditor](o.Connector)
 		if !ok {
 			return invalid("remove negative keywords")
 		}
 		err = k.RemoveNegativeKeyword(ctx, o.Client, o.Creds, acct, campaignExternal, want.AdGroupID, want.Keyword, want.MatchType)
 	case ChangeKeywordPause, ChangeKeywordResume:
-		k, ok := o.Connector.(connectors.AdKeywordEditor)
+		k, ok := connectors.As[connectors.AdKeywordEditor](o.Connector)
 		if !ok {
 			return invalid("pause or resume keywords")
 		}
@@ -444,7 +444,7 @@ func (r *Runner) ApplyFindingChange(ctx context.Context, ws, changeID string, la
 			return err
 		}
 	case ChangeAdPause, ChangeAdResume:
-		m, ok := o.Connector.(connectors.AdStatusManager)
+		m, ok := connectors.As[connectors.AdStatusManager](o.Connector)
 		if !ok {
 			return invalid("pause or resume ads")
 		}
@@ -455,7 +455,7 @@ func (r *Runner) ApplyFindingChange(ctx context.Context, ws, changeID string, la
 			return err
 		}
 	case ChangeAdGroupPause, ChangeAdGroupResume:
-		m, ok := o.Connector.(connectors.AdGroupManager)
+		m, ok := connectors.As[connectors.AdGroupManager](o.Connector)
 		if !ok {
 			return invalid("pause or resume ad groups")
 		}
@@ -466,7 +466,7 @@ func (r *Runner) ApplyFindingChange(ctx context.Context, ws, changeID string, la
 			return err
 		}
 	case ChangeAdGroupBudget:
-		m, ok := o.Connector.(connectors.AdGroupBudgetManager)
+		m, ok := connectors.As[connectors.AdGroupBudgetManager](o.Connector)
 		if !ok {
 			return invalid("set an ad group's budget")
 		}
@@ -480,7 +480,7 @@ func (r *Runner) ApplyFindingChange(ctx context.Context, ws, changeID string, la
 			return err
 		}
 	case ChangeTarget:
-		m, ok := o.Connector.(connectors.AdTargetManager)
+		m, ok := connectors.As[connectors.AdTargetManager](o.Connector)
 		if !ok {
 			return invalid("move targets")
 		}
@@ -505,7 +505,7 @@ func (r *Runner) ApplyFindingChange(ctx context.Context, ws, changeID string, la
 		var read func() (connectors.AdBid, error)
 		var set func() error
 		if unit {
-			m, ok := o.Connector.(connectors.AdUnitBidManager)
+			m, ok := connectors.As[connectors.AdUnitBidManager](o.Connector)
 			if !ok {
 				return invalid("set ad group or keyword bids")
 			}
@@ -516,7 +516,7 @@ func (r *Runner) ApplyFindingChange(ctx context.Context, ws, changeID string, la
 				return m.SetUnitBid(ctx, o.Client, o.Creds, acct, want.AdGroupID, want.KeywordID, want.Bid.Micros)
 			}
 		} else {
-			m, ok := o.Connector.(connectors.AdBidManager)
+			m, ok := connectors.As[connectors.AdBidManager](o.Connector)
 			if !ok {
 				return invalid("set bids")
 			}
@@ -548,7 +548,7 @@ func (r *Runner) ApplyFindingChange(ctx context.Context, ws, changeID string, la
 		}
 		err = set()
 	case ChangeExclusionAdd, ChangeExclusionRemove:
-		m, ok := o.Connector.(connectors.AdExclusionManager)
+		m, ok := connectors.As[connectors.AdExclusionManager](o.Connector)
 		if !ok {
 			return invalid("exclude")
 		}

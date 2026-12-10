@@ -323,7 +323,7 @@ func (s *Server) readRedditItem(ctx context.Context, ws, brand, fullname string)
 	var body []byte
 	if s.integrations != nil && base == "https://www.reddit.com" {
 		if o, err := s.integrations.OpenCapable(ctx, s.pool, ws, brand, connectors.CapCrawlFetch); err == nil {
-			if f, ok := o.Connector.(connectors.PageFetcher); ok {
+			if f, ok := connectors.As[connectors.PageFetcher](o.Connector); ok {
 				page, err := f.FetchPage(ctx, o.Client, o.Creds, u, false)
 				if err == nil && page.Status == http.StatusOK {
 					body = []byte(page.HTML)

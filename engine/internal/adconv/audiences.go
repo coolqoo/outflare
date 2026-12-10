@@ -55,10 +55,17 @@ func EnqueueAudience(ctx context.Context, q jobs.Querier, ws, destinationID, key
 // queueAudiences asks for a sync of every destination that is due.
 func (s *Sender) queueAudiences(ctx context.Context) error {
 	rows, err := s.Pool.Query(ctx, `SELECT d.id, d.workspace_id FROM ad_audience_destinations d
-		JOIN ad_audiences a ON a.id = d.audience_id
-		JOIN ad_accounts c ON c.id = d.ad_account_id
+		JOIN ad_audiences a ON a.id = d.audience_id AND a.workspace_id = d.workspace_id
+		JOIN ad_accounts c ON c.id = d.ad_account_id AND c.workspace_id = d.workspace_id
 		WHERE a.enabled AND a.list_id IS NOT NULL AND c.status = 'active'
-		  AND (d.synced_at IS NULL OR d.synced_at < now() - $1::interval)`, fmt.Sprintf("%d seconds", int(audienceEvery.Seconds())))
+		  AND (d.synced_at IS NULL OR d.synced_at < now() - $1::interval)
+		  AND (NOT starts_with(c.connector, 'plugin_') OR EXISTS (
+			SELECT 1 FROM integrations i
+			JOIN connector_plugins pi ON pi.workspace_id = i.workspace_id AND pi.connector = i.connector AND pi.status = 'enabled'
+			JOIN connector_plugin_packages pp ON pp.workspace_id = pi.workspace_id AND pp.digest = pi.digest
+			WHERE i.id = c.integration_id AND i.workspace_id = d.workspace_id AND i.connector = c.connector AND i.status = 'connected'
+			  AND pp.metadata->'interfaces' ?| $2 AND pp.metadata->'capabilities' ? 'ads.audiences'
+		  ))`, fmt.Sprintf("%d seconds", int(audienceEvery.Seconds())), connectors.PluginImplementers("AudienceCreator"))
 	if err != nil {
 		return err
 	}
@@ -103,6 +110,8 @@ func (s *Sender) audienceJob(ctx context.Context, job jobs.Job) error {
 		return nil
 	case errors.Is(err, connectors.ErrNotFound):
 		return nil
+	case errors.Is(err, connectors.ErrPluginPaused):
+		return err
 	case errors.As(err, &db):
 		track.Fail(ctx, s.Log, ev, "internal", err)
 		return err
@@ -184,14 +193,16 @@ func (s *Sender) SyncAudience(ctx context.Context, ws, destinationID string) (Au
 			WHERE d.workspace_id = $1 AND d.id = $2`, ws, destinationID, s.now(), msg, trim(requestID, 200), res.Skipped, sz)
 	}
 	fail := func(err error) (AudienceResult, error) {
-		finish("", nil, err)
+		if !errors.Is(err, connectors.ErrPluginPaused) {
+			finish("", nil, err)
+		}
 		return res, err
 	}
 	o, err := s.Store.Open(ctx, s.Pool, ws, integrationID)
 	if err != nil {
 		return fail(err)
 	}
-	feeder, ok := o.Connector.(connectors.AudienceCreator)
+	feeder, ok := connectors.As[connectors.AudienceCreator](o.Connector)
 	if !ok || !o.Connector.Definition().Has(connectors.CapAdsAudiences) {
 		return fail(connectors.Errf(connectors.ErrInvalid, "%s cannot fill audiences from here", o.Connector.Definition().Name))
 	}
@@ -299,7 +310,7 @@ func (s *Sender) SyncAudience(ctx context.Context, ws, destinationID string) (Au
 	// The network's own count is nice to have: a failure to read it never
 	// fails the sync.
 	var size *connectors.AudienceSize
-	if sizer, ok := o.Connector.(connectors.AudienceSizer); ok && !res.Created {
+	if sizer, ok := connectors.As[connectors.AudienceSizer](o.Connector); ok && !res.Created {
 		if sz, err := sizer.AudienceSize(ctx, o.Client, o.Creds, acct, externalID); err == nil {
 			size = &sz
 		}

@@ -374,11 +374,17 @@ func sleep(ctx context.Context, d time.Duration) {
 
 func (q *Queue) claim(ctx context.Context, limit int) ([]Job, error) {
 	rows, err := q.pool.Query(ctx, `
-		UPDATE jobs SET status = 'running', attempts = attempts + 1,
+		UPDATE jobs SET status = 'running', attempts = attempts + 1, paused_connector = NULL, paused_connector_digest = NULL,
 			locked_by = $2, locked_at = now(), updated_at = now()
 		WHERE id IN (
 			SELECT id FROM jobs
 			WHERE status = 'queued' AND run_at <= now()
+			  AND (paused_connector IS NULL OR EXISTS (
+			      SELECT 1 FROM connector_plugins p
+			      WHERE p.workspace_id = jobs.workspace_id AND p.connector = jobs.paused_connector
+			        AND p.status = 'enabled'
+                AND (jobs.paused_connector_digest IS NULL OR p.digest = jobs.paused_connector_digest)
+			  ))
 			  AND (cardinality($3::text[]) = 0 OR kind = ANY($3))
 			  AND NOT (kind = ANY($4))
 			  AND kind = ANY($5)
@@ -490,6 +496,28 @@ func (q *Queue) execute(ctx context.Context, job Job) {
 			job.ID, job.Attempt)
 		if uerr != nil {
 			log.Error("requeue interrupted job", "err", uerr)
+		}
+		return
+	}
+
+	var paused interface{ PausedConnector() string }
+	if job.WorkspaceID != nil && errors.As(err, &paused) {
+		ev.Name, ev.Outcome, ev.ErrorCode = "job.paused", track.Failure, "connector_paused"
+		done(metrics.JobInterrupted)
+		track.Emit(fctx, ev)
+		log.Info("job paused while connector is unavailable")
+		var version interface{ PausedConnectorDigest() string }
+		var digest *string
+		if errors.As(err, &version) {
+			d := version.PausedConnectorDigest()
+			digest = &d
+		}
+		_, updateErr := q.pool.Exec(fctx, `UPDATE jobs SET status='queued', attempts=attempts-1,
+			paused_connector=$3, paused_connector_digest=$5, locked_by=NULL, locked_at=NULL, last_error=NULL,
+			run_at=now()+interval '1 second', updated_at=now()
+			WHERE id=$1 AND workspace_id=$4 AND `+ownLease, job.ID, job.Attempt, paused.PausedConnector(), *job.WorkspaceID, digest)
+		if updateErr != nil {
+			log.Error("pause connector job", "err", updateErr)
 		}
 		return
 	}

@@ -172,7 +172,7 @@ func (s *Server) adCreatorFor(w http.ResponseWriter, r *http.Request, ws, integr
 		s.connectorFailed(w, r, err)
 		return nil, false
 	}
-	cr, ok := o.Connector.(connectors.AdCreator)
+	cr, ok := connectors.As[connectors.AdCreator](o.Connector)
 	if !ok {
 		writeError(w, r, http.StatusUnprocessableEntity, "connector_invalid", o.Connector.Definition().Name+" ads can't be made here yet")
 		return nil, false

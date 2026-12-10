@@ -70,7 +70,7 @@ var socialMaxLengths = map[string]int{"x": 280, "linkedin": 3000}
 func (s *Server) socialMaxLength(channel string) int {
 	if s.integrations != nil {
 		if c, ok := s.integrations.Registry.Get(channel); ok {
-			if p, ok := c.(connectors.SocialPublisher); ok {
+			if p, ok := connectors.As[connectors.SocialPublisher](c); ok {
 				return p.MaxLength()
 			}
 		}
@@ -595,7 +595,7 @@ func (s *Server) canPublishFrom(ctx context.Context, ws string, acct *socialAcco
 	if err != nil || status != "connected" || s.integrations == nil {
 		return false, err
 	}
-	c, ok := s.integrations.Registry.Get(connector)
+	c, ok := s.integrations.ConnectorIn(ctx, ws, connector)
 	return ok && c.Definition().Has(connectors.CapSocialPublish), nil
 }
 

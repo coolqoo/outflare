@@ -138,7 +138,7 @@ func (s *Syncer) RunTestStep(ctx context.Context, ws, id, step string, last bool
 	var tester connectors.AdTester
 	if err == nil {
 		var ok bool
-		if tester, ok = o.Connector.(connectors.AdTester); !ok {
+		if tester, ok = connectors.As[connectors.AdTester](o.Connector); !ok {
 			err = connectors.Errf(connectors.ErrInvalid, "%s can't run tests", o.Connector.Definition().Name)
 		}
 	} else if errors.Is(err, connectors.ErrNotFound) {

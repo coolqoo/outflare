@@ -3,6 +3,7 @@ package outcomes
 import (
 	"context"
 	"errors"
+	"github.com/outflareai/outflare/engine/internal/connectors"
 	"strings"
 	"time"
 
@@ -43,7 +44,7 @@ type Deal struct {
 	BrandID *string `json:"brand_id"`
 }
 
-const dealCols = `d.id, d.sequence_id, d.mission_id, d.lead_id, d.meeting_id, d.source, d.integration_id, d.external_id,
+const dealCols = `d.id, d.sequence_id, d.mission_id, d.lead_id, d.meeting_id, d.source, d.integration_id, COALESCE(d.connection_external_id,d.external_id),
 	d.name, d.stage, d.state, d.amount_cents, d.currency, d.opened_at, d.closed_at, d.attribution, d.attribution_pinned,
 	d.created_at, d.updated_at, l.email, s.name, d.brand_id`
 
@@ -255,7 +256,7 @@ func UpdateDeal(ctx context.Context, tx pgx.Tx, ws, id string, p DealPatch) (Dea
 		return cur, err
 	}
 	crmOwned := p.Name != nil || p.Stage != nil || p.State != nil || p.AmountCents != nil || p.Currency != nil || p.ClosedAt != nil
-	if crmOwned && cur.Source != "manual" && cur.Source != SourceAPI {
+	if crmOwned && cur.Source != "manual" && (cur.Source != SourceAPI || cur.IntegrationID != nil) {
 		return cur, invalid("this deal is synced from %s; change its name, stage or amount there", cur.Source)
 	}
 	if p.Name != nil {
@@ -329,18 +330,7 @@ func DeleteDeal(ctx context.Context, tx pgx.Tx, ws, id string) error {
 }
 
 // SyncedDeal is a deal as the CRM reports it.
-type SyncedDeal struct {
-	ExternalID  string
-	Name        string
-	Stage       string
-	State       string
-	AmountCents *int64
-	Currency    string
-	OpenedAt    time.Time
-	ClosedAt    *time.Time
-	// Emails of the deal's contacts, matched to leads.
-	ContactEmails []string
-}
+type SyncedDeal = connectors.SyncedDeal
 
 // UpsertSyncedDeal records a CRM deal. Deals with no contact tied to
 // outreach are skipped unless already stored.
@@ -355,14 +345,16 @@ func UpsertSyncedDeal(ctx context.Context, tx pgx.Tx, ws, source, integrationID 
 	for _, e := range sd.ContactEmails {
 		emails = append(emails, strings.ToLower(strings.TrimSpace(e)))
 	}
-	m, err := Attribute(ctx, tx, ws, emails, sd.OpenedAt)
-	if err != nil {
+	existing, brand, allowed, err := syncedOutcome(ctx, tx, "deals", ws, source, integrationID, sd.ExternalID)
+	if err != nil || !allowed {
 		return false, err
 	}
-	var existing string
-	err = tx.QueryRow(ctx, `SELECT id FROM deals WHERE workspace_id = $1 AND source = $2 AND external_id = $3`,
-		ws, source, sd.ExternalID).Scan(&existing)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	legacyID, connectionID := syncedExternalIDs(source, integrationID, sd.ExternalID)
+	m, err := attribute(ctx, tx, ws, emails, sd.OpenedAt, integrationID)
+	if err == nil && brand != nil {
+		err = inBrand(ctx, tx, *brand, &m)
+	}
+	if err != nil {
 		return false, err
 	}
 	if m.Attribution == AttrNone && existing == "" {
@@ -378,10 +370,10 @@ func UpsertSyncedDeal(ctx context.Context, tx pgx.Tx, ws, source, integrationID 
 	if existing == "" {
 		_, err = tx.Exec(ctx, `
 			INSERT INTO deals (workspace_id, sequence_id, lead_id, meeting_id, source, integration_id, external_id,
-				name, stage, state, amount_cents, currency, opened_at, closed_at, attribution)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
-			ws, m.SequenceID, m.LeadID, meeting, source, ptr(integrationID), sd.ExternalID,
-			truncate(sd.Name, 300), truncate(sd.Stage, 200), sd.State, sd.AmountCents, sd.Currency, sd.OpenedAt, sd.ClosedAt, m.Attribution)
+				name, stage, state, amount_cents, currency, opened_at, closed_at, attribution, connection_external_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+			ws, m.SequenceID, m.LeadID, meeting, source, ptr(integrationID), legacyID,
+			truncate(sd.Name, 300), truncate(sd.Stage, 200), sd.State, sd.AmountCents, sd.Currency, sd.OpenedAt, sd.ClosedAt, m.Attribution, connectionID)
 		return err == nil, err
 	}
 	_, err = tx.Exec(ctx, `
@@ -390,9 +382,9 @@ func UpsertSyncedDeal(ctx context.Context, tx pgx.Tx, ws, source, integrationID 
 			sequence_id = CASE WHEN attribution_pinned THEN sequence_id ELSE COALESCE($11, sequence_id) END,
 			meeting_id = COALESCE(meeting_id, $12),
 			attribution = CASE WHEN attribution_pinned OR $13 = 'none' THEN attribution ELSE $13 END,
-			updated_at = now()
+			external_id=$14, connection_external_id=$15, updated_at=now()
 		WHERE workspace_id = $1 AND id = $2`,
 		ws, existing, truncate(sd.Name, 300), truncate(sd.Stage, 200), sd.State, sd.AmountCents, sd.Currency, sd.OpenedAt, sd.ClosedAt,
-		m.LeadID, m.SequenceID, meeting, m.Attribution)
+		m.LeadID, m.SequenceID, meeting, m.Attribution, legacyID, connectionID)
 	return err == nil, err
 }

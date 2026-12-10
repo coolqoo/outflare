@@ -25,7 +25,7 @@ const (
 // inbox. A failed read is an event and a log line; it never fails the
 // mailbox sync around it.
 func (s *Service) syncReplies(ctx context.Context, ws string, op *connectors.Opened) int {
-	src, ok := op.Connector.(connectors.ReplySource)
+	src, ok := connectors.As[connectors.ReplySource](op.Connector)
 	if !ok {
 		return 0
 	}

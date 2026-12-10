@@ -171,12 +171,18 @@ func (s *Syncer) now() time.Time {
 	return time.Now()
 }
 
-// Connectors lists the ad connectors this build has.
+// EnabledPluginJoin joins an integration aliased as i to the metadata of
+// its workspace's currently enabled plugin version.
+const EnabledPluginJoin = `
+	LEFT JOIN connector_plugins pi ON pi.workspace_id = i.workspace_id AND pi.connector = i.connector AND pi.status = 'enabled'
+	LEFT JOIN connector_plugin_packages pp ON pp.workspace_id = pi.workspace_id AND pp.digest = pi.digest`
+
+// Connectors lists the built-in ad connectors.
 func Connectors(r *connectors.Registry) []string {
 	var out []string
 	for _, d := range r.All() {
 		if c, ok := r.Get(d.ID); ok && d.Status == connectors.Available {
-			if _, ok := c.(connectors.AdsReader); ok {
+			if _, ok := connectors.As[connectors.AdsReader](c); ok {
 				out = append(out, d.ID)
 			}
 		}
@@ -215,9 +221,9 @@ func (s *Syncer) QueueDue(ctx context.Context) error {
 	ids := Connectors(s.Store.Registry)
 	rows, err := s.Pool.Query(ctx, `
 		SELECT i.id, i.workspace_id, i.connector, i.created_at, COALESCE(a.failures, 0), a.last_run_at, a.last_ok_at FROM integrations i
-		LEFT JOIN ad_syncs a ON a.integration_id = i.id
-		WHERE i.connector = ANY($1) AND i.status = 'connected'
-		  AND NOT COALESCE((i.config->>'sync_paused')::boolean, false)`, ids)
+		LEFT JOIN ad_syncs a ON a.integration_id = i.id AND a.workspace_id = i.workspace_id`+EnabledPluginJoin+`
+		WHERE (i.connector = ANY($1) OR pp.metadata->'interfaces' ?| $2) AND i.status = 'connected'
+		  AND NOT COALESCE((i.config->>'sync_paused')::boolean, false)`, ids, connectors.PluginImplementers("AdsReader"))
 	if err != nil {
 		return err
 	}
@@ -241,6 +247,8 @@ func (s *Syncer) QueueDue(ctx context.Context) error {
 		return err
 	}
 	now := s.now()
+	// Report third-party lag together to keep the metric labels bounded.
+	const pluginMetricLabel = "plugin"
 	overdue, oldest := map[string]int{}, map[string]float64{}
 	// One answer per workspace a pass: the extension's may read a plan.
 	every := map[string]time.Duration{}
@@ -257,10 +265,14 @@ func (s *Syncer) QueueDue(ctx context.Context) error {
 			since = *c.lastOK
 		}
 		age := now.Sub(since)
-		if age > overdueAfter(interval) {
-			overdue[c.connector]++
+		label := c.connector
+		if strings.HasPrefix(label, "plugin_") {
+			label = pluginMetricLabel
 		}
-		oldest[c.connector] = max(oldest[c.connector], age.Seconds())
+		if age > overdueAfter(interval) {
+			overdue[label]++
+		}
+		oldest[label] = max(oldest[label], age.Seconds())
 
 		// Due after the interval, or sooner while its last runs failed
 		// (retry.After), so a failed sync is tried again soon.
@@ -277,7 +289,7 @@ func (s *Syncer) QueueDue(ctx context.Context) error {
 			return err
 		}
 	}
-	metrics.AdSyncLag(ids, overdue, oldest)
+	metrics.AdSyncLag(append(ids, pluginMetricLabel), overdue, oldest)
 	return nil
 }
 
@@ -299,6 +311,9 @@ func (s *Syncer) job(ctx context.Context, job jobs.Job) error {
 	res, err := s.SyncOnce(ctx, *job.WorkspaceID, p.Integration)
 	if errors.Is(err, connectors.ErrNotFound) {
 		return nil
+	}
+	if errors.Is(err, connectors.ErrPluginPaused) {
+		return err
 	}
 	ev := track.Event{Name: "ads.synced", WorkspaceID: *job.WorkspaceID, ActorType: "system", Surface: "job",
 		Props: map[string]any{"connector": res.Connector, "accounts": res.Accounts, "campaigns": res.Campaigns, "ad_groups": res.AdGroups, "ads": res.Ads, "keywords": res.Keywords, "search_terms": res.SearchTerms, "rows": res.Rows}}
@@ -362,7 +377,7 @@ func (s *Syncer) SyncOnce(ctx context.Context, ws, integrationID string) (Result
 		return res, err
 	}
 	res.Connector = o.Connector.Definition().ID
-	reader, ok := o.Connector.(connectors.AdsReader)
+	reader, ok := connectors.As[connectors.AdsReader](o.Connector)
 	if !ok {
 		return res, connectors.Errf(connectors.ErrInvalid, "%s is not an ad platform connection", o.Name)
 	}
@@ -400,7 +415,7 @@ func (s *Syncer) SyncOnce(ctx context.Context, ws, integrationID string) (Result
 			continue
 		}
 		var db dbError
-		if errors.As(err, &db) {
+		if errors.Is(err, connectors.ErrPluginPaused) || errors.As(err, &db) {
 			return res, err
 		}
 		if firstErr == nil {
@@ -415,7 +430,7 @@ func (s *Syncer) SyncOnce(ctx context.Context, ws, integrationID string) (Result
 		// Yesterday's clicks, and the backfill on a first sync. A refused
 		// read stops the harvest for this run, not the sync: the next run
 		// carries on from the last day stored.
-		if cr, ok := o.Connector.(connectors.AdClickReader); ok {
+		if cr, ok := connectors.As[connectors.AdClickReader](o.Connector); ok {
 			day, n, err := s.harvestClicks(ctx, o, cr, accounts, marks.clicksDay)
 			res.Clicks = n
 			if day != nil {
@@ -423,7 +438,7 @@ func (s *Syncer) SyncOnce(ctx context.Context, ws, integrationID string) (Result
 			}
 			if err != nil {
 				var db dbError
-				if errors.As(err, &db) {
+				if errors.Is(err, connectors.ErrPluginPaused) || errors.As(err, &db) {
 					return res, err
 				}
 				track.Fail(ctx, s.Log, track.Event{Name: "ad_clicks.harvested", WorkspaceID: ws, ActorType: "system", Surface: "job",
@@ -439,6 +454,9 @@ func (s *Syncer) SyncOnce(ctx context.Context, ws, integrationID string) (Result
 }
 
 func (s *Syncer) finish(ctx context.Context, ws, integrationID, window string, marks watermarks, res Result, runErr error) {
+	if errors.Is(runErr, connectors.ErrPluginPaused) {
+		return
+	}
 	var msg, code *string
 	outcome := "success"
 	if runErr != nil {
@@ -721,19 +739,19 @@ func (s *Syncer) syncAccount(ctx context.Context, o *connectors.Opened, r connec
 	if err != nil {
 		return dbError{err}
 	}
-	if ir, ok := r.(connectors.AdItemsReader); ok {
+	if ir, ok := connectors.As[connectors.AdItemsReader](r); ok {
 		for _, level := range []string{connectors.AdLevelGroup, connectors.AdLevelAd} {
 			if err := s.syncItems(ctx, o, ir, a, level, from, to, res); err != nil {
 				return err
 			}
 		}
 	}
-	if cr, ok := r.(connectors.AdCampaignAdsReader); ok {
+	if cr, ok := connectors.As[connectors.AdCampaignAdsReader](r); ok {
 		if err := s.syncCampaignAds(ctx, o, cr, a, camps, rows, from, to, res); err != nil {
 			return err
 		}
 	}
-	if kr, ok := r.(connectors.AdKeywordsReader); ok {
+	if kr, ok := connectors.As[connectors.AdKeywordsReader](r); ok {
 		if err := s.syncKeywords(ctx, o, kr, a, from, to, res); err != nil {
 			return err
 		}

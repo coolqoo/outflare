@@ -20,8 +20,14 @@ type aivisScreens struct{ s *Server }
 // AIVisibilityScreens is the engine's implementation of aivis.Screens.
 func (s *Server) AIVisibilityScreens() aivis.Screens { return aivisScreens{s} }
 
+type answerConnection struct {
+	connectors.Integration
+	providerName string
+	reader       connectors.AnswerReader
+}
+
 // answerConnections are the workspace's connected answer readers.
-func (s *Server) answerConnections(ctx context.Context, ws string) ([]connectors.Integration, error) {
+func (s *Server) answerConnections(ctx context.Context, ws string) ([]answerConnection, error) {
 	if s.integrations == nil {
 		return nil, nil
 	}
@@ -29,34 +35,23 @@ func (s *Server) answerConnections(ctx context.Context, ws string) ([]connectors
 	if err != nil {
 		return nil, err
 	}
-	out := []connectors.Integration{}
+	out := []answerConnection{}
 	for _, i := range list {
 		if i.Status != connectors.StatusConnected {
 			continue
 		}
-		if c, ok := s.integrations.Registry.Get(i.Connector); ok {
-			if _, ok := c.(connectors.AnswerReader); ok {
-				out = append(out, i)
-			}
+		c, err := s.integrations.Resolve(ctx, s.pool, ws, i.Connector)
+		if errors.Is(err, connectors.ErrPluginPaused) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if r, ok := connectors.As[connectors.AnswerReader](c); ok {
+			out = append(out, answerConnection{Integration: i, providerName: c.Definition().Name, reader: r})
 		}
 	}
 	return out, nil
-}
-
-// answerEngines are the assistants a connector can ask, or none.
-func (s *Server) answerEngines(connector string) []connectors.AnswerEngine {
-	if s.integrations == nil {
-		return nil
-	}
-	c, ok := s.integrations.Registry.Get(connector)
-	if !ok {
-		return nil
-	}
-	r, ok := c.(connectors.AnswerReader)
-	if !ok {
-		return nil
-	}
-	return r.AnswerEngines()
 }
 
 // Ask asks the target's assistant one question on its own screen.
@@ -72,7 +67,7 @@ func (m aivisScreens) Ask(ctx context.Context, ws string, t aivis.Target, q conn
 	}
 	if !found {
 		return out, aivis.Refused{Code: "connector_needed",
-			Message: "The DataForSEO connection chosen under SEO → AI visibility → Settings is no longer connected. Reconnect it under Connectors or choose another."}
+			Message: "The answer reader chosen under SEO → AI visibility → Settings is no longer connected. Reconnect it under Connectors or choose another."}
 	}
 	o, err := m.s.integrations.Open(ctx, m.s.pool, ws, t.IntegrationID)
 	if err != nil {
@@ -98,10 +93,10 @@ func (m aivisScreens) Ask(ctx context.Context, ws string, t aivis.Target, q conn
 }
 
 // connectorName is how people know a connector, or its id.
-func (s *Server) connectorName(id string) string {
+func (s *Server) connectorName(ctx context.Context, ws, id string) string {
 	if s.integrations != nil {
-		if c, ok := s.integrations.Registry.Get(id); ok {
-			return c.Definition().Name
+		if d, ok := s.integrations.ConnectorDefinitionIn(ctx, ws, id); ok {
+			return d.Name
 		}
 	}
 	return id

@@ -1,0 +1,71 @@
+[
+  {
+    "input": {
+      "method": "Connector.Test",
+      "args": [
+        {
+          "api_key": "test_not_a_real_plugin_key"
+        }
+      ]
+    },
+    "expect": {
+      "values": [
+        {
+          "id": "example",
+          "name": "Example verifier"
+        }
+      ]
+    }
+  },
+  {
+    "input": {
+      "method": "Connector.Test",
+      "args": [
+        {
+          "api_key": "test_wrong_key"
+        }
+      ]
+    },
+    "expect": {
+      "error": "auth"
+    }
+  },
+  {
+    "input": {
+      "method": "Verifier.Verify",
+      "args": [
+        {
+          "api_key": "test_not_a_real_plugin_key"
+        },
+        "ana@acme.example"
+      ]
+    },
+    "expect": {
+      "values": [
+        {
+          "email": "ana@acme.example",
+          "status": "unknown",
+          "reason": "example fixture"
+        }
+      ]
+    }
+  },
+  {
+    "input": {
+      "method": "Operation.status",
+      "args": [
+        {
+          "api_key": "test_not_a_real_plugin_key"
+        },
+        {}
+      ]
+    },
+    "expect": {
+      "values": [
+        {
+          "ready": true
+        }
+      ]
+    }
+  }
+]

@@ -243,12 +243,12 @@ func (s *Server) CheckSocialWatch(ctx context.Context, ws, id string) error {
 		}
 		return fail("connector_auth", err)
 	}
-	searcher, ok := o.Connector.(connectors.SocialSearcher)
+	searcher, ok := connectors.As[connectors.SocialSearcher](o.Connector)
 	if !ok {
 		return fail("connector_invalid", errors.New("this connection cannot search"))
 	}
 	self := ""
-	if rp, ok := o.Connector.(connectors.SocialReplier); ok {
+	if rp, ok := connectors.As[connectors.SocialReplier](o.Connector); ok {
 		self = strings.ToLower(rp.ActingAs(o.Creds))
 	}
 	communities := w.Communities
@@ -336,7 +336,7 @@ func (s *Server) CheckSocialWatch(ctx context.Context, ws, id string) error {
 	}
 	ev.Props["found"], ev.Props["new"] = len(found), len(newItems)
 	track.Emit(ctx, ev)
-	if rp, ok := o.Connector.(connectors.SocialReplier); ok {
+	if rp, ok := connectors.As[connectors.SocialReplier](o.Connector); ok {
 		s.syncSocialResults(ctx, ws, w.ID, o, rp)
 	}
 	return nil
@@ -598,7 +598,7 @@ func (s *Server) RunSocialAction(ctx context.Context, ws, id string, last bool) 
 		}
 		return fail("connector_auth", err)
 	}
-	rp, ok := o.Connector.(connectors.SocialReplier)
+	rp, ok := connectors.As[connectors.SocialReplier](o.Connector)
 	if !ok || typ != "reply" {
 		return fail("connector_invalid", errors.New("this connection cannot run a "+typ))
 	}

@@ -169,7 +169,7 @@ func (e *Engine) sendViaPlatform(ctx context.Context, ws string, v *viaPlatform)
 		if err != nil {
 			return err
 		}
-		src, ok := op.Connector.(connectors.ReplySource)
+		src, ok := connectors.As[connectors.ReplySource](op.Connector)
 		if !ok {
 			return connectors.Errf(connectors.ErrInvalid, "%s cannot send replies", op.Integration.Name)
 		}

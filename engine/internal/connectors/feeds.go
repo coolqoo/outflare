@@ -89,10 +89,10 @@ type SearchGate interface {
 // CanSearchMessages says whether a connection can search messages live: its
 // connector searches and, when it asks, the connection has what it needs.
 func CanSearchMessages(conn Connector, creds Creds) bool {
-	if _, ok := conn.(MessageSearcher); !ok {
+	if _, ok := As[MessageSearcher](conn); !ok {
 		return false
 	}
-	if g, ok := conn.(SearchGate); ok {
+	if g, ok := As[SearchGate](conn); ok {
 		return g.CanSearch(creds)
 	}
 	return true

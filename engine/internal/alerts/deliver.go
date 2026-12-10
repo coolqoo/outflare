@@ -242,7 +242,7 @@ func (s *Service) post(ctx context.Context, job jobs.Job, d delivery, r Row) err
 		}
 		return err
 	}
-	n, ok := o.Connector.(connectors.Notifier)
+	n, ok := connectors.As[connectors.Notifier](o.Connector)
 	if !ok {
 		return fail("connector_needed", errors.New("the connection can't post alerts"))
 	}

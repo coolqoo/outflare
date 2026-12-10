@@ -152,7 +152,12 @@ func (s *Server) getAIBotHits(w http.ResponseWriter, r *http.Request) {
 	rows, err = s.pool.Query(ctx, `
 		SELECT i.id, i.connector, COALESCE(b.status, 'pending'), NULLIF(b.error_code, ''), NULLIF(b.message, ''), b.last_run_at
 		FROM integrations i LEFT JOIN ai_bot_syncs b ON b.integration_id = i.id
-		WHERE i.workspace_id = $1 AND i.connector = ANY($2) ORDER BY i.created_at`, a.WorkspaceID, s.botLogConnectors())
+		WHERE i.workspace_id = $1 AND (i.connector = ANY($2) OR EXISTS (
+			SELECT 1 FROM connector_plugins x JOIN connector_plugin_packages p
+			  ON p.workspace_id=x.workspace_id AND p.digest=x.digest
+			WHERE x.workspace_id=i.workspace_id AND x.connector=i.connector AND x.status='enabled'
+			  AND p.metadata->'interfaces' ?| $3::text[] AND p.metadata->'interfaces' ?| $4::text[]
+		)) ORDER BY i.created_at`, a.WorkspaceID, s.botLogConnectors(), connectors.PluginImplementers("AnalyticsReader"), connectors.PluginImplementers("BotLogReader"))
 	if err != nil {
 		s.internal(w, r, err)
 		return
@@ -177,7 +182,7 @@ func (s *Server) botLogConnectors() []string {
 	ids := []string{}
 	for _, d := range s.integrations.Registry.All() {
 		if c, ok := s.integrations.Registry.Get(d.ID); ok {
-			if _, ok := c.(connectors.BotLogReader); ok {
+			if _, ok := connectors.As[connectors.BotLogReader](c); ok {
 				ids = append(ids, d.ID)
 			}
 		}

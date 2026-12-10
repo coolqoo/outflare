@@ -406,25 +406,25 @@ func (s *Server) findingLeverFor(w http.ResponseWriter, r *http.Request, ws, int
 	var what string
 	switch kind {
 	case adsuggest.ChangeNegativeRemove, adsuggest.ChangeKeywordPause, adsuggest.ChangeKeywordResume:
-		_, ok = o.Connector.(connectors.AdKeywordEditor)
+		_, ok = connectors.As[connectors.AdKeywordEditor](o.Connector)
 		what = "keywords"
 	case adsuggest.ChangeAdPause, adsuggest.ChangeAdResume:
-		_, ok = o.Connector.(connectors.AdStatusManager)
+		_, ok = connectors.As[connectors.AdStatusManager](o.Connector)
 		what = "ads"
 	case adsuggest.ChangeTarget:
-		_, ok = o.Connector.(connectors.AdTargetManager)
+		_, ok = connectors.As[connectors.AdTargetManager](o.Connector)
 		what = "targets"
 	case adsuggest.ChangeExclusionAdd, adsuggest.ChangeExclusionRemove:
-		_, ok = o.Connector.(connectors.AdExclusionManager)
+		_, ok = connectors.As[connectors.AdExclusionManager](o.Connector)
 		what = "exclusions"
 	case adsuggest.ChangeBidding:
-		_, ok = o.Connector.(connectors.AdTargetingManager)
+		_, ok = connectors.As[connectors.AdTargetingManager](o.Connector)
 		what = "bidding"
 	case adsuggest.ChangeKeywordAdd, adsuggest.ChangeNegativeAdd:
-		_, ok = o.Connector.(connectors.AdKeywordManager)
+		_, ok = connectors.As[connectors.AdKeywordManager](o.Connector)
 		what = "keywords"
 	default:
-		_, ok = o.Connector.(connectors.AdsManager)
+		_, ok = connectors.As[connectors.AdsManager](o.Connector)
 		what = "campaigns"
 	}
 	if !ok {

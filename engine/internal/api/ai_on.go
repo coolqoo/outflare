@@ -28,7 +28,7 @@ func (s *Server) AIConnectionsOf(ctx context.Context, ws string) ([]AIConnection
 	}
 	out := make([]AIConnection, 0, len(conns))
 	for _, c := range conns {
-		p, _ := llm.ProviderFor(c.Connector)
+		p := models.Provider(c)
 		out = append(out, AIConnection{ID: c.ID, Provider: p, Name: c.Name})
 	}
 	return out, nil
@@ -52,10 +52,10 @@ func (s *Server) AIModelOn(ctx context.Context, ws, task, integrationID, model s
 	if i < 0 {
 		return research.Choice{}, errAI{http.StatusConflict, "connector_needed", "That AI model connection is no longer connected. Reconnect it or choose another."}
 	}
-	p, _ := llm.ProviderFor(conns[i].Connector)
+	p := models.Provider(conns[i])
 	var price llm.Price
 	switch {
-	case model == "" && row.IntegrationID != nil && *row.IntegrationID == integrationID:
+	case (model == "" || model == row.Model) && row.IntegrationID != nil && *row.IntegrationID == integrationID:
 		_, _, model, price, _, err = pickAI(row, conns)
 		if err != nil {
 			return research.Choice{}, err
@@ -80,7 +80,7 @@ func (s *Server) AIModelOn(ctx context.Context, ws, task, integrationID, model s
 	if err != nil {
 		return research.Choice{}, err
 	}
-	m, err := llm.New(models.Config(p, o.Client, o.Creds["api_key"], model))
+	m, err := models.OpenModel(o, model)
 	if err != nil {
 		return research.Choice{}, err
 	}
@@ -99,7 +99,7 @@ func (s *Server) AIModelsOn(ctx context.Context, ws, integrationID string) (llm.
 	if i < 0 {
 		return llm.Provider{}, nil, errAI{http.StatusConflict, "connector_needed", "That AI model connection is no longer connected. Reconnect it or choose another."}
 	}
-	p, _ := llm.ProviderFor(conns[i].Connector)
+	p := models.Provider(conns[i])
 	o, err := s.integrations.Open(ctx, s.pool, ws, integrationID)
 	if err != nil {
 		return p, nil, err

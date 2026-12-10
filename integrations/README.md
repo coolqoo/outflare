@@ -175,3 +175,9 @@ To be verified, open an issue with your domain and security contact, and we'll s
 4. Once merged, it ships with the next deploy.
 
 Building something only your own company uses? You don't need a pull request: private connectors, added to one workspace only, are coming next.
+
+## Installable plugins
+
+Connectors can also ship as packages that a workspace installs from the
+plugin store, an upload, or an HTTPS URL. See the [plugin author guide](plugins/README.md)
+for the WASM ABI, an example and the pack and test commands.

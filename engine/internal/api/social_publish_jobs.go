@@ -175,7 +175,7 @@ func (s *Server) PublishSocialPublication(ctx context.Context, ws, id string, la
 		}
 		return fail("connector_auth", err)
 	}
-	pub, ok := o.Connector.(connectors.SocialPublisher)
+	pub, ok := connectors.As[connectors.SocialPublisher](o.Connector)
 	if !ok || !pub.CanPublish(o.Creds) {
 		return fail("connector_needed", errors.New("this connection cannot post; sign in to the brand's account under Connectors"))
 	}

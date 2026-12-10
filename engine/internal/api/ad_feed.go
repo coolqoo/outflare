@@ -142,7 +142,7 @@ func (s *Server) adFeedOpen(w http.ResponseWriter, r *http.Request, ws string, a
 		s.connectorFailed(w, r, err)
 		return nil, nil, false
 	}
-	m, ok := o.Connector.(connectors.ConversionFeedManager)
+	m, ok := connectors.As[connectors.ConversionFeedManager](o.Connector)
 	if !ok || !o.Connector.Definition().Has(connectors.CapAdsFeed) {
 		writeError(w, r, http.StatusUnprocessableEntity, "connector_invalid", o.Connector.Definition().Name+" cannot take Outflare's conversion feed yet")
 		return nil, nil, false

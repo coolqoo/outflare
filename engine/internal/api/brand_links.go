@@ -59,7 +59,7 @@ func (s *Server) pageReaders(ctx context.Context, q connectors.Querier, ws strin
 		return nil, nil
 	}
 	var ids []string
-	for _, d := range s.integrations.Registry.All() {
+	for _, d := range s.integrations.WorkspaceDefinitions(ctx, ws) {
 		if d.Has(connectors.CapCrawlFetch) {
 			ids = append(ids, d.ID)
 		}
@@ -113,7 +113,7 @@ func (s *Server) watchPageReaders() {
 		return
 	}
 	s.integrations.OnConnect = append(s.integrations.OnConnect, func(ctx context.Context, tx pgx.Tx, i connectors.Integration) error {
-		c, ok := s.integrations.Registry.Get(i.Connector)
+		c, ok := s.integrations.ConnectorIn(ctx, i.WorkspaceID, i.Connector)
 		if !ok || !c.Definition().Has(connectors.CapCrawlFetch) {
 			return nil
 		}
@@ -461,7 +461,7 @@ func (s *Server) DiscoverBrandLinks(ctx context.Context, ws, brandID string) err
 	if err != nil {
 		return fail("connector_"+connectors.KindOf(err), err)
 	}
-	f, ok := o.Connector.(connectors.PageFetcher)
+	f, ok := connectors.As[connectors.PageFetcher](o.Connector)
 	if !ok {
 		return nil
 	}
@@ -543,7 +543,7 @@ var (
 // running after linkJobWait is a slow page (the site's), never an outage of
 // the reader.
 func readHomepage(ctx context.Context, o *connectors.Opened, f connectors.PageFetcher, url string, js bool) (connectors.FetchedPage, error) {
-	j, ok := f.(connectors.PageJobs)
+	j, ok := connectors.As[connectors.PageJobs](f)
 	if !js || !ok {
 		return f.FetchPage(ctx, o.Client, o.Creds, url, js)
 	}

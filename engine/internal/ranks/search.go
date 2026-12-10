@@ -59,7 +59,7 @@ func searchEngine(r connectors.SERPReader, name, engine string) (string, error) 
 // EstimateSearch is what a search would cost on the connection, in its
 // budget's unit, and the budget left.
 func EstimateSearch(ctx context.Context, pool *pgxpool.Pool, o *connectors.Opened, q SearchQuery) (float64, seosync.Budget, error) {
-	r, ok := o.Connector.(connectors.SERPReader)
+	r, ok := connectors.As[connectors.SERPReader](o.Connector)
 	if !ok {
 		return 0, seosync.Budget{}, connectors.Errf(connectors.ErrInvalid, "%s cannot search", o.Name)
 	}
@@ -87,7 +87,7 @@ func Search(ctx context.Context, pool *pgxpool.Pool, store *connectors.Store, o 
 }
 
 func search(ctx context.Context, pool *pgxpool.Pool, store *connectors.Store, o *connectors.Opened, q SearchQuery) (SearchResult, error) {
-	r, ok := o.Connector.(connectors.SERPReader)
+	r, ok := connectors.As[connectors.SERPReader](o.Connector)
 	if !ok {
 		return SearchResult{}, connectors.Errf(connectors.ErrInvalid, "%s cannot search", o.Name)
 	}

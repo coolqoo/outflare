@@ -448,7 +448,7 @@ func (s *Syncer) readers() []string {
 	var ids []string
 	for _, d := range s.Store.Registry.All() {
 		if c, ok := s.Store.Registry.Get(d.ID); ok && d.Status == connectors.Available {
-			if _, ok := c.(connectors.SEOReader); ok {
+			if _, ok := connectors.As[connectors.SEOReader](c); ok {
 				ids = append(ids, d.ID)
 			}
 		}
@@ -460,12 +460,14 @@ func (s *Syncer) readers() []string {
 // run failed and is due a retry (retry.After).
 func (s *Syncer) QueueDue(ctx context.Context) error {
 	ids := s.readers()
-	if len(ids) == 0 {
-		return nil
-	}
 	rows, err := s.Pool.Query(ctx, `
 		SELECT i.id, i.workspace_id FROM integrations i
-		WHERE i.connector = ANY($1) AND i.status = 'connected' AND COALESCE(i.config->>'sync', 'weekly') <> 'off'
+		WHERE (i.connector = ANY($1) OR EXISTS (
+			SELECT 1 FROM connector_plugins pi JOIN connector_plugin_packages pp
+			  ON pp.workspace_id=pi.workspace_id AND pp.digest=pi.digest
+			WHERE pi.workspace_id=i.workspace_id AND pi.connector=i.connector AND pi.status='enabled'
+			  AND pp.metadata->'interfaces' ? 'SEOReader'
+		  )) AND i.status = 'connected' AND COALESCE(i.config->>'sync', 'weekly') <> 'off'
 		  AND NOT EXISTS (SELECT 1 FROM seo_syncs y WHERE y.integration_id = i.id AND y.last_run_at > now() - $2::interval)`,
 		ids, fmt.Sprintf("%d seconds", int(interval.Seconds())))
 	if err != nil {
@@ -512,7 +514,12 @@ func (s *Syncer) QueueDue(ctx context.Context) error {
 // the weekly job's key is already used for the week.
 func (s *Syncer) tickNew(ctx context.Context, ids []string) error {
 	rows, err := s.Pool.Query(ctx, `SELECT i.id, i.workspace_id FROM integrations i
-		WHERE i.connector = ANY($1) AND i.status = 'connected' AND COALESCE(i.config->>'sync', 'weekly') <> 'off'`, ids)
+		WHERE (i.connector = ANY($1) OR EXISTS (
+			SELECT 1 FROM connector_plugins pi JOIN connector_plugin_packages pp
+			  ON pp.workspace_id=pi.workspace_id AND pp.digest=pi.digest
+			WHERE pi.workspace_id=i.workspace_id AND pi.connector=i.connector AND pi.status='enabled'
+			  AND pp.metadata->'interfaces' ? 'SEOReader'
+		  )) AND i.status = 'connected' AND COALESCE(i.config->>'sync', 'weekly') <> 'off'`, ids)
 	if err != nil {
 		return err
 	}
@@ -630,7 +637,7 @@ func (s *Syncer) refreshBrand(ctx context.Context, ws, integrationID, brandID st
 		}
 		return nil
 	}
-	r, ok := o.Connector.(connectors.SEOReader)
+	r, ok := connectors.As[connectors.SEOReader](o.Connector)
 	if !ok {
 		return nil
 	}
@@ -678,11 +685,11 @@ func enqueue(ctx context.Context, q jobs.Querier, ws string, p payload, key stri
 // minutes after connecting, not at the next weekly snapshot.
 func (s *Syncer) Watch() {
 	s.Store.OnConnect = append(s.Store.OnConnect, func(ctx context.Context, tx pgx.Tx, i connectors.Integration) error {
-		c, ok := s.Store.Registry.Get(i.Connector)
+		c, ok := s.Store.ConnectorIn(ctx, i.WorkspaceID, i.Connector)
 		if !ok {
 			return nil
 		}
-		if _, ok := c.(connectors.SEOReader); !ok {
+		if _, ok := connectors.As[connectors.SEOReader](c); !ok {
 			return nil
 		}
 		_, err := Enqueue(ctx, tx, i.WorkspaceID, i.ID, i.ID+":connected")
@@ -819,7 +826,7 @@ func (s *Syncer) sync(ctx context.Context, ws, integrationID string, newOnly, re
 	if err != nil {
 		return Result{}, err
 	}
-	r, ok := o.Connector.(connectors.SEOReader)
+	r, ok := connectors.As[connectors.SEOReader](o.Connector)
 	if !ok {
 		return Result{}, connectors.Errf(connectors.ErrInvalid, "%s is not an SEO connection", o.Name)
 	}

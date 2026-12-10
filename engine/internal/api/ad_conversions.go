@@ -59,7 +59,7 @@ func (s *Server) adConversionAccount(w http.ResponseWriter, r *http.Request, ws,
 	if !ok {
 		return o, nil, acct, false
 	}
-	sender, ok := o.Connector.(connectors.ConversionSender)
+	sender, ok := connectors.As[connectors.ConversionSender](o.Connector)
 	if !ok {
 		writeError(w, r, http.StatusUnprocessableEntity, "connector_invalid", o.Connector.Definition().Name+" cannot take conversions yet")
 		return o, nil, acct, false
@@ -102,14 +102,14 @@ func (s *Server) adAccountOpen(w http.ResponseWriter, r *http.Request, ws, accou
 // Manager scope), as a field named reconnect.
 func setupNeededFor(o *connectors.Opened) []connectors.Field {
 	out := []connectors.Field{}
-	if n, ok := o.Connector.(connectors.SetupNeeder); ok {
+	if n, ok := connectors.As[connectors.SetupNeeder](o.Connector); ok {
 		for _, f := range n.SetupFields() {
 			if o.Creds[f.Name] == "" {
 				out = append(out, f)
 			}
 		}
 	}
-	if n, ok := o.Connector.(connectors.ReconnectNeeder); ok {
+	if n, ok := connectors.As[connectors.ReconnectNeeder](o.Connector); ok {
 		if why := n.ReconnectNeeded(o.Creds); why != "" {
 			out = append(out, connectors.ReconnectField(why))
 		}
@@ -164,7 +164,7 @@ func (s *Server) listAdAudiences(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	syncer, ok := o.Connector.(connectors.AudienceSyncer)
+	syncer, ok := connectors.As[connectors.AudienceSyncer](o.Connector)
 	if !ok || !o.Connector.Definition().Has(connectors.CapAdsAudiences) {
 		writeError(w, r, http.StatusUnprocessableEntity, "connector_invalid", o.Connector.Definition().Name+" can't add people to audiences yet")
 		return

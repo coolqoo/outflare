@@ -18,6 +18,7 @@ import (
 	"github.com/outflareai/outflare/engine/internal/classify"
 	"github.com/outflareai/outflare/engine/internal/connectors"
 	"github.com/outflareai/outflare/engine/internal/connectors/models"
+	"github.com/outflareai/outflare/engine/internal/connectors/plugins"
 	"github.com/outflareai/outflare/engine/internal/inbox"
 	"github.com/outflareai/outflare/engine/internal/jobs"
 	"github.com/outflareai/outflare/engine/internal/llm"
@@ -232,9 +233,32 @@ type aiChoice struct {
 	TaskWarnOnly  bool
 }
 
-// aiConnections lists the workspace's connected AI model integrations, in
-// the selector's provider order.
+// The picker and the runtime use the same provider order: native providers
+// first, then this workspace's enabled chat-model plugins ordered by ID.
+func (s *Server) aiProviders(ctx context.Context, ws string) ([]llm.Provider, error) {
+	providers := slices.Clone(llm.Providers)
+	if s.pluginStore() == nil {
+		return providers, nil
+	}
+	installed, err := plugins.EnabledWithInterface(ctx, s.pool, ws, "ChatModelProvider")
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range installed {
+		providers = append(providers, llm.Provider{ID: p.Connector, Vendor: p.Connector, Name: p.Name})
+	}
+	return providers, nil
+}
+
 func (s *Server) aiConnections(ctx context.Context, ws string) ([]connectors.Integration, error) {
+	providers, err := s.aiProviders(ctx, ws)
+	if err != nil {
+		return nil, err
+	}
+	return s.aiConnectionsFor(ctx, ws, providers)
+}
+
+func (s *Server) aiConnectionsFor(ctx context.Context, ws string, providers []llm.Provider) ([]connectors.Integration, error) {
 	if s.integrations == nil {
 		return nil, nil
 	}
@@ -243,7 +267,7 @@ func (s *Server) aiConnections(ctx context.Context, ws string) ([]connectors.Int
 		return nil, err
 	}
 	out := []connectors.Integration{}
-	for _, p := range llm.Providers {
+	for _, p := range providers {
 		for _, i := range list {
 			if i.Connector == p.ID && i.Status == connectors.StatusConnected {
 				out = append(out, i)
@@ -269,7 +293,7 @@ func pickAI(row aiSettingsRow, conns []connectors.Integration) (connectors.Integ
 		}
 		conn, model = conns[i], row.Model
 	}
-	p, _ := llm.ProviderFor(conn.Connector)
+	p := models.Provider(conn)
 	if model == "" {
 		model = p.DefaultModel
 	}
@@ -328,7 +352,7 @@ func (s *Server) aiModel(ctx context.Context, ws, task string) (aiChoice, error)
 	if err != nil {
 		return aiChoice{}, err
 	}
-	m, err := llm.New(models.Config(p, o.Client, o.Creds["api_key"], model))
+	m, err := models.OpenModel(o, model)
 	if err != nil {
 		return aiChoice{}, err
 	}
@@ -342,10 +366,20 @@ func (s *Server) aiMonthSpend(ctx context.Context, q connectors.Querier, ws stri
 }
 
 func aiMonthSpend(ctx context.Context, q rowQuerier, ws string) (int64, error) {
+	return aiLedgerSpend(ctx, q, ws, nil, nil)
+}
+
+func aiLedgerSpend(ctx context.Context, q rowQuerier, ws string, from, to *time.Time) (int64, error) {
 	var cents int64
 	err := q.QueryRow(ctx, `SELECT COALESCE(sum(amount_cents), 0) FROM spend_entries
-		WHERE workspace_id = $1 AND source = 'auto' AND category = 'software' AND provider = ANY($2)
-		  AND occurred_at >= date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`, ws, llm.Vendors()).Scan(&cents)
+		WHERE workspace_id = $1 AND source = 'auto' AND category = 'software' AND (provider = ANY($2) OR EXISTS (
+			SELECT 1 FROM connector_plugins i JOIN connector_plugin_packages p
+			  ON p.workspace_id = i.workspace_id AND p.digest = i.digest
+			WHERE i.workspace_id = $1 AND i.connector = spend_entries.provider
+			  AND p.metadata->'interfaces' ?| $3
+		))
+		  AND occurred_at >= COALESCE($4::timestamptz, date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')
+		  AND ($5::timestamptz IS NULL OR occurred_at < $5)`, ws, llm.Vendors(), connectors.PluginImplementers("ChatModelProvider"), from, to).Scan(&cents)
 	return cents, err
 }
 
@@ -433,8 +467,8 @@ type aiProviderView struct {
 	DefaultModel *string              `json:"default_model"`
 	LightModel   *string              `json:"light_model"`
 	CheapModel   *string              `json:"cheap_model"`
-	KeyURL       string               `json:"key_url"`
-	PricingURL   string               `json:"pricing_url"`
+	KeyURL       *string              `json:"key_url"`
+	PricingURL   *string              `json:"pricing_url"`
 	Connections  []aiConnectionView   `json:"connections"`
 	KnownPrices  map[string]llm.Price `json:"known_prices"`
 }
@@ -473,7 +507,11 @@ func (s *Server) aiSettingsView(ctx context.Context, ws string) (map[string]any,
 	if err != nil {
 		return nil, err
 	}
-	conns, err := s.aiConnections(ctx, ws)
+	choices, err := s.aiProviders(ctx, ws)
+	if err != nil {
+		return nil, err
+	}
+	conns, err := s.aiConnectionsFor(ctx, ws, choices)
 	if err != nil {
 		return nil, err
 	}
@@ -486,8 +524,14 @@ func (s *Server) aiSettingsView(ctx context.Context, ws string) (map[string]any,
 		return nil, err
 	}
 	providers := []aiProviderView{}
-	for _, p := range llm.Providers {
-		v := aiProviderView{Connector: p.ID, Name: p.Name, KeyURL: p.KeyURL, PricingURL: p.PricingURL, Connections: []aiConnectionView{}, KnownPrices: map[string]llm.Price{}}
+	for _, p := range choices {
+		v := aiProviderView{Connector: p.ID, Name: p.Name, Connections: []aiConnectionView{}, KnownPrices: map[string]llm.Price{}}
+		if p.KeyURL != "" {
+			v.KeyURL = &p.KeyURL
+		}
+		if p.PricingURL != "" {
+			v.PricingURL = &p.PricingURL
+		}
 		if p.DefaultModel != "" {
 			v.DefaultModel = &p.DefaultModel
 		}
@@ -631,7 +675,7 @@ func (s *Server) putAISettings(w http.ResponseWriter, r *http.Request) {
 			bad("integration_id is not a connected AI model in this workspace (Claude, OpenAI, Gemini, Mistral, xAI, DeepSeek, OpenRouter, Vercel AI Gateway or Requesty)")
 			return
 		}
-		p, _ := llm.ProviderFor(conns[i].Connector)
+		p := models.Provider(conns[i])
 		provider = p.ID
 		model := req.Model
 		if model == "" {
@@ -642,7 +686,11 @@ func (s *Server) putAISettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if _, ok := llm.KnownPrice(p.ID, model); !ok && (req.InputCents == nil || req.OutputCents == nil) {
-			bad("input_cents_per_million and output_cents_per_million are required for " + model + ": Outflare doesn't know its price, and needs it to keep to spend limits. See " + p.PricingURL)
+			msg := "input_cents_per_million and output_cents_per_million are required for " + model + ": Outflare doesn't know its price, and needs it to keep to spend limits."
+			if p.PricingURL != "" {
+				msg += " See " + p.PricingURL
+			}
+			bad(msg)
 			return
 		}
 	}
@@ -656,6 +704,12 @@ func (s *Server) putAISettings(w http.ResponseWriter, r *http.Request) {
 			taskProvider = conns[0].Connector
 		}
 		p, _ := llm.ProviderFor(taskProvider)
+		for _, candidate := range conns {
+			if candidate.Connector == taskProvider {
+				p = models.Provider(candidate)
+				break
+			}
+		}
 		out := map[string]taskModel{}
 		for id, t := range *req.TaskModels {
 			switch {
@@ -741,7 +795,8 @@ func (s *Server) listIntegrationModels(w http.ResponseWriter, r *http.Request) {
 		connectorError(w, r, err)
 		return
 	}
-	if !models.IsModel(o.Integration.Connector) {
+	_, dynamic := connectors.As[connectors.ChatModelProvider](o.Connector)
+	if !models.IsModel(o.Integration.Connector) && !dynamic {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "this integration is not an AI model; models are listed for AI model connections such as claude, openai or openrouter")
 		return
 	}
@@ -755,7 +810,7 @@ func (s *Server) listIntegrationModels(w http.ResponseWriter, r *http.Request) {
 		connectorError(w, r, err)
 		return
 	}
-	p, _ := llm.ProviderFor(o.Integration.Connector)
+	p := models.Provider(o.Integration)
 	type modelView struct {
 		ID    string     `json:"id"`
 		Name  string     `json:"name"`

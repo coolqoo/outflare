@@ -706,7 +706,7 @@ func slackCall(ctx context.Context, c *call) callResult {
 	case err != nil:
 		return retry("connector_unavailable", shortErr(err))
 	}
-	n, ok := o.Connector.(connectors.Notifier)
+	n, ok := connectors.As[connectors.Notifier](o.Connector)
 	if !ok {
 		return failed("connector_needed", "that connection can't post messages")
 	}

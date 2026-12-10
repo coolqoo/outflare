@@ -152,15 +152,15 @@ func randomToken() string {
 // ---- Providers ----
 
 // IsSender reports whether a connector sends email.
-func (s *Service) IsSender(connector string) bool {
-	d, ok := s.Store.Registry.Definition(connector)
+func (s *Service) IsSender(ctx context.Context, ws, connector string) bool {
+	d, ok := s.Store.ConnectorDefinitionIn(ctx, ws, connector)
 	return ok && d.Has(connectors.CapSendEmail)
 }
 
 // connected adds a newly connected email provider and starts setting up
 // its delivery events. It runs inside the connecting transaction.
 func (s *Service) connected(ctx context.Context, tx pgx.Tx, i connectors.Integration) error {
-	if !s.IsSender(i.Connector) {
+	if !s.IsSender(ctx, i.WorkspaceID, i.Connector) {
 		return nil
 	}
 	var exists bool
@@ -244,7 +244,7 @@ func (s *Service) open(ctx context.Context, p *provider) (*connectors.Opened, co
 	if err != nil {
 		return nil, nil, err
 	}
-	sender, ok := op.Connector.(connectors.EmailSender)
+	sender, ok := connectors.As[connectors.EmailSender](op.Connector)
 	if !ok {
 		return nil, nil, connectors.Errf(connectors.ErrInvalid, "%s does not send email", op.Connector.Definition().Name)
 	}
@@ -761,8 +761,8 @@ func (s *Service) HandleCallback(ctx context.Context, providerID, token string, 
 	if subtle.ConstantTimeCompare([]byte(token), []byte(p.Secrets["token"])) != 1 {
 		return 0, ErrBadCallback
 	}
-	c, ok := s.Store.Registry.Get(p.Connector)
-	sender, isSender := c.(connectors.EmailSender)
+	c, ok := s.Store.ConnectorIn(ctx, p.WorkspaceID, p.Connector)
+	sender, isSender := connectors.As[connectors.EmailSender](c)
 	if !ok || !isSender {
 		return 0, ErrBadCallback
 	}

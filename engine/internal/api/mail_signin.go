@@ -28,15 +28,15 @@ func (s *Server) routesMailSignIn(mux *http.ServeMux) {
 }
 
 // mailSignIn is the connector's mailbox sign-in, when it is one.
-func (s *Server) mailSignIn(connector string) (connectors.MailSignIn, bool) {
+func (s *Server) mailSignIn(ctx context.Context, ws, connector string) (connectors.MailSignIn, bool) {
 	if s.integrations == nil {
 		return nil, false
 	}
-	c, ok := s.integrations.Registry.Get(connector)
+	c, ok := s.integrations.ConnectorIn(ctx, ws, connector)
 	if !ok {
 		return nil, false
 	}
-	ms, ok := c.(connectors.MailSignIn)
+	ms, ok := connectors.As[connectors.MailSignIn](c)
 	return ms, ok
 }
 
@@ -164,7 +164,7 @@ func (s *Server) addIntegrationMailboxes(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	ms, ok := s.mailSignIn(i.Connector)
+	ms, ok := s.mailSignIn(r.Context(), i.WorkspaceID, i.Connector)
 	if !ok {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "this connection does not sign mailboxes in; connect Gmail or Outlook")
 		return

@@ -570,10 +570,10 @@ func (s *Server) analyticsSyncOne(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if c, _ := s.integrations.Registry.Get(i.Connector); c == nil {
+	if c, _ := s.integrations.ConnectorIn(r.Context(), i.WorkspaceID, i.Connector); c == nil {
 		writeError(w, r, http.StatusBadRequest, "not_analytics", i.Name+" is not an analytics connection")
 		return
-	} else if _, ok := c.(connectors.AnalyticsReader); !ok {
+	} else if _, ok := connectors.As[connectors.AnalyticsReader](c); !ok {
 		writeError(w, r, http.StatusBadRequest, "not_analytics", i.Name+" is not an analytics connection")
 		return
 	}
