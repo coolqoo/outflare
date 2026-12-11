@@ -13,6 +13,7 @@ import type { Tab } from "../App";
 import { SupportForwarding } from "@/components/support-forwarding";
 import { SupportSLA } from "@/components/support-sla";
 import { SupportChat } from "@/components/support-chat";
+import { CFRecipientForm } from "./CFTempInbox";
 import { AssistantDraft, SupportAssistantSettings } from "@/components/support-assistant";
 import { SupportHandoffTopics } from "@/components/support-topics";
 import { SalesReplies } from "./Inbox";
@@ -322,7 +323,7 @@ function SupportPage({
   const { brand } = useBrand(ws);
 
   useEffect(() => {
-    api.GET("/v1/workspaces/{ws}/support/mailboxes", { params: { path: { ws } } }).then(({ data }) => setMailboxes(data?.data ?? []));
+    api.GET("/v1/workspaces/{ws}/support/mailboxes", { params: { path: { ws },query:{brand:brand?.handle} } }).then(({ data }) => setMailboxes(data?.data ?? []));
     api.GET("/v1/workspaces/{ws}/inbound-addresses", { params: { path: { ws } } }).then(({ data }) =>
       setForwarding((data?.data ?? []).filter((a) => a.purpose === "support").map((a) => a.email)),
     );
@@ -682,7 +683,8 @@ function Conversation({ ws, id, canManage, myId, emailsChat, onBack, onChanged, 
     if (!crumb) return;
     for (const item of [id, `support-${id}`]) window.dispatchEvent(new CustomEvent("outflare:item-name", { detail: { id: item, name: crumb } }));
   }, [id, crumb]);
-  const [mode, setMode] = useState<"reply" | "note">("reply");
+  const [writeMode, setMode] = useState<"reply" | "note">("reply");
+  const mode = conv?.receive_only || (conv && conv.source !== "outflare") ? "note" : writeMode;
   const [body, setBody] = useState("");
   const [busy, setBusy] = useState(false);
   // Teammates looped in: it shows under their Watching view.
@@ -825,7 +827,7 @@ function Conversation({ ws, id, canManage, myId, emailsChat, onBack, onChanged, 
   const forwarded = conv.via === "forwarding";
   const chat = conv.channel === "chat";
   const imported = conv.source !== "outflare";
-  const canReply = !imported && (chat || !!conv.mailbox_id || (forwarded && !!conv.reply_from));
+  const canReply = !conv.receive_only && !imported && (chat || !!conv.mailbox_id || (forwarded && !!conv.reply_from));
 
   return (
     <div className="flex h-full min-w-0 flex-1">
@@ -889,14 +891,15 @@ function Conversation({ ws, id, canManage, myId, emailsChat, onBack, onChanged, 
                 <button type="button" aria-label="Dismiss" onClick={() => setAiProblem(null)} className="text-muted-foreground hover:text-foreground"><Icon name="x" className="size-3.5" /></button>
               </p>
             )}
-            {run && !closed && <AssistantDraft ws={ws} id={id} run={run} onUse={useDraft} onDiscarded={() => setRun(null)}
+            {conv.receive_only && <p className="text-xs text-muted-foreground">CF Temp Mail receives only. You can triage this conversation and add private notes, but cannot send or approve an email reply.</p>}
+            {run && !conv.receive_only && !closed && <AssistantDraft ws={ws} id={id} run={run} onUse={useDraft} onDiscarded={() => setRun(null)}
               onChanged={(r) => (r ? setRun(r) : load().then(onChanged))} />}
             {articles && mode === "reply" && (
               <ArticlePicker ws={ws} id={id} onPick={(a, from) => { if (a.url) insertLink(a.title, a.url, from); setArticles(false); }} onClose={() => setArticles(false)} go={go} />
             )}
             <div className={cn("rounded-lg border focus-within:ring-[3px] focus-within:ring-ring/40", mode === "note" && "border-amber-500/40 bg-amber-50/60 dark:bg-amber-500/5")}>
               <div className="flex items-center gap-1 border-b px-2 py-1.5" role="tablist" aria-label="Write">
-                {(imported ? (["note"] as const) : (["reply", "note"] as const)).map((k) => (
+                {(imported || conv.receive_only ? (["note"] as const) : (["reply", "note"] as const)).map((k) => (
                   <button
                     key={k}
                     type="button"
@@ -1338,17 +1341,27 @@ function Settings({
   onChanged: () => void;
   go: (tab: Tab, item?: string) => void;
 }) {
+  const { brand } = useBrand(ws);
+  const [workers, setWorkers] = useState<{id:string;name:string}[]>([]);
   const [all, setAll] = useState<Mailbox[] | null>(null);
   const [pick, setPick] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    api.GET("/v1/workspaces/{ws}/mailboxes", { params: { path: { ws } } }).then(({ data }) => setAll((data as { data?: Mailbox[] } | undefined)?.data ?? []));
-  }, [ws, mailboxes.length]);
+    let current = true;
+    setPick(""); setAll(null); setWorkers([]);
+    const params = {path:{ws},query:{brand:brand?.handle}};
+    api.GET("/v1/workspaces/{ws}/mailboxes", {params}).then(({data}) => {if(current) setAll(data?.data ?? []);});
+    if (brand && canSetUp) api.GET("/v1/workspaces/{ws}/integrations", {params:{...params,query:{...params.query,connector:"cf_temp_mail"}}}).then(({data}) => {
+      if(current) setWorkers((data?.data ?? []).filter(i => i.status==="connected" && (i.brand_id===brand.id || i.brand_kind==="shared")));
+    });
+    return () => {current=false;};
+  }, [ws, brand?.id, canSetUp, mailboxes.length]);
 
   const chosen = new Set(mailboxes.map((m) => m.id));
-  const candidates = (all ?? []).filter((m) => !chosen.has(m.id) && m.has_login);
+  const candidates = (all ?? []).filter((m) => !chosen.has(m.id) && (m.has_login || m.cf_support_eligible));
+  const worker = workers.find(w => pick === "cf:"+w.id);
 
   async function add() {
     if (!pick) return;
@@ -1428,21 +1441,23 @@ function Settings({
           <p className="text-[13px] font-medium">{mailboxes.length ? "Add another mailbox" : "Connect your support mailbox"}</p>
           {all === null ? (
             <Loading />
-          ) : candidates.length === 0 ? (
+          ) : candidates.length === 0 && workers.length === 0 ? (
             <Empty title={mailboxes.length ? "No other mailbox to add" : "No mailbox to choose yet"} action={<Button onClick={() => go("mailboxes")}>Connect a mailbox</Button>}>
-              Connect the mailbox customers write to (Google, Microsoft or any IMAP and SMTP mailbox) under Mailboxes, then choose it here.
+              Connect the mailbox customers write to (Google, Microsoft or any IMAP and SMTP mailbox) under Mailboxes, then choose it here. To reuse CF Temp Mail, connect the Worker once under Connectors and share it with this brand.
             </Empty>
           ) : (
             <div className="flex flex-col gap-2 sm:flex-row">
               <select aria-label="Mailbox" className={cn(field, "flex-1")} value={pick} onChange={(e) => setPick(e.target.value)}>
                 <option value="">Choose a connected mailbox…</option>
+                {workers.map(w => <option key={w.id} value={"cf:"+w.id}>{w.name} · bind a recipient (receive only)</option>)}
                 {candidates.map((m) => (
-                  <option key={m.id} value={m.id}>{m.email}{m.assignment ? " (sends for a sequence)" : ""}</option>
+                  <option key={m.id} value={m.id}>{m.email}{m.cf_support_eligible ? " (CF Temp Mail · receive only)" : ""}{m.assignment ? " (sends for a sequence)" : ""}</option>
                 ))}
               </select>
-              <Button disabled={!pick || busy} onClick={add}>{busy ? "Adding…" : "Use for support"}</Button>
+              {!worker && <Button disabled={!pick || busy} onClick={add}>{busy ? "Adding…" : "Use for support"}</Button>}
             </div>
           )}
+          {worker && brand && <CFRecipientForm key={worker.id+brand.id} ws={ws} id={worker.id} brandID={brand.id} brandName={brand.name} purpose="support" onBound={onChanged} />}
           {error && <ErrorText>{error}</ErrorText>}
           <p className="text-xs text-muted-foreground">
             A mailbox that sends cold email can't be used: take it off its sequences first, so customers' mail never mixes with replies to outreach.

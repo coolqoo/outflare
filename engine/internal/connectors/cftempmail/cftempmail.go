@@ -25,9 +25,9 @@ const repo = "https://github.com/coolqoo/cf_temp_mail"
 type Connector struct{}
 
 func (Connector) Definition() c.Definition {
-	return c.Definition{ID: ID, Name: "CF Temp Mail", Category: c.CategoryMailbox, BrandKind: c.KindBrand, Auth: c.AuthAPIKey, Website: repo, DocsURL: repo + "#api-reference",
-		Summary:     "Receive mail for selected addresses in the regular Outflare Inbox.",
-		Description: "After connecting, bind each envelope address to this connection’s brand. Its normal Inbox readers and authorized agents can read and triage imported messages. No outbound mail or changes to Worker messages.",
+	return c.Definition{ID: ID, Name: "CF Temp Mail", Category: c.CategoryMailbox, BrandKind: c.KindShared, Auth: c.AuthAPIKey, Website: repo, DocsURL: repo + "#api-reference",
+		Summary:     "Receive mail for selected addresses in the regular Inbox or Support.",
+		Description: "After connecting, bind each exact envelope address to one brand served by this Worker. Its normal Inbox readers and authorized agents can read and triage imported messages. No outbound mail or changes to Worker messages.",
 		Fields:      []c.Field{{Name: "origin", Label: "Worker HTTPS origin", Placeholder: "https://mail.example.com"}, {Name: "api_key", Label: "Worker API secret", Secret: true, Help: "The API_SECRET for your Worker. Outflare only makes GET requests."}}, Capabilities: []string{CapRead}}
 }
 

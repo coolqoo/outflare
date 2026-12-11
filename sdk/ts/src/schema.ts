@@ -20083,8 +20083,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Connect one CF Temp Mail recipient to the regular Inbox
-         * @description An unrestricted signed-in workspace owner or admin opts this exact Worker envelope address into its connection’s single brand. The normal brand Inbox and its authorized readers and agents can read and triage imported mail. Does not grant sending.
+         * Connect one CF Temp Mail recipient to the regular Inbox or Support
+         * @description An unrestricted signed-in workspace owner or admin binds one exact Worker delivery address to a brand served by the connection. Newly imported mail enters the selected inbox. Support readers and enabled support workflows can access support conversations. The same shared Worker can serve other brands through separate explicit address bindings. No sending.
          */
         post: operations["bindCFTempMailMailbox"];
         delete?: never;
@@ -25149,7 +25149,7 @@ export interface paths {
          * Use a mailbox for support
          * @description Scope: mailboxes.manage. From now on the mailbox's new mail goes to the support inbox instead of the sales
          *     inbox, and sequences never send from it. 409 `mailbox_in_use` while it sends for a sequence or campaign
-         *     (take it off them first) or when Outflare only knows it from a sequencer and can't read it.
+         *     (take it off them first) or when Outflare only knows it from a sequencer and can't read it. An active CF Temp Mail recipient may be selected by an unrestricted signed-in workspace owner or admin. Its support conversations receive mail and accept internal notes, but cannot send replies.
          */
         put: operations["addSupportMailbox"];
         post?: never;
@@ -66803,6 +66803,8 @@ export interface components {
                 until?: string | null;
                 note?: string;
             } | null;
+            /** @description The mailbox currently has an active CF Temp Mail recipient binding for its brand. */
+            cf_support_eligible?: boolean;
             /** @description False for a mailbox Outflare only knows from an outside sequencer. It can be allocated to that platform's campaigns, but Outflare cannot send from it, sync its inbox or warm it up. */
             has_login: boolean;
             /** @description What each connected sequencer account reports about it. */
@@ -69887,6 +69889,8 @@ export interface components {
              */
             mailbox_id: string | null;
             mailbox_email: string | null;
+            /** @description The source receives mail only. Internal notes and triage are available; email replies cannot be sent. */
+            receive_only?: boolean;
             /**
              * @description How it came in: a connected support mailbox, forwarding to the brand's support address, the chat on the website, or copied from another tool (see source).
              * @enum {string}
@@ -112918,6 +112922,11 @@ export interface operations {
                     brand_id: string;
                     /** Format: email */
                     recipient: string;
+                    /**
+                     * @default outreach
+                     * @enum {string}
+                     */
+                    purpose?: "outreach" | "support";
                 };
             };
         };
@@ -120767,7 +120776,10 @@ export interface operations {
     };
     listSupportMailboxes: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Filter by brand ID or handle. */
+                brand?: string;
+            };
             header?: never;
             path: {
                 /** @description The workspace ID, or its slug (its name in web app URLs). IDs never change; a slug can, so store IDs. */

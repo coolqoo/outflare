@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/outflareai/outflare/engine/internal/connectors/cftempmail"
+	"github.com/outflareai/outflare/engine/internal/support"
 	"github.com/outflareai/outflare/engine/internal/track"
 )
 
@@ -22,7 +23,7 @@ const cfBound = ` FROM cf_temp_mail_sync b JOIN mailboxes m ON m.id=b.mailbox_id
  JOIN integrations i ON i.id=b.integration_id AND i.workspace_id=m.workspace_id
  WHERE m.id=$1 AND m.workspace_id=$2 AND m.source='cf_temp_mail' AND m.status='active' AND NOT m.has_login
  AND m.integration_id=b.integration_id AND m.brand_id=b.brand_id AND m.email=b.recipient
- AND i.connector='cf_temp_mail' AND i.brand_id=b.brand_id AND i.status='connected'`
+ AND EXISTS (SELECT FROM cf_temp_mail_active_bindings v WHERE v.mailbox_id=m.id)`
 
 // Domain names are case-insensitive. Do not case-fold local parts, strip tags,
 // parse the display To header, or silently merge aliases.
@@ -76,7 +77,7 @@ func (s *Syncer) syncCF(ctx context.Context, ws, id string) (int, error) {
 		return 0, errors.New("CF Temp Mail connector store unavailable")
 	}
 	op, err := s.Connectors.Open(ctx, s.Pool, ws, integration)
-	if err == nil && (!op.Integration.UpdatedAt.Equal(version) || op.Creds["origin"] != origin || op.Integration.BrandID == nil || *op.Integration.BrandID != brand) {
+	if err == nil && (!op.Integration.UpdatedAt.Equal(version) || op.Creds["origin"] != origin) {
 		err = errors.New("connection no longer matches the recipient binding")
 	}
 	worker := cftempmail.Connector{}
@@ -95,7 +96,7 @@ func (s *Syncer) syncCF(ctx context.Context, ws, id string) (int, error) {
 					continue
 				}
 				var seen bool
-				e = s.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM inbound_messages WHERE integration_id=$1 AND external_id=$2)`, integration, it.ID).Scan(&seen)
+				e = s.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM inbound_messages WHERE integration_id=$1 AND external_id=$2 UNION ALL SELECT FROM cf_temp_mail_support_seen WHERE integration_id=$1 AND external_id=$2)`, integration, it.ID).Scan(&seen)
 				if e != nil {
 					break
 				}
@@ -130,8 +131,8 @@ func (s *Syncer) syncCF(ctx context.Context, ws, id string) (int, error) {
 			e = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 				// Serialize with connection/brand edits and mailbox pause/delete. Do not
 				// store a fetched body after its credential, owner or mapping changed.
-				var same int
-				err := tx.QueryRow(ctx, `SELECT 1`+cfBound+` AND i.updated_at=$3 AND b.next_page=$4 FOR UPDATE OF b,m,i`, id, ws, version, tail).Scan(&same)
+				var purpose string
+				err := tx.QueryRow(ctx, `SELECT m.purpose`+cfBound+` AND i.updated_at=$3 AND b.next_page=$4 FOR UPDATE OF b,m,i`, id, ws, version, tail).Scan(&purpose)
 				if err != nil {
 					return err
 				}
@@ -143,6 +144,25 @@ func (s *Syncer) syncCF(ctx context.Context, ws, id string) (int, error) {
 					body := ""
 					if d.Text != nil {
 						body = *d.Text
+					}
+					if purpose == support.PurposeSupport {
+						// The mailbox lock serializes this with concurrent syncs and switches.
+						tag, err := tx.Exec(ctx, `INSERT INTO cf_temp_mail_support_seen(integration_id,external_id)
+                            SELECT $1,$2 WHERE NOT EXISTS (SELECT FROM inbound_messages WHERE integration_id=$1 AND external_id=$2)
+                            ON CONFLICT DO NOTHING`, integration, d.ID)
+						if err != nil {
+							return err
+						}
+						if tag.RowsAffected() == 0 {
+							continue
+						}
+						_, err = support.Intake(ctx, tx, support.Email{WorkspaceID: ws, BrandID: &brand, MailboxID: id, From: cfText(sender, 1024),
+							FromName: cfText(name, 1024), To: recipient, Subject: cfText(d.Subject, 4096), Body: body, Received: d.ReceivedAt})
+						if err != nil {
+							return err
+						}
+						added++
+						continue
 					}
 					tag, e := tx.Exec(ctx, `INSERT INTO inbound_messages(workspace_id,brand_id,mailbox_id,uidvalidity,uid,from_email,from_name,to_email,subject,body,kind,read,received_at,source,integration_id,external_id)
       VALUES($1,$2,$3,0,nextval('inbound_external_uid_seq'),$4,$5,$6,$7,$8,'other',$9,$10,'cf_temp_mail',$11,$12)

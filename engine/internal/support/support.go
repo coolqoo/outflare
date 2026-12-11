@@ -154,7 +154,11 @@ func Intake(ctx context.Context, tx pgx.Tx, e Email) (Received, error) {
 	}
 	var record *string
 	if from != "" {
-		ids, err := customers.EnsurePeople(ctx, tx, ws, "first_party", "support", []customers.Person{{Email: from, Name: e.FromName}})
+		brand := ""
+		if e.BrandID != nil {
+			brand = *e.BrandID
+		}
+		ids, err := customers.EnsurePeopleIn(ctx, tx, ws, brand, "first_party", "support", []customers.Person{{Email: from, Name: e.FromName}})
 		if err != nil {
 			return out, err
 		}
@@ -274,18 +278,21 @@ const (
 func QueueReply(ctx context.Context, tx pgx.Tx, r Reply) (string, error) {
 	var mailboxID, inboundID, replyFrom, brandID *string
 	var contact, subject, channel string
-	var mbStatus, mbPurpose, mbEmail, mbName *string
+	var mbStatus, mbPurpose, mbEmail, mbName, mbSource *string
 	err := tx.QueryRow(ctx, `
 		SELECT c.mailbox_id::text, c.inbound_address_id::text, c.reply_from, c.brand_id::text, c.contact_email, c.subject, c.channel,
-			m.status, m.purpose, m.email, m.display_name
+			m.status, m.purpose, m.email, m.display_name, m.source
 		FROM support_conversations c LEFT JOIN mailboxes m ON m.id = c.mailbox_id
 		WHERE c.id = $1 AND c.workspace_id = $2 FOR UPDATE OF c`, r.ConversationID, r.WorkspaceID,
-	).Scan(&mailboxID, &inboundID, &replyFrom, &brandID, &contact, &subject, &channel, &mbStatus, &mbPurpose, &mbEmail, &mbName)
+	).Scan(&mailboxID, &inboundID, &replyFrom, &brandID, &contact, &subject, &channel, &mbStatus, &mbPurpose, &mbEmail, &mbName, &mbSource)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrNotFound
 	}
 	if err != nil {
 		return "", err
+	}
+	if mbSource != nil && *mbSource == "cf_temp_mail" {
+		return "", ErrBlocked{"CF Temp Mail only receives email. Add an internal note or reply separately from a verified sender."}
 	}
 	if channel == ChannelChat {
 		return queueChatReply(ctx, tx, r)
