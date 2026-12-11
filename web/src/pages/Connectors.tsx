@@ -15,7 +15,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Switch } from "@/components/ui/switch";
 import { ConnectorLogo } from "@/components/connector-logo";
 import { type ConnectionUsage, UsageLimits, usageLine } from "./ConnectionUsage";
-import { CFTempInbox } from "./CFTempInbox";
+import { CFRecipientForm } from "./CFTempInbox";
 import { SupplierMailboxes } from "./SupplierMailboxes";
 import { LiveUpdates } from "@/components/live-updates";
 import { ImportDialog } from "./ImportDialog";
@@ -244,7 +244,11 @@ export function Connectors({ ws, canManage, canVerify, canImport, open, setOpen,
   if (open && !openCategory && !named) {
     // Pages for one integration plug in here, by capability.
     const i = integrations?.find((x) => x.id === open);
-    if (canManage && i?.connector === "cf_temp_mail") return <CFTempInbox key={ws + i.id} ws={ws} id={i.id} brandID={i.brand_id ?? ""} brandName={brands.find(b => b.id === i.brand_id)?.name ?? ""} onBack={() => setOpen()} />;
+    if (canManage && i?.connector === "cf_temp_mail") return <section className="space-y-4">
+      <PageHeader title="Add an inbox recipient" back={{label:"Connectors", onClick:() => setOpen()}} />
+      <CFRecipientForm key={ws+i.id+brand?.id} ws={ws} id={i.id} brandID={brand?.id ?? i.brand_id ?? ""} brandName={brand?.name ?? "this brand"} purpose="outreach" />
+      <Button variant="ghost" onClick={() => go("support")}>Use for customer support instead</Button>
+    </section>;
     if (i?.capabilities.includes("vendor.mailboxes")) return <SupplierMailboxes ws={ws} integrationId={i.id} supplier={i.connector_name} canManage={canVerify} onBack={() => setOpen()} />;
     const paid = !!i && usage.has(i.id);
     return (

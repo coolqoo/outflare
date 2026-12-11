@@ -89,6 +89,7 @@ type supportConversationView struct {
 	} `json:"contact"`
 	MailboxID    *string `json:"mailbox_id"`
 	MailboxEmail *string `json:"mailbox_email"`
+	ReceiveOnly  bool    `json:"receive_only"`
 	// How it came in: mailbox (a connected support mailbox) or forwarding
 	// (the brand's support address); for forwarding, the address and the
 	// business's own address replies go out from.
@@ -159,7 +160,7 @@ const supportConversationSelect = `
 	SELECT c.id::text, c.brand_id::text, c.record_id::text, COALESCE(NULLIF(r.name, ''), ''),
 		COALESCE(NULLIF(c.contact_email, ''), (SELECT ri.value FROM record_identities ri WHERE ri.record_id = c.record_id AND ri.namespace = 'email'
 			AND ri.valid_to IS NULL ORDER BY ri.verified DESC, ri.valid_from LIMIT 1), ''),
-		c.mailbox_id::text, m.email, CASE WHEN c.source <> 'outflare' THEN 'imported' WHEN c.channel = 'chat' THEN 'chat' WHEN c.inbound_address_id IS NOT NULL AND c.mailbox_id IS NULL THEN 'forwarding' ELSE 'mailbox' END,
+		c.mailbox_id::text, m.email, COALESCE(m.source='cf_temp_mail',false), CASE WHEN c.source <> 'outflare' THEN 'imported' WHEN c.channel = 'chat' THEN 'chat' WHEN c.inbound_address_id IS NOT NULL AND c.mailbox_id IS NULL THEN 'forwarding' ELSE 'mailbox' END,
 		ia.local_part, c.reply_from, c.channel, c.subject, c.status,
 		c.assignee_id::text, COALESCE(NULLIF(u.name, ''), u.email), c.team_id::text, t.name,
 		c.tags, c.unread, c.last_from,
@@ -188,7 +189,7 @@ func (s *Server) scanSupportConversation(row pgx.CollectableRow) (supportConvers
 	var ratingRemark *string
 	var ratedAt *time.Time
 	var ai supportAIView
-	err := row.Scan(&v.ID, &v.BrandID, &v.RecordID, &v.Contact.Name, &v.Contact.Email, &v.MailboxID, &v.MailboxEmail,
+	err := row.Scan(&v.ID, &v.BrandID, &v.RecordID, &v.Contact.Name, &v.Contact.Email, &v.MailboxID, &v.MailboxEmail, &v.ReceiveOnly,
 		&v.Via, &v.InboundAddress, &v.ReplyFrom, &v.Channel, &v.Subject, &v.Status, &assigneeID, &assigneeName, &teamID, &teamName, &v.Tags, &v.Unread, &v.LastFrom,
 		&v.Preview, &v.Messages, &v.FirstMessageAt, &v.FirstReplyAt, &v.ClosedAt, &v.LastMessageAt, &v.CreatedAt,
 		&v.SLA.ReplyDueAt, &v.SLA.ReplyBreachedAt, &v.SLA.ResolveDueAt, &v.SLA.ResolveBreachedAt, &v.IdentityVerified, &v.VisitorSeenAt,
@@ -926,9 +927,15 @@ type supportMailboxView struct {
 
 func (s *Server) listSupportMailboxes(w http.ResponseWriter, r *http.Request) {
 	a := accessFrom(r.Context())
+	sel, ok := s.brandFilter(w, r)
+	if !ok {
+		return
+	}
+	args := []any{a.WorkspaceID}
+	clause := sel.sql("brand_id", &args)
 	rows, err := s.pool.Query(r.Context(), `
 		SELECT id::text, email, display_name, brand_id::text, status, last_synced_at, sync_error FROM mailboxes
-		WHERE workspace_id = $1 AND purpose = 'support' ORDER BY email`, a.WorkspaceID)
+		WHERE workspace_id = $1 AND purpose = 'support'`+clause+` ORDER BY email`, args...)
 	if err != nil {
 		s.internal(w, r, err)
 		return
@@ -961,17 +968,36 @@ func (s *Server) setMailboxPurpose(w http.ResponseWriter, r *http.Request, purpo
 	ctx := r.Context()
 	var view supportMailboxView
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		var old string
+		var old, source string
 		var login bool
-		err := tx.QueryRow(ctx, `SELECT purpose, has_login FROM mailboxes WHERE id = $1 AND workspace_id = $2 FOR UPDATE`, id, a.WorkspaceID).Scan(&old, &login)
+		err := tx.QueryRow(ctx, `SELECT purpose, has_login, source FROM mailboxes WHERE id = $1 AND workspace_id = $2 FOR UPDATE`, id, a.WorkspaceID).Scan(&old, &login, &source)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound
 		}
 		if err != nil {
 			return err
 		}
+		if source == "cf_temp_mail" && !cfMailboxAdmin(a) {
+			return errCFAdmin
+		}
 		if purpose == support.PurposeSupport && old != purpose {
-			if !login {
+			if source == "cf_temp_mail" {
+				var integration, origin string
+				err := tx.QueryRow(ctx, `SELECT v.integration_id,v.origin FROM cf_temp_mail_active_bindings v JOIN integrations i ON i.id=v.integration_id WHERE v.mailbox_id=$1 FOR UPDATE OF i`, id).Scan(&integration, &origin)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return supportConflict("This recipient no longer has an active Worker connection for its brand.")
+				}
+				if err != nil {
+					return err
+				}
+				if s.integrations == nil {
+					return supportConflict("The connector store is unavailable.")
+				}
+				op, err := s.integrations.Open(ctx, tx, a.WorkspaceID, integration)
+				if err != nil || op.Creds["origin"] != origin {
+					return supportConflict("Reconnect this recipient to its currently authorized Worker.")
+				}
+			} else if !login {
 				return supportConflict("Outflare can't read this mailbox: it only knows it from a sequencer. Connect it with its login first.")
 			}
 			var sequences int
@@ -999,6 +1025,8 @@ func (s *Server) setMailboxPurpose(w http.ResponseWriter, r *http.Request, purpo
 	})
 	var conflict supportConflict
 	switch {
+	case errors.Is(err, errCFAdmin):
+		writeError(w, r, 403, "forbidden", errCFAdmin.Error())
 	case errors.Is(err, errNotFound):
 		writeError(w, r, http.StatusNotFound, "not_found", "mailbox not found")
 	case errors.As(err, &conflict):
@@ -1013,6 +1041,8 @@ func (s *Server) setMailboxPurpose(w http.ResponseWriter, r *http.Request, purpo
 }
 
 // supportConflict is a 409 with its message.
+var errCFAdmin = errors.New("A signed-in workspace owner or admin must change a CF Temp Mail recipient’s destination.")
+
 type supportConflict string
 
 func (e supportConflict) Error() string { return string(e) }

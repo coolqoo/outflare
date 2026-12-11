@@ -76,7 +76,8 @@ type mailboxView struct {
 	// False for a mailbox Outflare only knows from an outside platform:
 	// it can be allocated to that platform's campaigns but Outflare cannot
 	// send, sync or warm it up itself.
-	HasLogin bool `json:"has_login"`
+	HasLogin          bool `json:"has_login"`
+	CFSupportEligible bool `json:"cf_support_eligible"`
 	// What each connected platform account reports about it.
 	Platforms []mailboxPlatform `json:"platforms"`
 	CreatedAt time.Time         `json:"created_at"`
@@ -171,7 +172,7 @@ func scanMailbox(r pgx.CollectableRow) (mailboxView, error) {
 		&senderID, &senderName, &senderConfirmed,
 		&asg.SequenceID, &asg.SequenceName, &asg.State, &asg.NextSequenceID, &asg.Source, &asg.Reason,
 		&lock.Kind, &lock.SequenceID, &lock.TeamID, &lock.Until, &lock.Note,
-		&asg.IntegrationName, &asgConfirmed, &m.HasLogin, &m.Platforms,
+		&asg.IntegrationName, &asgConfirmed, &m.HasLogin, &m.CFSupportEligible, &m.Platforms,
 		&m.Lifecycle.Stage, &m.Lifecycle.Reason, &m.Lifecycle.Until, &m.Lifecycle.ChangedAt, &m.Lifecycle.AutoRest, &m.Lifecycle.PlanID)
 	if senderID != nil {
 		m.Sender = &mailboxSender{ID: *senderID, Name: *senderName, Confirmed: senderConfirmed}
@@ -204,7 +205,7 @@ const mailboxSelect = `
 	       m.sender_id::text, sn.name, m.sender_confirmed_at IS NOT NULL,
 	       ma.sequence_id::text, sq.name, ma.state, ma.next_sequence_id::text, ma.source, ma.reason,
 	       lk.kind, lk.sequence_id::text, lk.team_id::text, lk.until, lk.note,
-	       ai.name, ma.link_id IS NULL OR ma.confirmed_at IS NOT NULL, m.has_login,
+	       ai.name, ma.link_id IS NULL OR ma.confirmed_at IS NOT NULL, m.has_login, CASE WHEN m.source='cf_temp_mail' THEN EXISTS (SELECT FROM cf_temp_mail_active_bindings v WHERE v.mailbox_id=m.id) ELSE false END,
 	       COALESCE((SELECT jsonb_agg(jsonb_build_object('integration_id', mp.integration_id, 'integration_name', pi.name, 'status', mp.status,
 	                 'status_reason', mp.status_reason, 'daily_limit', mp.daily_limit, 'warmup_enabled', mp.warmup_enabled, 'warmup_score', mp.warmup_score,
 	                 'campaigns', cardinality(mp.campaign_ids), 'observed_at', mp.observed_at) ORDER BY pi.name)

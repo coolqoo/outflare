@@ -12,11 +12,15 @@ import (
 	"github.com/outflareai/outflare/engine/internal/quota"
 )
 
+func cfMailboxAdmin(a *access) bool {
+	return !(a.SessionID == "" || a.TokenID != "" || a.ViewID != "" || a.RoleID != nil || a.Brands != nil || (a.Role != auth.RoleOwner && a.Role != auth.RoleAdmin))
+}
+
 // Only a workspace administrator may grant normal brand Inbox readers access
 // to a recipient. The key is deployment-wide; headers can never grant access.
 func (s *Server) bindCFMailbox(w http.ResponseWriter, r *http.Request) {
 	a := accessFrom(r.Context())
-	if a.SessionID == "" || a.TokenID != "" || a.ViewID != "" || a.RoleID != nil || a.Brands != nil || (a.Role != auth.RoleOwner && a.Role != auth.RoleAdmin) {
+	if !cfMailboxAdmin(a) {
 		writeError(w, r, 403, "forbidden", "A signed-in workspace owner or admin must bind the recipient.")
 		return
 	}
@@ -38,8 +42,16 @@ func (s *Server) bindCFMailbox(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Recipient string `json:"recipient"`
 		BrandID   string `json:"brand_id"`
+		Purpose   string `json:"purpose"`
 	}
 	if !decode(w, r, &req) {
+		return
+	}
+	if req.Purpose == "" {
+		req.Purpose = "outreach"
+	}
+	if req.Purpose != "outreach" && req.Purpose != "support" {
+		writeError(w, r, 400, "invalid_request", "Choose outreach (regular Inbox) or support.")
 		return
 	}
 	email, ok := validEmail(req.Recipient)
@@ -54,9 +66,9 @@ func (s *Server) bindCFMailbox(w http.ResponseWriter, r *http.Request) {
 	var id string
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var tid string
-		err := tx.QueryRow(ctx, `SELECT id FROM integrations WHERE id=$1 AND workspace_id=$2 AND connector='cf_temp_mail' AND status='connected' AND brand_id=$3 FOR UPDATE`, it.ID, a.WorkspaceID, req.BrandID).Scan(&tid)
+		err := tx.QueryRow(ctx, `SELECT i.id FROM integrations i JOIN brands b ON b.id=$3 AND b.workspace_id=i.workspace_id AND b.status='active' WHERE i.id=$1 AND i.workspace_id=$2 AND i.connector='cf_temp_mail' AND i.status='connected' AND i.brand_kind IS DISTINCT FROM 'split' AND (i.brand_id=b.id OR i.brand_kind='shared') AND integration_serves(i,b.id) FOR UPDATE OF i,b`, it.ID, a.WorkspaceID, req.BrandID).Scan(&tid)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return errInvalid("Assign this connected Worker to this single brand before binding a recipient.")
+			return errInvalid("This active brand must be served by this connected Worker. Check the connection’s brand sharing settings.")
 		}
 		if err != nil {
 			return err
@@ -72,9 +84,9 @@ func (s *Server) bindCFMailbox(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		err = tx.QueryRow(ctx, `INSERT INTO mailboxes(workspace_id,brand_id,email,provider,smtp_host,smtp_port,smtp_username,imap_host,imap_port,imap_username,credentials,status,source,has_login,smtp_ok,integration_id)
-   VALUES($1,$2,$3,'other','',0,'','',0,'',''::bytea,'active','cf_temp_mail',false,false,$4)
-   ON CONFLICT DO NOTHING RETURNING id`, a.WorkspaceID, req.BrandID, email, it.ID).Scan(&id)
+		err = tx.QueryRow(ctx, `INSERT INTO mailboxes(workspace_id,brand_id,email,provider,smtp_host,smtp_port,smtp_username,imap_host,imap_port,imap_username,credentials,status,source,has_login,smtp_ok,integration_id,purpose)
+   VALUES($1,$2,$3,'other','',0,'','',0,'',''::bytea,'active','cf_temp_mail',false,false,$4,$5)
+   ON CONFLICT DO NOTHING RETURNING id`, a.WorkspaceID, req.BrandID, email, it.ID, req.Purpose).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errInvalid("This address is already a mailbox; its existing connection was not changed.")
 		}
@@ -88,7 +100,7 @@ func (s *Server) bindCFMailbox(w http.ResponseWriter, r *http.Request) {
 		if err = s.inbox.QueueNow(ctx, tx, a.WorkspaceID, id); err != nil {
 			return err
 		}
-		return record(ctx, tx, &a.principal, a.WorkspaceID, "mailbox.connected", "mailbox", id, map[string]any{"source": cftempmail.ID, "integration_id": it.ID, "brand_id": req.BrandID})
+		return record(ctx, tx, &a.principal, a.WorkspaceID, "mailbox.connected", "mailbox", id, map[string]any{"source": cftempmail.ID, "integration_id": it.ID, "brand_id": req.BrandID, "purpose": req.Purpose})
 	})
 	var invalid errInvalid
 	switch {
