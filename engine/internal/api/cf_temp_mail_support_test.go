@@ -23,14 +23,14 @@ func TestCFTempMailSupport(t *testing.T) {
 	const addrA = "Inbox+a@receiver.example"
 	const addrB = "inbox+b@receiver.example"
 	rows := []map[string]any{}
-	add := func(n int, env, sub string) {
-		rows = append(rows, map[string]any{"id": fmt.Sprintf("00000000-0000-4000-8000-%012d", n), "address": env, "toAddress": "Help <help@brand-a.example>", "sender": "One Person <writer@example.test>", "subject": sub, "textBody": "Support fixture", "receivedAt": "2025-03-01T12:00:00Z", "isRead": false})
+	add := func(n int, to, sub string) {
+		rows = append(rows, map[string]any{"id": fmt.Sprintf("00000000-0000-4000-8000-%012d", n), "address": "forwarded@example.com", "toAddress": to, "sender": "One Person <writer@example.test>", "subject": sub, "textBody": "Support fixture", "receivedAt": "2025-03-01T12:00:00Z", "isRead": false})
 	}
-	add(1, "Inbox+a@RECEIVER.example", "Already in regular Inbox")
+	add(1, addrA, "Already in regular Inbox")
 	var hits atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
-		if r.Method != "GET" || r.URL.Query().Has("to_address") || r.Header.Get("Authorization") != "Bearer fixture" {
+		if r.Method != "GET" || r.Header.Get("Authorization") != "Bearer fixture" {
 			t.Error("unexpected Worker request")
 			w.WriteHeader(400)
 			return
@@ -42,6 +42,8 @@ func TestCFTempMailSupport(t *testing.T) {
 			if q.Get("pageSize") == "1" {
 				size = 1
 				items = []map[string]any{}
+			} else if to := q.Get("to_address"); to != addrA && to != addrB {
+				t.Error("missing or incorrect To address")
 			}
 			json.NewEncoder(w).Encode(map[string]any{"page": 1, "pageSize": size, "totalPages": 1, "items": items})
 			return

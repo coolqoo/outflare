@@ -27,7 +27,7 @@ type Connector struct{}
 func (Connector) Definition() c.Definition {
 	return c.Definition{ID: ID, Name: "CF Temp Mail", Category: c.CategoryMailbox, BrandKind: c.KindShared, Auth: c.AuthAPIKey, Website: repo, DocsURL: repo + "#api-reference",
 		Summary:     "Receive mail for selected addresses in the regular Inbox or Support.",
-		Description: "After connecting, bind each exact envelope address to one brand served by this Worker. Its normal Inbox readers and authorized agents can read and triage imported messages. No outbound mail or changes to Worker messages.",
+		Description: "After connecting, bind each exact To address to one brand served by this Worker. Its normal Inbox readers and authorized agents can read and triage imported messages. No outbound mail or changes to Worker messages.",
 		Fields:      []c.Field{{Name: "origin", Label: "Worker HTTPS origin", Placeholder: "https://mail.example.com"}, {Name: "api_key", Label: "Worker API secret", Secret: true, Help: "The API_SECRET for your Worker. Outflare only makes GET requests."}}, Capabilities: []string{CapRead}}
 }
 
@@ -35,7 +35,6 @@ func (Connector) Definition() c.Definition {
 // separate verification-code/link fields, HTML, or arbitrary new metadata.
 type Summary struct {
 	ID         string    `json:"id"`
-	Address    string    `json:"address"`
 	To         string    `json:"toAddress"`
 	Sender     string    `json:"sender"`
 	Subject    string    `json:"subject"`
@@ -115,9 +114,20 @@ func get(ctx context.Context, cl *c.Client, creds c.Creds, path string, out any)
 	return nil
 }
 
-func (Connector) List(ctx context.Context, cl *c.Client, creds c.Creds, page, size int) (Page, error) {
+func (Connector) List(ctx context.Context, cl *c.Client, creds c.Creds, recipient string, page, size int) (Page, error) {
+	if recipient == "" {
+		return Page{}, c.Errf(c.ErrInvalid, "A CF Temp Mail recipient is required.")
+	}
+	return list(ctx, cl, creds, recipient, page, size)
+}
+
+func list(ctx context.Context, cl *c.Client, creds c.Creds, recipient string, page, size int) (Page, error) {
 	var p Page
-	e := get(ctx, cl, creds, "/api/emails?page="+strconv.Itoa(page)+"&pageSize="+strconv.Itoa(size), &p)
+	q := url.Values{"page": {strconv.Itoa(page)}, "pageSize": {strconv.Itoa(size)}}
+	if recipient != "" {
+		q.Set("to_address", recipient)
+	}
+	e := get(ctx, cl, creds, "/api/emails?"+q.Encode(), &p)
 	if errors.Is(e, ErrMissing) {
 		e = c.Errf(c.ErrInvalid, "The Worker inbox endpoint was not found.")
 	}
@@ -126,8 +136,9 @@ func (Connector) List(ctx context.Context, cl *c.Client, creds c.Creds, page, si
 	}
 	return p, e
 }
-func (v Connector) Test(ctx context.Context, cl *c.Client, creds c.Creds) (c.Account, error) {
-	_, e := v.List(ctx, cl, creds, 1, 1)
+func (Connector) Test(ctx context.Context, cl *c.Client, creds c.Creds) (c.Account, error) {
+	// The credential probe runs before a mailbox has been bound.
+	_, e := list(ctx, cl, creds, "", 1, 1)
 	return c.Account{}, e
 }
 func (Connector) Read(ctx context.Context, cl *c.Client, creds c.Creds, id string) (Detail, error) {

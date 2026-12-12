@@ -56,7 +56,7 @@ func (s *Server) bindCFMailbox(w http.ResponseWriter, r *http.Request) {
 	}
 	email, ok := validEmail(req.Recipient)
 	if !ok || strings.ContainsAny(email, "*\r\n") || !validUUID(req.BrandID) {
-		writeError(w, r, 400, "invalid_request", "Choose one brand and one exact envelope recipient (not a wildcard or a display name).")
+		writeError(w, r, 400, "invalid_request", "Choose one brand and one exact To address (not a wildcard or a display name).")
 		return
 	}
 	if !s.allowQuota(w, r, a.WorkspaceID, quota.Mailboxes, 1) {
