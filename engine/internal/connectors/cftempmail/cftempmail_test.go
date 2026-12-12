@@ -13,6 +13,7 @@ import (
 
 func TestReader(t *testing.T) {
 	const id = "22222222-2222-4222-8222-222222222222"
+	const recipient = "info+support@example.com"
 	creds := c.Creds{"origin": "https://mail.example.com", "api_key": "cf_test_dummy"}
 	ctx := context.Background()
 	calls := 0
@@ -23,10 +24,10 @@ func TestReader(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/api/emails":
-			if r.URL.Query().Get("page") != "2" || r.URL.Query().Get("pageSize") != "20" {
+			if r.URL.Query().Get("page") != "2" || r.URL.Query().Get("pageSize") != "20" || r.URL.Query().Get("to_address") != recipient {
 				t.Error("unexpected pagination")
 			}
-			fmt.Fprintf(w, `{"page":2,"pageSize":20,"totalPages":2,"items":[{"id":%q,"address":"info@example.com","subject":"Hello","receivedAt":"2026-01-01T00:00:00Z"}]}`, id)
+			fmt.Fprintf(w, `{"page":2,"pageSize":20,"totalPages":2,"items":[{"id":%q,"toAddress":"info+support@example.com","subject":"Hello","receivedAt":"2026-01-01T00:00:00Z"}]}`, id)
 		case "/api/emails/" + id:
 			fmt.Fprintf(w, `{"id":%q,"textBody":"Plain text","htmlBody":"other"}`, id)
 		default:
@@ -37,7 +38,7 @@ func TestReader(t *testing.T) {
 	defer origin.Close()
 	cl := &c.Client{BaseURLs: map[string]string{ID: origin.URL}}
 	v := Connector{}
-	p, e := v.List(ctx, cl, creds, 2, 20)
+	p, e := v.List(ctx, cl, creds, recipient, 2, 20)
 	if e != nil || len(p.Items) != 1 || p.Items[0].ID != id {
 		t.Fatalf("unexpected list: %v", e)
 	}

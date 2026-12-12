@@ -15,9 +15,8 @@ import (
 	"github.com/outflareai/outflare/engine/internal/track"
 )
 
-// A Worker exposes offset pages ordered by sender-supplied Date (not arrival)
-// and has no envelope filter. Revisit the head and rotate through the tail;
-// an old-dated or Bcc message is not discarded by a fabricated timestamp cursor.
+// Worker pages are ordered by sender-supplied Date, not arrival. Revisit
+// the recipient’s newest page and rotate through its older pages.
 const cfPageSize = 20
 const cfBound = ` FROM cf_temp_mail_sync b JOIN mailboxes m ON m.id=b.mailbox_id
  JOIN integrations i ON i.id=b.integration_id AND i.workspace_id=m.workspace_id
@@ -25,13 +24,6 @@ const cfBound = ` FROM cf_temp_mail_sync b JOIN mailboxes m ON m.id=b.mailbox_id
  AND m.integration_id=b.integration_id AND m.brand_id=b.brand_id AND m.email=b.recipient
  AND EXISTS (SELECT FROM cf_temp_mail_active_bindings v WHERE v.mailbox_id=m.id)`
 
-// Domain names are case-insensitive. Do not case-fold local parts, strip tags,
-// parse the display To header, or silently merge aliases.
-func sameCFEnvelope(a, b string) bool {
-	al, ad, ok := strings.Cut(a, "@")
-	bl, bd, yes := strings.Cut(b, "@")
-	return ok && yes && al != "" && ad != "" && al == bl && strings.EqualFold(ad, bd)
-}
 func cfText(s string, n int) string {
 	s = strings.ReplaceAll(s, "\x00", "")
 	if len(s) <= n {
@@ -84,15 +76,20 @@ func (s *Syncer) syncCF(ctx context.Context, ws, id string) (int, error) {
 	imported := 0
 	if err == nil {
 		next := 2
-		for j, p := range []int{1, tail} {
-			page, e := worker.List(ctx, op.Client, op.Creds, p, cfPageSize)
+		pages := []int{1, tail}
+		for j, p := range pages {
+			page, e := worker.List(ctx, op.Client, op.Creds, recipient, p, cfPageSize)
 			if e != nil {
 				err = e
 				break
 			}
+			// A saved page from the unfiltered inbox may exceed this recipient’s last page.
+			if j == 0 && tail > page.TotalPages {
+				pages[1] = 2
+			}
 			var details []cftempmail.Detail
 			for _, it := range page.Items {
-				if !sameCFEnvelope(it.Address, recipient) || !cfUUID(it.ID) {
+				if it.To != recipient || !cfUUID(it.ID) {
 					continue
 				}
 				var seen bool
@@ -111,7 +108,7 @@ func (s *Syncer) syncCF(ctx context.Context, ws, id string) (int, error) {
 					e = readErr
 					break
 				}
-				if d.ID == it.ID && sameCFEnvelope(d.Address, recipient) && !d.ReceivedAt.IsZero() {
+				if d.ID == it.ID && d.To == recipient && !d.ReceivedAt.IsZero() {
 					if d.Text != nil {
 						body := cfText(*d.Text, maxBody)
 						d.Text = &body

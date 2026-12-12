@@ -20084,7 +20084,7 @@ export interface paths {
         put?: never;
         /**
          * Connect one CF Temp Mail recipient to the regular Inbox or Support
-         * @description An unrestricted signed-in workspace owner or admin binds one exact Worker delivery address to a brand served by the connection. Newly imported mail enters the selected inbox. Support readers and enabled support workflows can access support conversations. The same shared Worker can serve other brands through separate explicit address bindings. No sending.
+         * @description An unrestricted signed-in workspace owner or admin binds one exact Worker To address (to_address) to a brand served by the connection. Newly imported mail enters the selected inbox. Support readers and enabled support workflows can access support conversations. The same shared Worker can serve other brands through separate explicit address bindings. No sending.
          */
         post: operations["bindCFTempMailMailbox"];
         delete?: never;

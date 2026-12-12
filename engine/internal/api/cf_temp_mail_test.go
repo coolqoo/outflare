@@ -23,9 +23,8 @@ func TestCFTempMailInbox(t *testing.T) {
 	const second = "22222222-2222-4222-8222-222222222222"
 	const third = "33333333-3333-4333-8333-333333333333"
 	const addr = "ana@send-acme.test"
-	const to = "Named user <wrong@example.com>"
-	row := func(id, address string) map[string]any {
-		return map[string]any{"id": id, "address": address, "toAddress": to, "sender": "Ana <ana@example.com>", "subject": "New request", "receivedAt": "2025-01-01T00:00:00Z", "isRead": false, "htmlBody": "<p>Hello <b>team</b></p>", "verificationLink": "should not appear"}
+	row := func(id, to string) map[string]any {
+		return map[string]any{"id": id, "address": "forwarded@example.com", "toAddress": to, "sender": "Ana <ana@example.com>", "subject": "New request", "receivedAt": "2025-01-01T00:00:00Z", "isRead": false, "htmlBody": "<p>Hello <b>team</b></p>", "verificationLink": "should not appear"}
 	}
 	var reads, details atomic.Int32
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -36,12 +35,12 @@ func TestCFTempMailInbox(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/emails":
 			q := r.URL.Query()
-			if q.Has("to_address") {
-				t.Error("display To cannot select this mailbox")
-			}
 			if q.Get("pageSize") == "1" {
 				fmt.Fprint(w, `{"page":1,"pageSize":1,"totalPages":1,"items":[]}`)
 				return
+			}
+			if q.Get("to_address") != addr {
+				t.Error("expected the bound recipient on every page")
 			}
 			switch q.Get("page") {
 			case "1":
@@ -60,7 +59,7 @@ func TestCFTempMailInbox(t *testing.T) {
 			details.Add(1)
 			json.NewEncoder(w).Encode(row(third, "wrong@example.com"))
 		default:
-			t.Error("unexpected detail outside envelope")
+			t.Error("unexpected detail for another To address")
 			w.WriteHeader(404)
 		}
 	}))
