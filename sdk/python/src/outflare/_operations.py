@@ -45979,7 +45979,7 @@ class Operations(_Mixin):
     ) -> Any:
         """Check a mailbox for new mail now.
 
-        Scope: mailboxes.manage. Active mailboxes are also synced automatically every two minutes.
+        Scope: mailboxes.manage. Active mailboxes normally sync about every two minutes, or every ten minutes for CF Temp Mail.
 
         Needs: the mailboxes.manage scope.
         POST /v1/workspaces/{ws}/mailboxes/{id}/sync

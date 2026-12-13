@@ -4500,7 +4500,7 @@ export interface paths {
         put?: never;
         /**
          * Check a mailbox for new mail now
-         * @description Scope: mailboxes.manage. Active mailboxes are also synced automatically every two minutes.
+         * @description Scope: mailboxes.manage. Active mailboxes normally sync about every two minutes, or every ten minutes for CF Temp Mail.
          */
         post: operations["syncMailbox"];
         delete?: never;

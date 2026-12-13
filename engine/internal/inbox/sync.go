@@ -32,8 +32,10 @@ import (
 const JobSync = "mailbox.sync"
 
 const (
-	// syncEvery is how often each active mailbox is checked for new mail.
-	syncEvery = 2 * time.Minute
+	// syncEvery is the usual mailbox polling interval. CF Temp Mail lists
+	// and counts mail on every page, even when there is nothing new.
+	syncEvery   = 2 * time.Minute
+	cfSyncEvery = 10 * time.Minute
 	// batch is the most messages read in one sync; the next sync continues.
 	batch = 200
 	// firstSyncBack is how far back the first sync of a mailbox reads, so
@@ -93,29 +95,36 @@ type syncPayload struct {
 	MailboxID string `json:"mailbox_id"`
 }
 
-// QueueDue queues a sync for each active mailbox not synced recently. A
-// mailbox whose syncs keep failing waits twice as long after each failure,
-// up to maxBackoff doublings. The idempotency key stops a slow sync being
-// queued twice.
+// QueueDue applies the longer of the mailbox interval and failure backoff.
+// The idempotency key deduplicates jobs within each polling interval.
 func (s *Syncer) QueueDue(ctx context.Context) (int, error) {
 	rows, err := s.Pool.Query(ctx, `
-		SELECT id::text, workspace_id::text FROM mailboxes
-		WHERE status = 'active' AND (has_login OR source = 'cf_temp_mail')
-		  AND (last_synced_at IS NULL OR last_synced_at < now() - make_interval(secs => $1 * power(2, least(sync_failures, $2))))`,
-		syncEvery.Seconds(), maxBackoff)
+		WITH active AS (
+			SELECT id, workspace_id, last_synced_at, sync_failures,
+			       CASE WHEN source = 'cf_temp_mail' THEN $3::bigint ELSE $1::bigint END AS poll_seconds
+			FROM mailboxes WHERE status = 'active' AND (has_login OR source = 'cf_temp_mail')
+		)
+		SELECT id::text, workspace_id::text, poll_seconds FROM active
+		WHERE last_synced_at IS NULL OR last_synced_at < now() - make_interval(
+			secs => greatest(poll_seconds, $1 * power(2, least(sync_failures, $2))))`,
+		int64(syncEvery/time.Second), maxBackoff, int64(cfSyncEvery/time.Second))
 	if err != nil {
 		return 0, err
 	}
-	type due struct{ id, ws string }
+	type due struct {
+		id, ws  string
+		seconds int64
+	}
 	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (due, error) {
 		var d due
-		return d, r.Scan(&d.id, &d.ws)
+		return d, r.Scan(&d.id, &d.ws, &d.seconds)
 	})
 	if err != nil {
 		return 0, err
 	}
-	bucket := strconv.FormatInt(time.Now().Unix()/int64(syncEvery.Seconds()), 10)
+	now := time.Now().Unix()
 	for _, d := range list {
+		bucket := strconv.FormatInt(now/d.seconds, 10)
 		if err := s.queue(ctx, s.Pool, d.ws, d.id, d.id+":"+bucket); err != nil {
 			return 0, err
 		}
