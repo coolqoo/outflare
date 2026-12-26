@@ -331,6 +331,21 @@ If the page still carries the platform's own snippet, the script does nothing fo
 
 A site with a Content Security Policy allows `https://connect.facebook.net` in `script-src` and `https://www.facebook.com` in `connect-src` and `img-src` for Meta, and `https://analytics.tiktok.com` in `script-src` and `connect-src` for TikTok.
 
+## Built-in widgets (Support chat)
+
+The same snippet can load your brand's enabled [Support chat widget](support-inbox.md#chat-on-your-website), so sites that already run `site.js` need no second script tag.
+
+1. Add and enable a chat widget for the brand under **Inbox → Support settings** (the cog at the top of the views column).
+2. On **Website tracking**, turn on **Load the Support chat widget** on the site's script (`chat_widget` on the site key). Until the brand has an enabled chat widget, the switch stays off and links to Support settings.
+
+From the next page a visitor opens, `site.js`:
+
+- **Matches the page's origin.** Outflare returns the brand's enabled chat widget whose `allowed_origins` match the request's `Origin`, preferring an exact origin match over a wildcard (such as `https://*.example.com`). Pages whose origin matches no enabled widget load nothing, matching the chat iframe's `frame-ancestors` policy.
+- **Avoids duplicates.** If the page already includes the standalone chat embed script (`/chat/ofw_.../widget.js`) or `window.__outflareChat` is already set, `site.js` leaves it in charge and does not load a second copy.
+- **Loads without analytics or marketing consent.** The chat widget is a functional, user-initiated support widget, so it is not gated on analytics or marketing consent choices.
+- **Follows your own-domain proxy.** When `site.js` is served from your own domain (such as `/ofx/site.js`), it loads the widget from the same base path (`/ofx/chat/<key>/widget.js`), so the `/ofx/` rewrite covers it automatically.
+- **Can be skipped per page or site.** Add `data-chat="off"` to the `site.js` tag to keep the chat widget off on that page, or `data-widgets="off"` to turn off all built-in widgets loaded by `site.js`.
+
 ## Recordings and heatmaps
 
 The same snippet records visits and counts clicks and scrolling once a brand turns them on: see [Session recordings and heatmaps](session-recordings.md). `data-replay="off"` on the snippet keeps both off for a site.

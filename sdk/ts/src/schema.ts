@@ -55583,6 +55583,10 @@ export interface components {
             tiktok_pixel: boolean;
             /** @description The pixel the brand's TikTok Ads conversions go to; empty when the brand sends TikTok Ads no conversions, and then tiktok_pixel can't be turned on. */
             tiktok_pixel_id: string;
+            /** @description The script loads the brand's matching enabled support chat widget, so the site needs no separate chat embed snippet. Off by default. */
+            chat_widget: boolean;
+            /** @description The key of the brand's enabled support chat widget that overlaps this site key's origins (or the brand's first enabled one); empty when the brand has no enabled chat widget, and then chat_widget can't be turned on. */
+            chat_widget_key: string;
             /** @description Optional: a short script for the top of the site's <head>, above everything else. On a returning visitor's next visit it hides just the parts their test versions change, for a second at most, so they never see the original first. */
             flicker_guard: string;
             own_domain: components["schemas"]["SiteOwnDomain"];
@@ -56456,6 +56460,8 @@ export interface components {
             meta_pixel?: boolean;
             /** @description Load the pixel the brand's TikTok Ads conversions go to from the script, and send it the conversions a page causes with the server's event id (off by default). Refused with invalid_request until the brand sends TikTok Ads a conversion. */
             tiktok_pixel?: boolean;
+            /** @description Load the brand's matching enabled support chat widget from the script (off by default). Refused with invalid_request until the brand has an enabled chat widget. */
+            chat_widget?: boolean;
         };
         /** @description A connection's live updates, its own webhook address. */
         ConnectionHook: {
@@ -122641,6 +122647,14 @@ export interface operations {
                                     /** @description Their phone number in E.164 form, hashed. */
                                     phone_number?: string;
                                 };
+                            };
+                        };
+                        /** @description Only when the key loads built-in widgets (its chat_widget) and the brand has an enabled one whose allowed origins match the request's Origin. */
+                        widgets?: {
+                            /** @description The brand's matching enabled support chat widget. */
+                            chat?: {
+                                /** @description The chat widget's public key (ofw_...). */
+                                key: string;
                             };
                         };
                     };

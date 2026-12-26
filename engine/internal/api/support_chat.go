@@ -285,6 +285,8 @@ func (s *Server) saveChatWidget(w http.ResponseWriter, r *http.Request, a *acces
 		s.internal(w, r, err)
 		return
 	}
+	s.widgetCache.invalidate(deref(cur.BrandID))
+	s.widgetCache.invalidate(deref(brand))
 	status := http.StatusOK
 	if action == "support.chat_widget_created" {
 		status = http.StatusCreated
@@ -336,16 +338,17 @@ func (s *Server) deleteChatWidget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	var brand *string
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if ok, err := s.chatWidgetWritable(ctx, tx, a, id); err != nil || !ok {
 			return cmpErr(err, errNotFound)
 		}
-		tag, err := tx.Exec(ctx, `DELETE FROM support_chat_widgets WHERE id = $1 AND workspace_id = $2`, id, a.WorkspaceID)
+		err := tx.QueryRow(ctx, `DELETE FROM support_chat_widgets WHERE id = $1 AND workspace_id = $2 RETURNING brand_id::text`, id, a.WorkspaceID).Scan(&brand)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound
+		}
 		if err != nil {
 			return err
-		}
-		if tag.RowsAffected() == 0 {
-			return errNotFound
 		}
 		return record(ctx, tx, &a.principal, a.WorkspaceID, "support.chat_widget_deleted", "support_chat_widget", id, nil)
 	})
@@ -357,6 +360,7 @@ func (s *Server) deleteChatWidget(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
+	s.widgetCache.invalidate(deref(brand))
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -463,6 +467,7 @@ func (s *Server) chatLoader(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=300")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cross-Origin-Resource-Policy", "cross-origin")
 	_, _ = w.Write([]byte(strings.Replace(supportChatLoader, "/*CONFIG*/{}", string(cfg), 1)))
 	metrics.SupportChatRequest("loader", "ok")
 }

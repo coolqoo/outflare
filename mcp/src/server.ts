@@ -12509,7 +12509,10 @@ export function createServer({ client: gtm, workspace, readOnly = false, brand: 
         "give it the signed-in visitor's hashed email and id, so the site needs no pixel snippet; it is refused until that connection has a Pixel ID " +
         "(chatgpt_pixel_id on the key says which). meta_pixel and tiktok_pixel (off by default) make the script load the pixel the brand's Meta Ads or " +
         "TikTok Ads conversions go to (meta_pixel_id, tiktok_pixel_id) and send it each conversion a page causes with the id the server sends it with, " +
-        "so the platform counts it once; each is refused until the brand sends that platform a conversion.",
+        "so the platform counts it once; each is refused until the brand sends that platform a conversion. chat_widget (off by default) makes " +
+        "the script load the brand's enabled Support chat widget on pages matching its allowed origins (preferring an exact origin match over a wildcard), " +
+        "so the site needs no separate chat snippet; it skips loading if the standalone snippet or window.__outflareChat is already on the page, " +
+        "is not gated on analytics or marketing consent, and is refused until the brand has an enabled chat widget (chat_widget_key on the key says which).",
       inputSchema: {
         brand: brandRef,
         site_key_id: id,
@@ -12524,6 +12527,7 @@ export function createServer({ client: gtm, workspace, readOnly = false, brand: 
         chatgpt_pixel: z.boolean().optional(),
         meta_pixel: z.boolean().optional(),
         tiktok_pixel: z.boolean().optional(),
+        chat_widget: z.boolean().optional(),
       },
       annotations: write,
     },

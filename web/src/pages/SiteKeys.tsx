@@ -454,7 +454,7 @@ export function useSiteTracking(ws: string): boolean | null {
 /** The site whose errors and clicks a script records, as a person reads it. */
 export const siteName = (k: SiteKey) => (k.origins.length ? k.origins.map(originText).join(", ") : k.name);
 
-type Capture = "tests" | "capture_clicks" | "capture_forms" | "capture_errors" | "chatgpt_pixel" | "meta_pixel" | "tiktok_pixel";
+type Capture = "tests" | "capture_clicks" | "capture_forms" | "capture_errors" | "chatgpt_pixel" | "meta_pixel" | "tiktok_pixel" | "chat_widget";
 
 /** Turn one of a script's "records on its own" settings on or off. It takes
  * effect on the next page a visitor opens: the script reads it from
@@ -490,6 +490,12 @@ const captureRows: { id: Capture; label: string; on: string; off: string }[] = [
     on: "The script loads your TikTok pixel on every page and sends it each conversion the page causes with the same ID Outflare's server sends, so TikTok counts it once. Your developer can take the pixel's own snippet off the site.",
     off: "Load your TikTok pixel from this script and send it each conversion with the same ID Outflare's server sends, so TikTok counts it once and matches more of them.",
   },
+  {
+    id: "chat_widget",
+    label: "Load the Support chat widget",
+    on: "The script loads your brand's enabled Support chat widget on pages matching its allowed origins, so no separate chat embed snippet is needed.",
+    off: "Load your brand's enabled Support chat widget from this script on matching origins, so the site needs no separate chat snippet.",
+  },
   { id: "tests", label: "Run A/B tests on this site", on: "Tests you make in the visual editor run on this site by themselves.", off: "Only pages whose code asks for flags get them." },
 ];
 
@@ -497,10 +503,10 @@ const captureRows: { id: Capture; label: string; on: string; off: string }[] = [
 // switch that saves at once. Nothing on the site changes.
 function CaptureSwitches({ ws, k, canManage, onSaved }: { ws: string; k: SiteKey; canManage: boolean; onSaved: () => void }) {
   const [busy, setBusy] = useState<Capture | null>(null);
-  const [state, setState] = useState<Record<Capture, boolean>>({ tests: k.tests, capture_clicks: k.capture_clicks, capture_forms: k.capture_forms, capture_errors: k.capture_errors, chatgpt_pixel: k.chatgpt_pixel, meta_pixel: k.meta_pixel, tiktok_pixel: k.tiktok_pixel });
+  const [state, setState] = useState<Record<Capture, boolean>>({ tests: k.tests, capture_clicks: k.capture_clicks, capture_forms: k.capture_forms, capture_errors: k.capture_errors, chatgpt_pixel: k.chatgpt_pixel, meta_pixel: k.meta_pixel, tiktok_pixel: k.tiktok_pixel, chat_widget: k.chat_widget });
   useEffect(
-    () => setState({ tests: k.tests, capture_clicks: k.capture_clicks, capture_forms: k.capture_forms, capture_errors: k.capture_errors, chatgpt_pixel: k.chatgpt_pixel, meta_pixel: k.meta_pixel, tiktok_pixel: k.tiktok_pixel }),
-    [k.tests, k.capture_clicks, k.capture_forms, k.capture_errors, k.chatgpt_pixel, k.meta_pixel, k.tiktok_pixel],
+    () => setState({ tests: k.tests, capture_clicks: k.capture_clicks, capture_forms: k.capture_forms, capture_errors: k.capture_errors, chatgpt_pixel: k.chatgpt_pixel, meta_pixel: k.meta_pixel, tiktok_pixel: k.tiktok_pixel, chat_widget: k.chat_widget }),
+    [k.tests, k.capture_clicks, k.capture_forms, k.capture_errors, k.chatgpt_pixel, k.meta_pixel, k.tiktok_pixel, k.chat_widget],
   );
   // The pixel is the one on the brand's ChatGPT Ads connection: without
   // one there is nothing to load, and the row says where to add it.
@@ -511,7 +517,8 @@ function CaptureSwitches({ ws, k, canManage, onSaved }: { ws: string; k: SiteKey
     meta_pixel: { id: k.meta_pixel_id, platform: "Meta Ads" },
     tiktok_pixel: { id: k.tiktok_pixel_id, platform: "TikTok Ads" },
   };
-  const missing = (id: Capture) => (id === "chatgpt_pixel" ? noPixel : !!adPixels[id] && !adPixels[id]!.id && !state[id]);
+  const noChatWidget = !k.chat_widget_key && !state.chat_widget;
+  const missing = (id: Capture) => (id === "chatgpt_pixel" ? noPixel : id === "chat_widget" ? noChatWidget : !!adPixels[id] && !adPixels[id]!.id && !state[id]);
   async function flip(id: Capture, on: boolean) {
     setBusy(id);
     setState((s) => ({ ...s, [id]: on }));
@@ -544,11 +551,16 @@ function CaptureSwitches({ ws, k, canManage, onSaved }: { ws: string; k: SiteKey
                   Send a conversion to {adPixels[r.id]!.platform} first: open <a className="underline underline-offset-2" href={appPath(ws, "ads", "conversions")}>Paid ads, Settings, Send conversions</a>, add one for{" "}
                   {adPixels[r.id]!.platform} and pick its pixel. Then turn this on, and the script loads that pixel.
                 </div>
+              ) : r.id === "chat_widget" && noChatWidget ? (
+                <div className="text-muted-foreground">
+                  Add and enable a chat widget for this brand first: open <a className="underline underline-offset-2" href={appPath(ws, "inbox")}>Inbox, Support settings</a> (the cog at the top of the views column). Then turn this on, and the script loads it on pages matching its allowed origins.
+                </div>
               ) : (
                 <div className="text-muted-foreground">
                   {state[r.id] ? r.on : r.off}
                   {r.id === "chatgpt_pixel" && k.chatgpt_pixel_id && <> Pixel ID <span className="font-mono text-[12px]">{k.chatgpt_pixel_id}</span>.</>}
                   {adPixels[r.id]?.id && <> Pixel ID <span className="font-mono text-[12px]">{adPixels[r.id]!.id}</span>.</>}
+                  {r.id === "chat_widget" && k.chat_widget_key && <> Widget key <span className="font-mono text-[12px]">{k.chat_widget_key}</span>.</>}
                 </div>
               )}
             </div>

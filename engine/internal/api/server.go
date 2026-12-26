@@ -184,6 +184,8 @@ type Server struct {
 	replayCache replayCache
 	// pixelCache remembers each brand's ad pixel for the website script.
 	pixelCache sitePixelCache
+	// widgetCache remembers each brand's enabled chat widgets for the website script.
+	widgetCache siteWidgetCache
 	// cookieReports takes what browsers see of a site's cookies.
 	cookieReports *cookies.Reporter
 	flagCache     flagCache

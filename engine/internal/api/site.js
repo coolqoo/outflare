@@ -116,6 +116,15 @@
 // cookies. A page that carries the platform's own snippet keeps it, and
 // the script then does nothing for that platform.
 //
+// Built-in widgets: with the site key's "Support chat widget" switch on
+// (Website tracking), the script loads the brand's matching enabled chat
+// widget, so the site needs no separate chat embed snippet. It is a
+// user-initiated widget and is not gated on analytics or marketing consent.
+// A page that still carries the standalone chat embed code keeps it: the
+// script checks for window.__outflareChat and an existing chat widget
+// script tag so it never loads a second copy. data-widgets="off" stops all
+// built-in widgets; data-chat="off" stops only the chat widget.
+//
 // Errors: with the site key's "Capture errors" switch on, uncaught errors
 // and rejected promises are sent as Error Caught (type, message, stack,
 // where it was thrown), and Outflare's Errors page groups them into
@@ -142,7 +151,7 @@
   if (!script) return;
   var key = script.getAttribute("data-key") || "";
   // Sent with every batch, so Outflare can tell a site running an old copy.
-  var VERSION = "25";
+  var VERSION = "26";
   // Events go where the script came from: a path the site forwards keeps
   // its prefix.
   var src = new URL(script.src, location.href);
@@ -531,7 +540,7 @@
         .then(function (res) {
           if (res.status >= 500) return retry();
           // The answer says whether this brand records visits or draws heatmaps.
-          if (res.ok && res.json) res.json().then(function (o) { if (o) { gotReplay(o.replay || null); gotCapture(o.capture || null); gotPixels(o.pixels || null); } }, function () {});
+          if (res.ok && res.json) res.json().then(function (o) { if (o) { gotReplay(o.replay || null); gotCapture(o.capture || null); gotPixels(o.pixels || null); gotWidgets(o.widgets || null); } }, function () {});
         }, retry);
     } catch (e) { retry(); }
   }
@@ -1809,6 +1818,44 @@
     } catch (x) {}
   }
   if (pixelCfg) whenLoaded(applyPixels);
+
+  // ---- Built-in widgets ----
+  // Which built-in widgets to load comes with the answer to this page's
+  // events and is kept for the visit. Functional, user-initiated widgets
+  // (starting with Support chat) are not gated on analytics or marketing
+  // consent, and follow api so an own-domain /ofx/ proxy keeps working.
+  var WIDGETS = "of_widgets", widgetsOff = script.getAttribute("data-widgets") === "off", chatOff = widgetsOff || script.getAttribute("data-chat") === "off", widgetCfg = null, chatLoaded = false;
+  try { widgetCfg = JSON.parse(sessionStorage.getItem(WIDGETS) || "null"); } catch (e) {}
+  if (!widgetCfg || widgetCfg.key !== key) widgetCfg = null;
+  function keepWidgets() {
+    try { if (widgetCfg) sessionStorage.setItem(WIDGETS, JSON.stringify(widgetCfg)); else sessionStorage.removeItem(WIDGETS); } catch (e) {}
+  }
+  function oneChatWidget(c) {
+    return c && /^ofw_[A-Za-z0-9]{24}$/.test(c.key || "") ? { key: c.key } : null;
+  }
+  function gotWidgets(wg) {
+    var c = oneChatWidget(wg && wg.chat);
+    widgetCfg = c ? { key: key, chat: c } : null;
+    keepWidgets();
+    whenLoaded(applyWidgets);
+  }
+  function hasChatScript() {
+    if (w.__outflareChat) return true;
+    var tags = d.querySelectorAll ? d.querySelectorAll("script[src]") : [];
+    for (var i = 0; i < tags.length; i++) {
+      if (/\/chat\/ofw_[A-Za-z0-9]{24}\/widget\.js(?:[?#]|$)/.test(tags[i].getAttribute("src") || "")) return true;
+    }
+    return false;
+  }
+  function applyWidgets() {
+    if (chatOff || !widgetCfg || !widgetCfg.chat || chatLoaded || hasChatScript()) return;
+    chatLoaded = true;
+    var js = d.createElement("script");
+    js.async = true;
+    js.src = api + "/chat/" + widgetCfg.chat.key + "/widget.js";
+    (d.head || d.documentElement).appendChild(js);
+  }
+  if (widgetCfg) whenLoaded(applyWidgets);
 
   // ---- Errors ----
   // An error is sent as the track event Error Caught, which the Errors

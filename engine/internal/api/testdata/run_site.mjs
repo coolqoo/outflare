@@ -40,6 +40,9 @@
 // TikTok's. It prints the calls each pixel got (metaq and ttq for the
 // ones the script loaded) and the scripts added to <head>. trackProps
 // are the properties of the track event, trackId its messageId.
+// widgets is what the events answer says about built-in widgets ({chat:
+// {key}}); with outflareChat the page already ran the standalone chat
+// loader; scriptSrc overrides the script's own src URL.
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
@@ -113,7 +116,7 @@ const appended = [];
 const spots = Array.from({ length: opt.policySpots || 0 }, () => ({ innerHTML: "", querySelector: () => null }));
 const document = {
   readyState: opt.loaded ? "complete" : "loading",
-  currentScript: { src: "https://app.outflare.example/site.js", getAttribute: (k) => attrs[k] ?? null },
+  currentScript: { src: opt.scriptSrc || "https://app.outflare.example/site.js", getAttribute: (k) => attrs[k] ?? null },
   referrer: opt.referrer || "",
   title: "",
   get cookie() { return [...jar].map(([k, v]) => k + "=" + v).join("; "); },
@@ -192,7 +195,7 @@ const fetch = (url, init) => {
   }
   const answer = statuses[Math.min(posts++, statuses.length - 1)];
   if (answer === "error") return Promise.reject(new TypeError("network"));
-  return Promise.resolve((opt.capture || opt.pixels) && answer === 200 ? { ok: true, status: 200, json: () => Promise.resolve({ accepted: 1, capture: opt.capture, pixels: opt.pixels }) } : { status: answer });
+  return Promise.resolve((opt.capture || opt.pixels || opt.widgets !== undefined) && answer === 200 ? { ok: true, status: 200, json: () => Promise.resolve({ accepted: 1, capture: opt.capture, pixels: opt.pixels, widgets: opt.widgets }) } : { status: answer });
 };
 const fbq = [];
 const winListeners = {};
@@ -203,6 +206,7 @@ if (opt.fbq) window.fbq = (...a) => fbq.push(a);
 const oaiq = [];
 if (opt.oaiq) window.oaiq = (...a) => oaiq.push(a);
 if (opt.ttq) window.ttq = [];
+if (opt.outflareChat) window.__outflareChat = true;
 const ctx = vm.createContext({
   window, document, history, location: loc, URL, URLSearchParams, Intl, Date, Math, JSON, Array,
   navigator: { language: opt.language || "en", sendBeacon: () => true, globalPrivacyControl: !!opt.gpc },
