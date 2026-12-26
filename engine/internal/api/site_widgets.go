@@ -132,10 +132,18 @@ func singleOriginOverlap(x, y string) bool {
 		return sx == sy && px == py && (dx == dy || strings.HasSuffix(dx, "."+dy) || strings.HasSuffix(dy, "."+dx))
 	}
 	if wx {
-		return originAllowed([]string{x}, y)
+		canon := sx + "://*." + dx
+		if px != "" {
+			canon += ":" + px
+		}
+		return originAllowed([]string{canon}, y)
 	}
 	if wy {
-		return originAllowed([]string{y}, x)
+		canon := sy + "://*." + dy
+		if py != "" {
+			canon += ":" + py
+		}
+		return originAllowed([]string{canon}, x)
 	}
 	nx := normalizeOrigin(x)
 	return nx != "" && nx == normalizeOrigin(y)

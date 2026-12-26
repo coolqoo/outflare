@@ -154,6 +154,45 @@ func TestSiteKeyLoadsChatWidget(t *testing.T) {
 		t.Fatalf("expected no widgets after turning chat_widget off, got %v", out)
 	}
 
+	// Brand routes do not permit moving a chat widget across brands (the
+	// retired workspace route returns 410 in production).
+	owner.must(400, "PATCH", gA+"/support/chat-widgets/"+wExactID, map[string]any{"brand_id": brandC})
+
+	// Creating/enabling/disabling a widget on Brand C does not affect Brand A's cache.
+	kC := owner.must(201, "POST", "/v1/brands/"+brandC+"/site-keys", map[string]any{
+		"name":    "empty.example",
+		"origins": []string{"https://empty.example", "https://app.northpeak.example"},
+	})
+	kCKey, kCID := kC["key"].(string), kC["id"].(string)
+	owner.must(200, "PATCH", gA+"/site-keys/"+id, map[string]any{"chat_widget": true})
+	if chat, _ := page("https://app.northpeak.example")["widgets"].(map[string]any)["chat"].(map[string]any); chat["key"] != wExactKey {
+		t.Fatalf("expected Brand A widget %q, got %v", wExactKey, chat)
+	}
+	wC := owner.must(201, "POST", "/v1/brands/"+brandC+"/support/chat-widgets", map[string]any{
+		"enabled":         true,
+		"allowed_origins": []string{"https://app.northpeak.example"},
+	})
+	wCID, wCKey := wC["id"].(string), wC["key"].(string)
+	owner.must(200, "PATCH", "/v1/brands/"+brandC+"/site-keys/"+kCID, map[string]any{"chat_widget": true})
+	code, out = sendSite(t, e.h, "https://app.northpeak.example", kCKey, map[string]any{
+		"type": "page", "anonymousId": "anon-ana-0003", "messageId": "brandc1",
+		"context": map[string]any{"page": map[string]any{"url": "https://app.northpeak.example/", "path": "/"}},
+	})
+	if chat, _ := out["widgets"].(map[string]any)["chat"].(map[string]any); code != 200 || chat["key"] != wCKey {
+		t.Fatalf("expected Brand C widget %q immediately, got %d %v", wCKey, code, out)
+	}
+	owner.must(200, "PATCH", "/v1/brands/"+brandC+"/support/chat-widgets/"+wCID, map[string]any{"enabled": false})
+	code, out = sendSite(t, e.h, "https://app.northpeak.example", kCKey, map[string]any{
+		"type": "page", "anonymousId": "anon-ana-0003", "messageId": "brandc2",
+		"context": map[string]any{"page": map[string]any{"url": "https://app.northpeak.example/", "path": "/"}},
+	})
+	if code != 200 || out["widgets"] != nil {
+		t.Fatalf("expected no widgets for Brand C immediately after disable, got %d %v", code, out)
+	}
+	if chat, _ := page("https://app.northpeak.example")["widgets"].(map[string]any)["chat"].(map[string]any); chat["key"] != wExactKey {
+		t.Fatalf("expected Brand A widget %q unaffected, got %v", wExactKey, chat)
+	}
+
 	// GET /chat/{key}/widget.js sets Cross-Origin-Resource-Policy: cross-origin.
 	req := httptest.NewRequest(http.MethodGet, "/chat/"+wBKey+"/widget.js", nil)
 	rec := httptest.NewRecorder()

@@ -1824,14 +1824,17 @@
   // events and is kept for the visit. Functional, user-initiated widgets
   // (starting with Support chat) are not gated on analytics or marketing
   // consent, and follow api so an own-domain /ofx/ proxy keeps working.
-  var WIDGETS = "of_widgets", widgetsOff = script.getAttribute("data-widgets") === "off", chatOff = widgetsOff || script.getAttribute("data-chat") === "off", widgetCfg = null, chatLoaded = false;
-  try { widgetCfg = JSON.parse(sessionStorage.getItem(WIDGETS) || "null"); } catch (e) {}
-  if (!widgetCfg || widgetCfg.key !== key) widgetCfg = null;
-  function keepWidgets() {
-    try { if (widgetCfg) sessionStorage.setItem(WIDGETS, JSON.stringify(widgetCfg)); else sessionStorage.removeItem(WIDGETS); } catch (e) {}
-  }
   function oneChatWidget(c) {
     return c && /^ofw_[A-Za-z0-9]{24}$/.test(c.key || "") ? { key: c.key } : null;
+  }
+  var WIDGETS = "of_widgets", widgetsOff = script.getAttribute("data-widgets") === "off", chatOff = widgetsOff || script.getAttribute("data-chat") === "off", widgetCfg = null, chatLoaded = false;
+  try {
+    var storedWidgets = JSON.parse(sessionStorage.getItem(WIDGETS) || "null");
+    var storedChat = storedWidgets && storedWidgets.key === key ? oneChatWidget(storedWidgets.chat) : null;
+    if (storedChat) widgetCfg = { key: key, chat: storedChat };
+  } catch (e) {}
+  function keepWidgets() {
+    try { if (widgetCfg) sessionStorage.setItem(WIDGETS, JSON.stringify(widgetCfg)); else sessionStorage.removeItem(WIDGETS); } catch (e) {}
   }
   function gotWidgets(wg) {
     var c = oneChatWidget(wg && wg.chat);
@@ -1843,7 +1846,7 @@
     if (w.__outflareChat) return true;
     var tags = d.querySelectorAll ? d.querySelectorAll("script[src]") : [];
     for (var i = 0; i < tags.length; i++) {
-      if (/\/chat\/ofw_[A-Za-z0-9]{24}\/widget\.js(?:[?#]|$)/.test(tags[i].getAttribute("src") || "")) return true;
+      if (/(?:^|\/)chat\/ofw_[A-Za-z0-9]{24}\/widget\.js(?:[?#]|$)/.test(tags[i].getAttribute("src") || "")) return true;
     }
     return false;
   }

@@ -110,7 +110,7 @@ Ad blockers drop scripts and requests to analytics hosts, and Safari keeps a coo
 
 The snippet sends its events to the same path (`/ofx/v1/site/events`), so they go to your own domain. When the visitor has consented, the answer sets `of_aid` from the server on your domain, which browsers keep for its full year, and your own server can read the cookie at sign-up to send `identify`.
 
-Forward `/ofx/site.js` and `/ofx/v1/site/events` to `https://app.outflare.ai/site.js` and `https://app.outflare.ai/v1/site/events` (or your own install). For example, with a Next.js rewrite:
+Forward `/ofx/site.js`, `/ofx/v1/site/events` and, if you turn on the [Support chat widget](#built-in-widgets-support-chat), `/ofx/chat/<key>/widget.js` (or forward all of `/ofx/*`) to `https://app.outflare.ai` (or your own install). For example, with a Next.js rewrite:
 
 ```js
 rewrites: async () => [{ source: "/ofx/:path*", destination: "https://app.outflare.ai/:path*" }]

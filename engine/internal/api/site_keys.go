@@ -620,7 +620,7 @@ func (s *Server) updateSiteKey(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(widgets) == 0 {
-			writeError(w, r, http.StatusBadRequest, "invalid_request", "this brand has no active chat widget yet: under Support, Settings, add and enable a chat widget for this brand, then turn this on")
+			writeError(w, r, http.StatusBadRequest, "invalid_request", "this brand has no active chat widget yet: under Inbox, Support settings, add and enable a chat widget for this brand, then turn this on")
 			return
 		}
 	}
