@@ -108,36 +108,40 @@ function KeywordsPage({ ws, go }: Props) {
 // site already tracks, and a button to track one more in one click.
 const kwKey = (k: string) => k.trim().toLowerCase().replace(/\s+/g, " ");
 
-type Tracker = { tracked: Set<string>; ready: boolean; connected: boolean; add: (keyword: string) => Promise<void> };
+type Tracker = { tracked: Set<string>; ready: boolean; needsChoice: boolean; connection?: RankConnection; add: (keyword: string) => Promise<void> };
 
 function useTracker(ws: string, site: string): Tracker {
   const [tracked, setTracked] = useState<Set<string>>(new Set());
   const [ready, setReady] = useState(false);
-  const [connected, setConnected] = useState(false);
+  const [connection, setConnection] = useState<RankConnection>();
+  const [needsChoice, setNeedsChoice] = useState(false);
   useEffect(() => {
     api.GET("/v1/brands/{brand}/seo-sites/{site}/rankings", { params: { path: { brand: pickedBrandId(), site } } }).then(({ data }) => {
       if (!data) return;
       setTracked(new Set(data.data.map((t) => kwKey(t.keyword))));
-      setConnected(data.connections.length > 0);
+      setConnection(data.connection ?? (data.connections.length === 1 ? data.connections[0] : undefined));
+      setNeedsChoice(!data.connection && data.connections.length > 1);
       setReady(true);
     });
   }, [ws, site]);
   const add = async (keyword: string) => {
-    const { data, error } = await api.POST("/v1/brands/{brand}/seo-sites/{site}/rankings", { params: { path: { brand: pickedBrandId(), site } }, body: { keywords: [keyword] } });
+    if (!connection) return;
+    const { data, error } = await api.POST("/v1/brands/{brand}/seo-sites/{site}/rankings", { params: { path: { brand: pickedBrandId(), site } }, body: { keywords: [keyword], integration_id: connection.integration_id } });
     if (error) return toast(errorMessage(error), "error");
     setTracked((t) => new Set(t).add(kwKey(keyword)));
     toast(data?.added ? `Tracking "${keyword}". The first check has started.` : `"${keyword}" was already tracked.`);
   };
-  return { tracked, ready, connected, add };
+  return { tracked, ready, needsChoice, connection, add };
 }
 
 function TrackButton({ tracker, keyword, go }: { tracker: Tracker; keyword: string; go: Props["go"] }) {
   const [busy, setBusy] = useState(false);
   if (!tracker.ready || !keyword) return null;
   if (tracker.tracked.has(kwKey(keyword))) return <Badge title="Rank tracking follows this keyword (Rankings)">Tracked</Badge>;
-  if (!tracker.connected)
+  if (tracker.needsChoice) return <span className="text-xs text-muted-foreground">Choose a source in Rankings</span>;
+  if (!tracker.connection)
     return (
-      <Button variant="ghost" className="-my-1 h-6 px-2" title="Rank tracking needs a DataForSEO or Geonode connection" onClick={() => go("connectors", "geonode")}>
+      <Button variant="ghost" className="-my-1 h-6 px-2" title="Connect a Google rank tracking provider" onClick={() => go("connectors", "seo")}>
         Track
       </Button>
     );
@@ -146,14 +150,14 @@ function TrackButton({ tracker, keyword, go }: { tracker: Tracker; keyword: stri
       variant="ghost"
       className="-my-1 h-6 px-2"
       disabled={busy}
-      title="Add to rank tracking: checked weekly on Google, US desktop"
+      title={`Track weekly on Google (US desktop) using ${tracker.connection.name}`}
       onClick={async () => {
         setBusy(true);
         await tracker.add(keyword);
         setBusy(false);
       }}
     >
-      Track
+      {tracker.connection.connector === "goanyapi" ? `Track with ${tracker.connection.name}` : "Track"}
     </Button>
   );
 }
@@ -676,7 +680,7 @@ const moved = (t: TrackedKeyword) => {
 };
 
 // Rankings: where the site ranks on Google for the keywords it tracks,
-// checked through the workspace's own DataForSEO or Geonode connection.
+// checked through the selected brand's own SERP connection.
 type RankImport = { ran_at: string; outcome: "imported" | "no_project" | "failed"; project: string; keywords: number; added: number; skipped: string[]; projects_seen: string[]; error_code: string; error: string };
 type RankConnection = { integration_id: string; name: string; connector: string; last_import?: RankImport };
 
@@ -709,9 +713,13 @@ function Rankings({ ws, site, go }: { ws: string; site: string; go: Props["go"] 
     if (ok) toast(ok);
     setReload((n) => n + 1);
   };
+  // Send the ID that the form actually shows, including when GoAnyAPI is the
+  // only source. It isn't an implicit fallback for legacy, unpinned tasks.
+  const selected = source ? conns.find((c) => c.integration_id === source) : conn ?? (conns.length === 1 ? conns[0] : undefined);
   const track = async (body: { keywords?: string[]; from_targets?: boolean }) => {
+    if (!selected) return false;
     setBusy(true);
-    const { data, error } = await api.POST("/v1/brands/{brand}/seo-sites/{site}/rankings", { params: { path }, body: { ...body, device, ...(source ? { integration_id: source } : {}) } });
+    const { data, error } = await api.POST("/v1/brands/{brand}/seo-sites/{site}/rankings", { params: { path }, body: { ...body, device, integration_id: selected.integration_id } });
     done(error, data ? `${plural(data.added, "keyword")} tracked${data.skipped ? `, ${data.skipped} already were` : ""}. The first check has started.` : "");
     return !error;
   };
@@ -733,10 +741,24 @@ function Rankings({ ws, site, go }: { ws: string; site: string; go: Props["go"] 
   const switchSource = async (t: TrackedKeyword, id: string) => {
     setBusy(true);
     const { error } = await api.PATCH("/v1/brands/{brand}/seo-sites/{site}/rankings/{tracked}", { params: { path: { ...path, tracked: t.id } }, body: { integration_id: id } });
-    done(error, `Checked through ${conns.find((c) => c.integration_id === id)?.name ?? "that connection"}`);
+    done(error, `Rank checks now use ${conns.find((c) => c.integration_id === id)?.name ?? "that connection"}`);
   };
-  const sourceOf = (t: TrackedKeyword) => conns.find((c) => c.integration_id === t.integration_id) ?? conn;
+  const sourceOf = (t: TrackedKeyword) => t.integration_id ? conns.find((c) => c.integration_id === t.integration_id) : conn;
   const importOf = (t: TrackedKeyword) => imports.find((c) => c.integration_id === t.integration_id);
+  const sourcePicker = (t: TrackedKeyword) => {
+    const imported = importOf(t);
+    if (imported) return `from ${imported.name}`;
+    const active = sourceOf(t);
+    if (!conns.length) return "No connection";
+    if (conns.length === 1 && active) return active.name;
+    return (
+      <select className="bg-transparent text-xs" aria-label={`Check ${t.keyword} with`} disabled={busy}
+        value={active?.integration_id ?? ""} onChange={(e) => switchSource(t, e.target.value)}>
+        {!active && <option value="" disabled>Choose a connection</option>}
+        {conns.map((c) => <option key={c.integration_id} value={c.integration_id}>{c.name}</option>)}
+      </select>
+    );
+  };
   const remove = async (t: TrackedKeyword) => {
     setBusy(true);
     const { error } = await api.DELETE("/v1/brands/{brand}/seo-sites/{site}/rankings/{tracked}", { params: { path: { ...path, tracked: t.id } } });
@@ -745,19 +767,20 @@ function Rankings({ ws, site, go }: { ws: string; site: string; go: Props["go"] 
 
   if (error) return <ErrorText>{error}</ErrorText>;
   if (!rows || conn === undefined) return <Loading />;
-  if (!conn && imports.length === 0 && rows.length === 0)
+  if (!conns.length && imports.length === 0 && rows.length === 0)
     return (
       <Empty
-        title="Connect DataForSEO or Geonode to track rankings"
+        title="Connect a provider to track Google rankings"
         action={
-          <div className="flex gap-2">
-            <Button onClick={() => go("connectors", "dataforseo")}>Connect DataForSEO</Button>
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={() => go("connectors", "goanyapi")}>Connect GoAnyAPI</Button>
+            <Button variant="ghost" onClick={() => go("connectors", "dataforseo")}>Connect DataForSEO</Button>
             <Button variant="ghost" onClick={() => go("connectors", "geonode")}>Connect Geonode</Button>
             <Button variant="ghost" onClick={() => go("connectors", "seranking")}>Connect SE Ranking</Button>
           </div>
         }
       >
-        Outflare checks where your pages rank on Google for the keywords you choose, daily or weekly, with your own DataForSEO or Geonode account. Each check costs about $0.02 with DataForSEO or $0.005 with Geonode, and stops at the monthly budget you set on the connection.
+        Choose the connection that will pay for your daily or weekly checks. GoAnyAPI Stable charges 1 credit per results page (up to 10 pages per check). DataForSEO and Geonode remain available; SE Ranking imports keywords already tracked in its projects.
       </Empty>
     );
   const ranked = rows.filter((r) => r.position !== null);
@@ -785,20 +808,21 @@ function Rankings({ ws, site, go }: { ws: string; site: string; go: Props["go"] 
           <option value="desktop">Desktop</option>
           <option value="mobile">Mobile</option>
         </select>
-        {conns.length > 1 && (
-          <select className={field} aria-label="Check with" value={source} onChange={(e) => setSource(e.target.value)}>
-            <option value="">{`Check with ${conns[0].name}`}</option>
-            {conns.slice(1).map((c) => <option key={c.integration_id} value={c.integration_id}>{`Check with ${c.name}`}</option>)}
+        {conns.length > 0 && (
+          <select className={field} aria-label="Check with" value={selected?.integration_id ?? ""} onChange={(e) => setSource(e.target.value)}>
+            {!selected && <option value="" disabled>Choose a connection</option>}
+            {conns.map((c) => <option key={c.integration_id} value={c.integration_id}>{`Check with ${c.name}`}</option>)}
           </select>
         )}
-        <Button type="submit" disabled={busy || !keywords.trim()}>Track</Button>
-        <Button type="button" variant="ghost" disabled={busy} onClick={() => track({ from_targets: true })}>Track every target keyword</Button>
+        <Button type="submit" disabled={busy || !keywords.trim() || !selected}>Track</Button>
+        <Button type="button" variant="ghost" disabled={busy || !selected} onClick={() => track({ from_targets: true })}>Track every target keyword</Button>
         {rows.length > 0 && <Button type="button" variant="ghost" disabled={busy} onClick={check}>Check now</Button>}
       </form>
       <p className="text-xs text-muted-foreground">
-        {conn
-          ? `Checked on Google (US unless you choose) through ${conns.length > 1 ? "the connection each keyword names" : conn.name}, within its monthly budget. Each check is on Outcomes.`
+        {conns.length > 0
+          ? "Checks use the connection chosen for each keyword, within its budget. Each check is on Outcomes."
           : imports.length === 0 ? "The rank tracking connection was removed, so checks have stopped." : ""}
+        {selected?.connector === "goanyapi" && " GoAnyAPI Stable costs 1 credit per successful page, up to 10 credits per check."}
         {imports.length > 0 && ` Keywords tracked in a ${imports[0].name} project for this site come in from it each day, at no cost here.`} Agents use list_rankings and track_keywords.
       </p>
       {imports.map((im) => (
@@ -815,6 +839,7 @@ function Rankings({ ws, site, go }: { ws: string; site: string; go: Props["go"] 
         mobile={(r) => (
           <div className="space-y-1">
             <div className="text-[13px]">{r.keyword} <span className="text-xs text-muted-foreground">{r.country} · {r.device}</span></div>
+            <div className="text-xs text-muted-foreground">{sourcePicker(r)}</div>
             <div className="text-xs text-muted-foreground">{r.position !== null ? `#${r.position}` : r.last_checked_at ? "Not in the top 100" : "Not checked yet"} {moved(r)}</div>
           </div>
         )}
@@ -827,23 +852,7 @@ function Rankings({ ws, site, go }: { ws: string; site: string; go: Props["go"] 
               <div>
                 <div>{row.original.keyword} {row.original.status === "paused" && <Badge>Paused</Badge>}</div>
                 <div className="text-xs text-muted-foreground">
-                  {row.original.country} · {row.original.device} · {row.original.frequency}
-                  {importOf(row.original) ? (
-                    ` · from ${importOf(row.original)?.name}`
-                  ) : conns.length > 1 && (
-                    <>
-                      {" · "}
-                      <select
-                        className="bg-transparent text-xs"
-                        aria-label={`Check ${row.original.keyword} with`}
-                        disabled={busy}
-                        value={sourceOf(row.original)?.integration_id ?? ""}
-                        onChange={(e) => switchSource(row.original, e.target.value)}
-                      >
-                        {conns.map((c) => <option key={c.integration_id} value={c.integration_id}>{c.name}</option>)}
-                      </select>
-                    </>
-                  )}
+                  {row.original.country} · {row.original.device} · {row.original.frequency} · {sourcePicker(row.original)}
                 </div>
               </div>
             ),

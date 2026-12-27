@@ -22,6 +22,13 @@ pnpm --filter @outflare/web test:ads
 ```
 
 The Paid ads page (plans/paid-ads/plan.md, "Web experience") for a brand with a Google Ads account, against mocked API answers: the cost per new paying customer against the target and its sentence, the header's customers and attribution window switches changing the performance query, the decision inbox (a saving approved without a question, a raise confirmed first, Undo, Acknowledge and the shadow section), the set-up path with the offer sheet reviewed in place, and the results, customers and verdicts screens at phone width without sideways scrolling. Set `OUTFLARE_TEST_SHOTS` to a folder to save a screenshot of each screen. CI runs it in the web-and-sdk job.
+
+GoAnyAPI source selection and credit settings (local mocks, no provider account):
+
+```sh
+pnpm --filter @outflare/web test:goanyapi-seo
+```
+
 SEO target report browser regression:
 
 ```sh

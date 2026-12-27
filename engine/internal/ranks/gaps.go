@@ -66,7 +66,8 @@ func (s *Service) QueueGapReads(ctx context.Context) (int, error) {
 		WHERE t.status = 'active'
 		  AND EXISTS (SELECT 1 FROM seo_competitors c JOIN seo_snapshots x ON x.workspace_id = c.workspace_id AND x.host = c.host AND x.report = $1
 			WHERE c.workspace_id = t.workspace_id AND c.site_id = t.id AND c.status = 'tracked')
-		  AND EXISTS (SELECT 1 FROM integrations i WHERE i.workspace_id = t.workspace_id AND i.status = 'connected' AND i.connector = ANY($2))`,
+		  AND EXISTS (SELECT 1 FROM integrations i WHERE i.workspace_id = t.workspace_id AND i.status = 'connected' AND i.connector = ANY($2)
+		    AND i.connector <> 'goanyapi' AND integration_serves(i, t.brand_id))`,
 		connectors.SEOKeywords, SERPConnectors(s.Store.Registry))
 	if err != nil {
 		return 0, err
@@ -157,7 +158,7 @@ func (s *Service) ReadGaps(ctx context.Context, ws, siteID string, asked []strin
 	if err != nil || len(list) == 0 {
 		return res, err
 	}
-	id, err := GapConnection(ctx, s.Pool, s.Store.Registry, ws)
+	id, err := GapConnection(ctx, s.Pool, s.Store.Registry, ws, site.BrandID)
 	if err != nil {
 		return res, err
 	}
@@ -202,12 +203,12 @@ func (s *Service) ReadGaps(ctx context.Context, ws, siteID string, asked []strin
 // GapConnection is the SERP connection keyword gap results are read on:
 // Geonode first when connected (its results come back as real pages),
 // else the workspace's default.
-func GapConnection(ctx context.Context, q jobs.Querier, reg *connectors.Registry, ws string) (string, error) {
+func GapConnection(ctx context.Context, q jobs.Querier, reg *connectors.Registry, ws string, brand *string) (string, error) {
 	var id string
-	err := q.QueryRow(ctx, `SELECT id::text FROM integrations WHERE workspace_id = $1 AND connector = 'geonode' AND status = 'connected'
-		AND connector = ANY($2) ORDER BY created_at, id LIMIT 1`, ws, SERPConnectors(reg)).Scan(&id)
+	err := q.QueryRow(ctx, `SELECT id::text FROM integrations i WHERE workspace_id = $1 AND connector = 'geonode' AND status = 'connected'
+		AND connector = ANY($2) AND integration_serves(i,$3::uuid) ORDER BY created_at, id LIMIT 1`, ws, SERPConnectors(reg), brand).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return DefaultConnection(ctx, q, reg, ws)
+		return DefaultConnection(ctx, q, reg, ws, brand)
 	}
 	return id, err
 }

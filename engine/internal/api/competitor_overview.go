@@ -290,7 +290,7 @@ func (s *Server) compEntities(ctx context.Context, ws, brand string, now time.Ti
 	var conn string
 	err = s.pool.QueryRow(ctx, `SELECT connector FROM seo_snapshots
 		WHERE workspace_id = $1 AND report = 'overview' AND key = '' AND host = ANY($2) AND day >= $3
-		ORDER BY host <> ALL($4), day DESC, connector <> 'ahrefs' LIMIT 1`, ws, all, from, hosts).Scan(&conn)
+		ORDER BY host <> ALL($4), connector = 'goanyapi', day DESC, connector <> 'ahrefs' LIMIT 1`, ws, all, from, hosts).Scan(&conn)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, err
 	}

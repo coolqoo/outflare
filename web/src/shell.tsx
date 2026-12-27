@@ -291,7 +291,7 @@ export const tabBlurbs: Record<Tab, string> = {
   reviews: "Every review of your brands on Trustpilot, G2, Capterra, SourceForge and Google, your review score and its direction, and answers drafted for you to post.",
   reddit: "Find threads where your brand can help, reply with a disclosure from its own account, and count the sign-ups.",
   "reddit-campaigns": "Comments, replies, posts and upvotes placed through Engain within each brand's budget, and how long each mention stayed live.",
-  seo: "Domain rating, backlinks and the keywords your sites rank for, from DataForSEO or Ahrefs.",
+  seo: "Domain ratings and link totals, plus domain keyword reports from the SEO connections that offer them.",
   connectors: "The services Outflare can use, connected once for the whole workspace.",
   "agent-mail": "Hosted email inboxes for your agents, within the current brand.",
   "outreach-mailboxes": "Outreach mailboxes set up and billed for you, on your own domains, within the current brand.",

@@ -198,19 +198,24 @@ every search in Queries, Cannibalisation and a page's breakdown has a
 **Track** button that adds it in one click (US, desktop, weekly), and shows
 **Tracked** for keywords already followed.
 
-Checks read Google's top 100 organic results through the workspace's own
-DataForSEO or Geonode connection (see [SEO tools](seo.md)), never an account
-of Outflare's. With neither connected, rank tracking stays off and the
+Checks look for a site in Google’s top 100 organic results through its selected
+GoAnyAPI, DataForSEO or Geonode connection (see [SEO tools](seo.md)), never an account
+of Outflare's. Without a SERP connection, rank tracking stays off and the
 Keywords page (Rankings) says to connect one. A check costs about $0.02 with
 DataForSEO, or 10 Geonode credits (about $0.005) through Geonode's Google
-Search Light API, one credit per page of 10 results. It counts towards the
+Search Light API, one credit per page of 10 results. GoAnyAPI Stable SERP costs
+1 credit per successful page, up to 10 credits for a top-100 check; a page can
+have fewer than 10 organic results. Each check counts towards the
 connection's monthly budget, stops when the budget is spent (the keyword's
 `last_error` says so) and is recorded on Outcomes.
 
-With both connected, DataForSEO is the default and each keyword can name the
-connection that checks it (`integration_id` when tracking or with `PATCH`;
-`connections` in the list says which there are, and the Rankings tab has a
-picker). Geonode searches from the keyword's country with Google's own
+Adding GoAnyAPI does not change the default for existing unpinned tasks.
+Choose the named GoAnyAPI connection on **Keywords → Rankings** to use it for
+a new or existing keyword; the API pins the same choice with `integration_id`
+when tracking or with `PATCH`. The list's `connections` contains this brand's
+choices. If GoAnyAPI is the only source, the server pins newly tracked
+keywords to it; existing unpinned checks are not rerouted. Geonode searches
+from the keyword's country with Google's own
 location setting and in that country's language, on desktop or an Android
 phone. When Geonode stops before the 10th page and the site was not in the
 pages that came back, the check counts as incomplete (its `last_error` says
@@ -234,7 +239,7 @@ The history has no top 10 for these days.
 - The search engine's name gives the country and device (Google USA, Google
   Mobile Germany). An engine whose country Outflare does not know, or a second
   engine for the same country and device (two cities), is skipped.
-- A keyword someone already tracks with DataForSEO or Geonode, or has paused,
+- A keyword someone already tracks with a SERP connection, or has paused,
   keeps its own checks; the import leaves it alone. A site keeps at most 1,000
   tracked keywords.
 - Reading projects takes no Data API credits. `imports` in the list names the

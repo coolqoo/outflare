@@ -498,7 +498,7 @@ func (s *Server) fillSEOOverview(ctx context.Context, ws string, e *seoOverviewB
 		SELECT DISTINCT ON (host, day) to_char(day, 'YYYY-MM-DD'), host, connector, metrics
 		FROM seo_snapshots
 		WHERE workspace_id = $1 AND report = 'overview' AND key = '' AND host = ANY($2) AND day BETWEEN $3 AND $4
-		ORDER BY host, day, connector <> 'ahrefs', synced_at DESC`, ws, e.Hosts, start.AddDate(0, 0, -7), end)
+		ORDER BY host, day, connector <> 'ahrefs', connector = 'goanyapi', synced_at DESC`, ws, e.Hosts, start.AddDate(0, 0, -7), end)
 	if err != nil {
 		return err
 	}
@@ -547,15 +547,16 @@ func (s *Server) fillSEOOverview(ctx context.Context, ws string, e *seoOverviewB
 	}
 	// One connector for the whole series, so a later DataForSEO snapshot
 	// is not compared with an earlier Ahrefs one. Ahrefs wins when it
-	// has any snapshot in the window.
+	// has a snapshot on the preferred day. GoAnyAPI is link-only: keep a
+	// fuller series across days rather than erase its organic history.
 	pref := ""
-	for i := len(keys) - 1; i >= 0 && pref == ""; i-- {
+	for i := len(keys) - 1; i >= 0 && (pref == "" || pref == "goanyapi"); i-- {
 		for _, sn := range days[keys[i]] {
 			if sn.connector == "ahrefs" {
 				pref = "ahrefs"
 				break
 			}
-			if pref == "" {
+			if pref == "" || pref == "goanyapi" {
 				pref = sn.connector
 			}
 		}
@@ -786,7 +787,10 @@ func seoStatusOf(e *seoOverviewBrand, conns []seoOverviewConn, seesErrors bool) 
 	}
 	// Ahrefs first: its numbers are the ones the overview shows.
 	slices.SortStableFunc(serving, func(a, b seoOverviewConn) int {
-		return cmpBool(a.Connector != "ahrefs", b.Connector != "ahrefs")
+		if p := cmpBool(a.Connector != "ahrefs", b.Connector != "ahrefs"); p != 0 {
+			return p
+		}
+		return cmpBool(a.Connector == "goanyapi", b.Connector == "goanyapi")
 	})
 	if len(serving) == 0 {
 		// Connected, but for other brands only: say so rather than ask to
@@ -797,13 +801,13 @@ func seoStatusOf(e *seoOverviewBrand, conns []seoOverviewConn, seesErrors bool) 
 					Message: c.ConnectorName + " is connected, but not for this brand. Share it with this brand, or connect this brand's own account."}
 			}
 		}
-		return seoOverviewStatus{State: "not_connected", Message: "Connect Ahrefs or DataForSEO to see domain rating, links and organic traffic. Each runs on your own account."}
+		return seoOverviewStatus{State: "not_connected", Message: "Connect your own SEO account to see its domain metrics. GoAnyAPI reports links; organic traffic requires a source that measures it."}
 	}
 	c := serving[0]
 	st := seoOverviewStatus{IntegrationID: &c.ID, Connector: &c.Connector}
 	name := c.ConnectorName
 	if len(e.Hosts) == 0 {
-		st.State, st.Message = "no_website", "Add this brand's website to its brand settings, and "+name+" reads it within the hour."
+		st.State, st.Message = "no_website", "Add this brand's website in brand settings, then configure its snapshots in "+name+"."
 		return st
 	}
 	// The brand's domains this connection reads.
@@ -847,8 +851,8 @@ func seoStatusOf(e *seoOverviewBrand, conns []seoOverviewConn, seesErrors bool) 
 			st.Message += ": " + strings.TrimSuffix(*failed, ".")
 		}
 		st.Message += "."
-	case waiting && ok == nil && c.Sync == "off":
-		st.State, st.Message = "off", name+" snapshots are turned off. Turn them on in SEO settings to see these numbers."
+	case c.Sync == "off":
+		st.State, st.Message = "off", name+" weekly snapshots are off. Run a snapshot on demand or turn the schedule on in SEO settings."
 	case waiting && ok == nil:
 		st.State, st.Message = "reading", name+" is reading "+strings.Join(read, ", ")+" for the first time. The numbers show here within the hour."
 	default:

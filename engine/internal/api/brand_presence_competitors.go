@@ -196,7 +196,7 @@ func (s *Server) coverageCompetitorScanJob(ctx context.Context, j jobs.Job) erro
 	}
 	integration := ""
 	if s.integrations != nil {
-		if integration, err = ranks.DefaultConnection(ctx, s.pool, s.integrations.Registry, ws); err != nil {
+		if integration, err = ranks.DefaultConnection(ctx, s.pool, s.integrations.Registry, ws, &req.Brand); err != nil {
 			return err
 		}
 	}

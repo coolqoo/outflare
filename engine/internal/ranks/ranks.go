@@ -1,7 +1,6 @@
 // Package ranks tracks where an SEO site ranks for the keywords a
 // workspace follows. Each check reads a search engine's results page
-// through the workspace's own SERP connection (DataForSEO or Geonode, for
-// Google),
+// through the workspace's own Google SERP connection,
 // within the connection's monthly budget, and records what it cost in the
 // Outcomes ledger. Checks run as jobs: daily or weekly per keyword, or
 // when someone asks.
@@ -49,7 +48,7 @@ const (
 const due = `(t.last_checked_at IS NULL OR t.last_checked_at < now() - CASE t.frequency WHEN 'daily' THEN interval '20 hours' ELSE interval '6 days 20 hours' END)`
 
 // ErrNoConnection means the workspace has no SERP connection.
-var ErrNoConnection = connectors.Errf(connectors.ErrInvalid, "rank tracking needs a SERP connection: connect DataForSEO or Geonode on the Connectors page")
+var ErrNoConnection = connectors.Errf(connectors.ErrInvalid, "rank tracking needs a connected SERP source; select a connection for this keyword")
 
 // Service runs rank checks.
 type Service struct {
@@ -195,11 +194,14 @@ func SERPConnectors(reg *connectors.Registry) []string {
 // DefaultConnection is the workspace's SERP connection for keywords that
 // do not name one, or "": the first connector in SERPConnectors' order
 // (DataForSEO before Geonode, so a workspace that tracked ranks before
-// Geonode could keeps its source), then the oldest connection.
-func DefaultConnection(ctx context.Context, q jobs.Querier, reg *connectors.Registry, ws string) (string, error) {
+// Geonode could keeps its source), then the oldest connection. GoAnyAPI
+// is explicitly selected, so adding a key never starts an existing job
+// charging it instead.
+func DefaultConnection(ctx context.Context, q jobs.Querier, reg *connectors.Registry, ws string, brand *string) (string, error) {
 	var id string
-	err := q.QueryRow(ctx, `SELECT id::text FROM integrations WHERE workspace_id = $1 AND connector = ANY($2) AND status = 'connected'
-		ORDER BY array_position($2, connector), created_at, id LIMIT 1`, ws, SERPConnectors(reg)).Scan(&id)
+	err := q.QueryRow(ctx, `SELECT id::text FROM integrations i WHERE workspace_id = $1 AND connector = ANY($2) AND status = 'connected'
+		AND connector <> 'goanyapi' AND integration_serves(i, $3::uuid)
+		ORDER BY array_position($2, connector), created_at, id LIMIT 1`, ws, SERPConnectors(reg), brand).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
@@ -212,7 +214,8 @@ func (s *Service) CheckSite(ctx context.Context, ws, siteID string, all bool) (R
 	var res Result
 	ev := track.Event{Name: "rank.checked", WorkspaceID: ws, ActorType: "system", Surface: "job", Props: map[string]any{"site_id": siteID}}
 	var host string
-	if err := s.Pool.QueryRow(ctx, `SELECT host FROM seo_sites WHERE id = $1 AND workspace_id = $2`, siteID, ws).Scan(&host); err != nil {
+	var brand *string
+	if err := s.Pool.QueryRow(ctx, `SELECT host, brand_id::text FROM seo_sites WHERE id = $1 AND workspace_id = $2`, siteID, ws).Scan(&host, &brand); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return res, nil
 		}
@@ -253,7 +256,7 @@ func (s *Service) CheckSite(ctx context.Context, ws, siteID string, all bool) (R
 		return res, err
 	}
 
-	def, err := DefaultConnection(ctx, s.Pool, s.Store.Registry, ws)
+	def, err := DefaultConnection(ctx, s.Pool, s.Store.Registry, ws, brand)
 	if err != nil {
 		return res, err
 	}
@@ -271,7 +274,7 @@ func (s *Service) CheckSite(ctx context.Context, ws, siteID string, all bool) (R
 	}
 	var firstErr error
 	for _, id := range order {
-		err := s.checkWith(ctx, ws, siteID, host, id, groups[id], &res)
+		err := s.checkWith(ctx, ws, siteID, host, id, brand, groups[id], &res)
 		if err != nil && firstErr == nil {
 			firstErr = err
 		}
@@ -315,8 +318,18 @@ func (s *Service) fail(ctx context.Context, ws string, list []tracked, err error
 	return err
 }
 
-func (s *Service) checkWith(ctx context.Context, ws, siteID, host, integrationID string, list []tracked, res *Result) error {
+func (s *Service) checkWith(ctx context.Context, ws, siteID, host, integrationID string, brand *string, list []tracked, res *Result) error {
 	if integrationID == "" {
+		return s.fail(ctx, ws, list, ErrNoConnection, res)
+	}
+	// Re-check the pin at execution time: a connection can have been
+	// disconnected, or its sharing revoked, since the keyword was added.
+	var serves bool
+	if err := s.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM integrations i WHERE workspace_id=$1 AND id=$2
+			AND integration_serves(i,$3::uuid) AND (connector <> 'goanyapi' OR status='connected'))`, ws, integrationID, brand).Scan(&serves); err != nil {
+		return s.fail(ctx, ws, list, err, res)
+	}
+	if !serves {
 		return s.fail(ctx, ws, list, ErrNoConnection, res)
 	}
 	o, err := s.Store.Open(ctx, s.Pool, ws, integrationID)

@@ -73,7 +73,7 @@ func (s *Server) discoverCompetitors(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}
 		if s.integrations != nil {
-			if out.SERPConnection, err = ranks.GapConnection(ctx, tx, s.integrations.Registry, a.WorkspaceID); err != nil {
+			if out.SERPConnection, err = ranks.GapConnection(ctx, tx, s.integrations.Registry, a.WorkspaceID, a.orRoute(nil)); err != nil {
 				return err
 			}
 		}

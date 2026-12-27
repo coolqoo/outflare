@@ -8,14 +8,14 @@ import { ago } from "../format";
 import { Icon } from "../icons";
 import { pickedBrandId, useBrand } from "@/lib/brand";
 
-// SEO numbers from DataForSEO and Ahrefs: a strip per website from the
+// SEO numbers from each connected tool: a strip per website from the
 // weekly snapshots, the keywords behind it, and each connection's domains
 // and budget. Snapshots are paid, so the page only ever reads stored ones.
 
 const whole = (v?: number | null) => (v === undefined || v === null ? "–" : Math.round(v).toLocaleString());
 
-export function money(unit: string, v: number) {
-  return unit === "USD" ? `$${v.toFixed(2)}` : `${Math.round(v).toLocaleString()} API units`;
+function money(unit: string, v: number, connector: string) {
+  return unit === "USD" ? `$${v.toFixed(2)}` : `${Math.round(v).toLocaleString()} ${connector === "goanyapi" ? "credits" : "API units"}`;
 }
 
 function day(d: string) {
@@ -36,6 +36,7 @@ const figures: { key: keyof SEOMetrics; label: string; format?: (v: number) => s
 export function SEOStrip({ ws, host, seo }: { ws: string; host: string; seo: SEOLatest[] }) {
   const [open, setOpen] = useState(false);
   if (seo.length === 0) return null;
+  const hasKeywords = seo.some((s) => s.connector !== "goanyapi");
   return (
     <div className="border-t">
       {seo.map((s) => {
@@ -57,10 +58,12 @@ export function SEOStrip({ ws, host, seo }: { ws: string; host: string; seo: SEO
           </div>
         );
       })}
-      <div className="px-4 pb-3">
-        <Button variant="ghost" onClick={() => setOpen(!open)} aria-expanded={open}>{open ? "Hide keywords" : "Keywords this site ranks for"}</Button>
-      </div>
-      {open && <Keywords ws={ws} host={host} />}
+      {hasKeywords && (
+        <div className="px-4 pb-3">
+          <Button variant="ghost" onClick={() => setOpen(!open)} aria-expanded={open}>{open ? "Hide keywords" : "Keywords this site ranks for"}</Button>
+        </div>
+      )}
+      {open && hasKeywords && <Keywords ws={ws} host={host} />}
     </div>
   );
 }
@@ -121,7 +124,7 @@ function Keywords({ ws, host }: { ws: string; host: string }) {
 export function SEOTools({ ws, sources, canManage, onChanged }: { ws: string; sources: SEOSource[]; canManage: boolean; onChanged: () => void }) {
   return (
     <section aria-label="SEO tools" className="space-y-3">
-      <h2 className="text-[13px] font-medium">SEO tools <span className="font-normal text-muted-foreground">· a snapshot of each domain every week, paid per call within a monthly budget</span></h2>
+      <h2 className="text-[13px] font-medium">SEO tools <span className="font-normal text-muted-foreground">· optional weekly snapshots, paid within each connection’s budget</span></h2>
       {sources.map((s) => <SEOTool key={s.id} ws={ws} source={s} canManage={canManage} onChanged={onChanged} />)}
     </section>
   );
@@ -131,6 +134,7 @@ function SEOTool({ ws, source, canManage, onChanged }: { ws: string; source: SEO
   const [editing, setEditing] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const b = source.budget;
+  const linkOverview = source.connector === "goanyapi";
   const used = b.limit > 0 ? Math.min(1, b.spent / b.limit) : 1;
   const failed = source.domains.filter((d) => d.last_error);
   const last = source.domains.map((d) => d.last_ok_at).filter(Boolean).sort().pop();
@@ -142,7 +146,7 @@ function SEOTool({ ws, source, canManage, onChanged }: { ws: string; source: SEO
     if (error || !data) {
       toast(errorMessage(error), "error");
     } else {
-      toast(`Snapshot stored for ${data.domains.join(", ")}. It cost ${money(data.unit, data.cost)}.`);
+      toast(`Snapshot stored for ${data.domains.join(", ")}. It cost ${money(data.unit, data.cost, source.connector)}.`);
     }
     onChanged();
   }
@@ -155,26 +159,27 @@ function SEOTool({ ws, source, canManage, onChanged }: { ws: string; source: SEO
           <div className="text-[13px] text-muted-foreground">
             {source.domains.length === 0
               ? "No domains yet: add some, or connect an analytics tool and its domains are followed."
-              : <>Follows {source.domains.map((d) => d.host).join(", ")}{source.domains_set ? "" : " (from your analytics tools)"} · {source.country} · {source.sync === "off" ? "weekly snapshots off" : last ? `last snapshot ${ago(last)}` : "first snapshot within the hour"}</>}
+              : <>Follows {source.domains.map((d) => d.host).join(", ")}{source.domains_set ? "" : " (from your analytics tools)"} · {linkOverview ? "global link metrics" : source.country} · {source.sync === "off" ? "weekly snapshots off" : last ? `last snapshot ${ago(last)}` : "first snapshot within the hour"}</>}
           </div>
         </div>
         {canManage && (
           <div className="flex gap-1.5">
             <Button variant="ghost" onClick={() => setEditing(!editing)} aria-expanded={editing}>Settings</Button>
-            <Button variant="ghost" onClick={sync} disabled={syncing || source.domains.length === 0} title="Store each domain's overview and top keywords now; this costs money">
+            <Button variant="ghost" onClick={sync} disabled={syncing || source.domains.length === 0} title={linkOverview ? "Read domain rating, total backlinks and referring-domain count; up to 4 credits per domain" : "Store each domain's supported reports now; this costs money"}>
               <Icon name="refresh" className="size-3.5" /> {syncing ? "Taking snapshot…" : "Snapshot now"}
             </Button>
           </div>
         )}
       </div>
       <div className="px-4 pb-3">
+        {linkOverview && <p className="mb-2 text-[13px] text-muted-foreground">Domain rating, total backlinks and referring-domain count only. To check Google positions for keywords you choose, select this connection under Keywords → Rankings.</p>}
         {b.unlimited ? (
-          <div className="text-[12px]">{money(b.unit, b.spent)} spent this month · no monthly limit (change it on the connection's page under Connectors)</div>
+          <div className="text-[12px]">{money(b.unit, b.spent, source.connector)} spent this month · no monthly limit (change it on the connection's page under Connectors)</div>
         ) : (
           <>
             <div className="flex items-center justify-between text-[12px]">
-              <span>{money(b.unit, b.spent)} of {money(b.unit, b.limit)} spent this month{b.default ? " (default budget)" : ""}</span>
-              <span className="text-muted-foreground">{money(b.unit, Math.max(0, b.limit - b.spent))} left</span>
+              <span>{money(b.unit, b.spent, source.connector)} of {money(b.unit, b.limit, source.connector)} spent this month{b.default ? " (default budget)" : ""}</span>
+              <span className="text-muted-foreground">{money(b.unit, Math.max(0, b.limit - b.spent), source.connector)} left</span>
             </div>
             <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-muted" role="meter" aria-valuemin={0} aria-valuemax={b.limit} aria-valuenow={b.spent} aria-label="Budget used">
               <div className={`h-full rounded-full ${used >= 0.9 ? "bg-amber-500" : "bg-brand"}`} style={{ width: `${used * 100}%` }} />
@@ -203,6 +208,8 @@ function Settings({ ws, source, onSaved }: { ws: string; source: SEOSource; onSa
   const [saving, setSaving] = useState(false);
   const readsLinks = source.link_rows > 0;
   const ahrefs = source.connector === "ahrefs";
+  const goany = source.connector === "goanyapi";
+  const readsCompetitors = source.reports.includes("competitors");
   const unit = source.budget.unit;
 
   async function save(e: React.FormEvent) {
@@ -213,12 +220,12 @@ function Settings({ ws, source, onSaved }: { ws: string; source: SEOSource; onSa
       params: { path: { ws, id: source.id } },
       body: {
         domains: list.length ? list : null,
-        country,
+        ...(!goany ? { country } : {}),
         monthly_budget: budget.trim() === "" ? null : Number(budget),
         sync: sync as "weekly" | "off",
         ...(readsLinks ? { link_rows: Number(linkRows) || null } : {}),
         ...(readsLinks && ahrefs ? { link_traffic: linkTraffic } : {}),
-        competitor_read_days: Number(competitorDays) || null,
+        ...(readsCompetitors ? { competitor_read_days: Number(competitorDays) || null } : {}),
       },
     });
     setSaving(false);
@@ -232,15 +239,15 @@ function Settings({ ws, source, onSaved }: { ws: string; source: SEOSource; onSa
       <label className="space-y-1 sm:col-span-2">
         <span className="font-medium">Domains</span>
         <input className={`${field} w-full`} placeholder="Leave empty to follow your analytics tools' domains" value={domains} onChange={(e) => setDomains(e.target.value)} />
-        <span className="block text-[12px] text-muted-foreground">Separate with commas. Competitors' domains work too; each one costs a snapshot a week.</span>
+        <span className="block text-[12px] text-muted-foreground">Separate with commas. Competitor domains work too. Each domain costs a separate snapshot when you sync.</span>
       </label>
-      <label className="space-y-1">
+      {!goany && <label className="space-y-1">
         <span className="font-medium">Country</span>
         <input className={`${field} w-full uppercase`} maxLength={2} value={country} onChange={(e) => setCountry(e.target.value.toUpperCase())} />
-      </label>
+      </label>}
       <label className="space-y-1">
-        <span className="font-medium">Monthly budget ({unit === "USD" ? "US dollars" : "API units"})</span>
-        <input className={`${field} w-full`} type="number" min={0} step={unit === "USD" ? 1 : 1000} placeholder={unit === "USD" ? "10 (default)" : "10000 (default)"} value={budget} onChange={(e) => setBudget(e.target.value)} />
+        <span className="font-medium">Monthly budget ({goany ? "GoAnyAPI credits" : unit === "USD" ? "US dollars" : "API units"})</span>
+        <input className={`${field} w-full`} type="number" min={0} step={goany || unit === "USD" ? 1 : 1000} placeholder={source.budget.default ? `${source.budget.limit} (default)` : "Provider default"} value={budget} onChange={(e) => setBudget(e.target.value)} />
       </label>
       <label className="space-y-1">
         <span className="font-medium">Weekly snapshots</span>
@@ -249,7 +256,7 @@ function Settings({ ws, source, onSaved }: { ws: string; source: SEOSource; onSa
           <option value="off">Off</option>
         </select>
       </label>
-      <label className="space-y-1">
+      {readsCompetitors && <label className="space-y-1">
         <span className="font-medium">Read each competitor at most once every</span>
         <div className="flex items-center gap-2">
           <input className={`${field} w-24`} type="number" min={1} max={365} placeholder="30" value={competitorDays} onChange={(e) => setCompetitorDays(e.target.value)} />
@@ -258,7 +265,7 @@ function Settings({ ws, source, onSaved }: { ws: string; source: SEOSource; onSa
         <span className="block text-[12px] text-muted-foreground">
           However the read is asked for: the weekly snapshot, refreshing every competitor, or one competitor's Read. {ahrefs ? "About 150 Ahrefs units a competitor each time." : "About $0.03 a competitor each time."}
         </span>
-      </label>
+      </label>}
       {readsLinks && (
         <label className="space-y-1">
           <span className="font-medium">Backlinks read a week, per site</span>
@@ -308,7 +315,7 @@ function SEOPage({ ws, canManage, go }: { ws: string; canManage: boolean; go: (t
   const header = (
     <PageHeader
       title="Rankings & backlinks"
-      description="Domain rating, backlinks and the keywords your sites rank for, from a weekly snapshot by DataForSEO or Ahrefs, paid per call within a monthly budget you set. Visitors and search queries are on Website analytics."
+      description="Domain rating, backlinks and keyword rankings from the reports each connected tool supports. Live reads use that connection’s budget. Visitors and search queries are on Website analytics."
       action={sources && sources.length > 0 && canManage ? <Button variant="ghost" onClick={() => go("connectors", "seo")}><Icon name="plus" className="size-3.5" /> Connect another</Button> : undefined}
     />
   );
@@ -322,12 +329,12 @@ function SEOPage({ ws, canManage, go }: { ws: string; canManage: boolean; go: (t
           title="Connect an SEO tool"
           action={canManage ? <Button onClick={() => go("connectors", "seo")}>Choose a tool</Button> : <p className="text-[13px] text-muted-foreground">Ask a workspace admin to connect one.</p>}
         >
-          DataForSEO or Ahrefs, with an API key. Outflare follows your website's domains (and any competitors you add) and stores a snapshot each week, so looking back costs nothing.
+          Connect GoAnyAPI for domain link metrics, or choose a provider with the keyword and competitor reports you need. Reading stored snapshots costs nothing.
         </Empty>
       </div>
     );
   }
-  const hosts = [...new Set(sources.flatMap((s) => s.domains.map((d) => d.host)))];
+  const hosts = [...new Set(sources.filter((s) => s.reports.includes("keywords")).flatMap((s) => s.domains.map((d) => d.host)))];
   return (
     <div className="space-y-6">
       {header}
