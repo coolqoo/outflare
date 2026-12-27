@@ -91,7 +91,7 @@ func TestSiteKeyLoadsChatWidget(t *testing.T) {
 		t.Fatalf("expected site_key.updated event, got %+v", ev)
 	}
 
-	// Matching origin returns widgets.chat.key.
+	// Matching origin returns chat.key.
 	out := page("https://docs.northpeak.example")
 	chat, _ := out["chat"].(map[string]any)
 	if chat["key"] != wWildKey {
@@ -242,7 +242,7 @@ func TestSiteWidgetsIndependentOfEventQuota(t *testing.T) {
 	if err := e.pool.QueryRow(t.Context(), `SELECT coalesce(sum(events),0) FROM site_key_days WHERE key_id=$1`, id).Scan(&events); err != nil || events != 0 {
 		t.Fatalf("configuration tracked events: %d, %v", events, err)
 	}
-	q.set(true, quota.TrackedEvents)
+	q.set(false)
 	if _, err := e.pool.Exec(t.Context(), `INSERT INTO site_key_days(key_id,workspace_id,day,events) VALUES($1,$2,current_date,250000) ON CONFLICT(key_id,day) DO UPDATE SET events=250000`, id, ws); err != nil {
 		t.Fatal(err)
 	}
@@ -258,4 +258,16 @@ func TestSiteWidgetsIndependentOfEventQuota(t *testing.T) {
 	if code, out := sendSiteWidgets(t, e.h, origin, "ofk_test_not_a_real_key"); code != 401 {
 		t.Fatalf("unknown key: %d %v", code, out)
 	}
+	// CORS and key revocation also apply to the independent configuration.
+	req := httptest.NewRequest("OPTIONS", "/v1/site/widgets", nil)
+	rec := httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	if rec.Code != 204 || rec.Header().Get("Access-Control-Allow-Origin") != "*" {
+		t.Fatalf("widget config CORS: %d %v", rec.Code, rec.Header())
+	}
+	owner.must(204, "DELETE", path+"/site-keys/"+id, nil)
+	if code, out := sendSiteWidgets(t, e.h, origin, key); code != 401 {
+		t.Fatalf("revoked key still resolves widget: %d %v", code, out)
+	}
+
 }
