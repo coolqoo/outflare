@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/outflareai/outflare/engine/internal/connectors"
+	"github.com/outflareai/outflare/engine/internal/jobs"
 	"github.com/outflareai/outflare/engine/internal/metrics"
 	"github.com/outflareai/outflare/engine/internal/seosync"
 )
@@ -96,23 +96,11 @@ func search(ctx context.Context, pool *pgxpool.Pool, store *connectors.Store, o 
 		return SearchResult{}, err
 	}
 	unit := searchUnit(r)
-	b, err := seosync.BudgetIn(ctx, pool, o.WorkspaceID, o.ID, unit)
-	if err != nil {
-		return SearchResult{}, err
-	}
-	if err := seosync.CheckBudget(ctx, pool, o.WorkspaceID, o.ID, o.Name, b, amount(unit, r.EstimateSERP(q.SERPQuery))); err != nil {
-		return SearchResult{}, err
-	}
-	cctx, cancel := context.WithTimeout(ctx, 90*time.Second)
-	out, err := r.SERP(cctx, o.Client, o.Creds, engine, q.SERPQuery)
-	cancel()
+	note := fmt.Sprintf("Search on %s (%s, %s)", engine, q.Country, q.Device)
+	out, err, billingErr := paidSERP(ctx, pool, o, r, unit, "", note, engine, q.SERPQuery)
 	res := SearchResult{SERPResult: out, Spent: amount(unit, out.Cost), Unit: unit}
-	// What a refused or failed call cost is still spent.
-	if out.Cost.USD > 0 || out.Cost.Units > 0 {
-		note := fmt.Sprintf("Search on %s (%s, %s)", engine, q.Country, q.Device)
-		if rerr := recordCost(ctx, pool, o, unit, "", note, out.Cost); rerr != nil {
-			return res, rerr
-		}
+	if billingErr != nil {
+		return res, billingErr
 	}
 	if err != nil && connectors.KindOf(err) == connectors.ErrAuth {
 		_ = store.Checked(ctx, pool, o.WorkspaceID, o.ID, nil, err)
@@ -124,6 +112,17 @@ func search(ctx context.Context, pool *pgxpool.Pool, store *connectors.Store, o 
 		res.Items = []connectors.SERPItem{}
 	}
 	return res, err
+}
+
+// paidSERP meters a search or rank check through the same connection budget.
+func paidSERP(ctx context.Context, pool *pgxpool.Pool, o *connectors.Opened, r connectors.SERPReader, unit, host, note, engine string, q connectors.SERPQuery) (out connectors.SERPResult, callErr, billingErr error) {
+	_, billingErr = seosync.PaidRead(ctx, pool, o, unit, amount(unit, r.EstimateSERP(q)), func(call context.Context) connectors.SEOCost {
+		out, callErr = r.SERP(call, o.Client, o.Creds, engine, q)
+		return out.Cost
+	}, func(settle context.Context, db jobs.Querier, c connectors.SEOCost) error {
+		return recordCost(settle, db, o, unit, host, note, c)
+	})
+	return
 }
 
 // resolveRedirects swaps Google's own redirect links (google.com/goto,

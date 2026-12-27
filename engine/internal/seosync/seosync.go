@@ -287,11 +287,6 @@ func Fetch(ctx context.Context, pool *pgxpool.Pool, o *connectors.Opened, r conn
 	if !connectors.SupportsSEO(r, q.Report) {
 		return out, connectors.Errf(connectors.ErrInvalid, "%s has no %s report; it answers %s", o.Connector.Definition().Name, q.Report, strings.Join(r.SEOReports(), ", "))
 	}
-	b, err := BudgetOf(ctx, pool, o, r)
-	if err != nil {
-		return out, err
-	}
-	out.Budget = b
 	key := "seo|" + strings.Join([]string{q.Report, q.Target, q.Country, strconv.Itoa(q.Limit)}, "|")
 	if q.Traffic {
 		key += "|traffic"
@@ -311,33 +306,30 @@ func Fetch(ctx context.Context, pool *pgxpool.Pool, o *connectors.Opened, r conn
 		if err == nil && json.Unmarshal(raw, &out.SEOReport) == nil {
 			out.Cached, out.FetchedAt = true, at
 			out.Cost = connectors.SEOCost{}
-			return out, nil
-		}
-	}
-	est := amountOf(b.Unit, r.Estimate(q))
-	if err := CheckBudget(ctx, pool, o.WorkspaceID, o.ID, o.Name, b, est); err != nil {
-		return out, err
-	}
-	cctx, cancel := context.WithTimeout(ctx, 90*time.Second)
-	defer cancel()
-	rep, callErr := r.SEOReport(cctx, o.Client, o.Creds, q)
-	// A failed provider call must not count against the budget: Ahrefs
-	// (and the others) still put an estimate on the report when they
-	// return 403 or another error, and booking that cost was how a
-	// refused report was billed again on every retry.
-	cost := chargeableCost(callErr, rep.Cost)
-	// GoAnyAPI may explicitly return costCredits on a successful paid
-	// response whose data is unusable. Book its confirmed bill, not
-	// the estimate on a rejected request.
-	if callErr != nil && o.Integration.Connector == "goanyapi" && !rep.Cost.Estimated {
-		cost = rep.Cost
-	}
-	out.Cost = cost
-	if spent := amountOf(b.Unit, cost); spent > 0 {
-		if err := record(ctx, pool, o, b.Unit, q, cost, opt.ActorID); err != nil {
+			out.Budget, err = BudgetOf(ctx, pool, o, r)
 			return out, err
 		}
-		out.Budget.Spent += spent
+	}
+	unit := Unit(r)
+	var rep connectors.SEOReport
+	var callErr, err error
+	out.Budget, err = PaidRead(ctx, pool, o, unit, amountOf(unit, r.Estimate(q)), func(call context.Context) connectors.SEOCost {
+		rep, callErr = r.SEOReport(call, o.Client, o.Creds, q)
+		// Other readers return an estimate even for an unpaid refusal.
+		// GoAnyAPI can return a confirmed charge for unusable data.
+		out.Cost = chargeableCost(callErr, rep.Cost)
+		if callErr != nil && o.Integration.Connector == "goanyapi" && !rep.Cost.Estimated {
+			out.Cost = rep.Cost
+		}
+		return out.Cost
+	}, func(settle context.Context, db jobs.Querier, cost connectors.SEOCost) error {
+		if amountOf(unit, cost) <= 0 {
+			return nil
+		}
+		return record(settle, db, o, unit, q, cost, opt.ActorID)
+	})
+	if err != nil {
+		return out, err
 	}
 	if callErr != nil {
 		return out, callErr
@@ -358,7 +350,7 @@ func Fetch(ctx context.Context, pool *pgxpool.Pool, o *connectors.Opened, r conn
 
 // record puts one call's cost in the Outcomes ledger, counted against the
 // connection's budget.
-func record(ctx context.Context, pool *pgxpool.Pool, o *connectors.Opened, unit string, q connectors.SEOQuery, cost connectors.SEOCost, actor *string) error {
+func record(ctx context.Context, pool jobs.Querier, o *connectors.Opened, unit string, q connectors.SEOQuery, cost connectors.SEOCost, actor *string) error {
 	units := amountOf(unit, cost)
 	id := o.ID
 	e := outcomes.Entry{

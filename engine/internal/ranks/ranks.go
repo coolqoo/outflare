@@ -355,30 +355,22 @@ func (s *Service) checkWith(ctx context.Context, ws, siteID, host, integrationID
 	}
 	day := s.now().UTC().Format(time.DateOnly)
 	hosts := seointel.PageHosts(host)
+	if o.Integration.Connector == "goanyapi" && brand != nil {
+		ctx = outcomes.WithBrand(ctx, *brand)
+	}
 	var kwErr error
 	for i, t := range list {
 		q := connectors.SERPQuery{Keyword: t.keyword, Country: t.country, Device: t.device, Depth: Depth}
-		b, err := seosync.BudgetIn(ctx, s.Pool, ws, o.ID, unit)
-		if err != nil {
-			return err
-		}
-		if err := seosync.CheckBudget(ctx, s.Pool, ws, o.ID, o.Name, b, amount(unit, r.EstimateSERP(q))); err != nil {
+		note := fmt.Sprintf("Rank check on %s (%s, %s)", t.engine, t.country, t.device)
+		out, err, billingErr := paidSERP(ctx, s.Pool, o, r, unit, host, note, t.engine, q)
+		if billingErr != nil {
 			var be *seosync.BudgetError
-			if errors.As(err, &be) {
-				return s.fail(ctx, ws, list[i:], err, res)
+			if errors.As(billingErr, &be) {
+				return s.fail(ctx, ws, list[i:], billingErr, res)
 			}
-			return err
+			return billingErr
 		}
-		cctx, cancel := context.WithTimeout(ctx, 90*time.Second)
-		out, err := r.SERP(cctx, o.Client, o.Creds, t.engine, q)
-		cancel()
-		// What a refused or failed call cost is still spent.
-		if out.Cost.USD > 0 || out.Cost.Units > 0 {
-			if rerr := s.record(ctx, o, unit, host, t, out.Cost); rerr != nil {
-				return rerr
-			}
-			res.CostUSD += out.Cost.USD
-		}
+		res.CostUSD += out.Cost.USD
 		if err != nil {
 			if connectors.KindOf(err) == connectors.ErrAuth {
 				_ = s.Store.Checked(ctx, s.Pool, ws, o.ID, nil, err)
@@ -451,23 +443,17 @@ func amount(unit string, c connectors.SEOCost) float64 {
 	return c.Units
 }
 
-// record puts one check's cost in the Outcomes ledger, counted against the
-// connection's budget.
-func (s *Service) record(ctx context.Context, o *connectors.Opened, unit, host string, t tracked, cost connectors.SEOCost) error {
-	return recordCost(ctx, s.Pool, o, unit, host, fmt.Sprintf("Rank check on %s (%s, %s)", t.engine, t.country, t.device), cost)
-}
-
 // recordCost puts a SERP call's cost in the Outcomes ledger, counted
 // against the connection's budget, on the SEO channel: searches and rank
 // checks are never outreach costs.
-func recordCost(ctx context.Context, pool *pgxpool.Pool, o *connectors.Opened, unit, host, note string, cost connectors.SEOCost) error {
+func recordCost(ctx context.Context, pool jobs.Querier, o *connectors.Opened, unit, host, note string, cost connectors.SEOCost) error {
 	return recordCostRef(ctx, pool, o, unit, host, note, "", outcomes.ChannelSEO, cost)
 }
 
 // recordCostRef is recordCost with the caller's reference for the entry
 // ("" for none), so the caller can find it again, and its channel ("" for
 // one the caller sets after, as AI answers does).
-func recordCostRef(ctx context.Context, pool *pgxpool.Pool, o *connectors.Opened, unit, host, note, ref, channel string, cost connectors.SEOCost) error {
+func recordCostRef(ctx context.Context, pool jobs.Querier, o *connectors.Opened, unit, host, note, ref, channel string, cost connectors.SEOCost) error {
 	units := amount(unit, cost)
 	id := o.ID
 	e := outcomes.Entry{
