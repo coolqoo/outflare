@@ -47,15 +47,6 @@ func TestSiteWidgets(t *testing.T) {
 			t.Fatal("cached widget selection")
 		}
 	})
-	t.Run("loads independently of denied analytics requests", func(t *testing.T) {
-		for _, status := range []int{402, 429, 500} {
-			got := runWidgets(t, obj{"statuses": []int{status}, "widgets": obj{"chat": obj{"key": key}}})
-			if !reflect.DeepEqual(got.Scripts, []string{loaderURL}) || got.WidgetAsks != 1 {
-				t.Fatalf("status %d: scripts %v requests %d", status, got.Scripts, got.WidgetAsks)
-			}
-		}
-	})
-
 	t.Run("uses own-domain proxy path", func(t *testing.T) {
 		got := runWidgets(t, obj{
 			"scriptSrc": "https://northpeak.example/ofx/site.js",

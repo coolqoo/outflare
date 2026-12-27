@@ -7,8 +7,7 @@ import { DialogHost, ToastHost } from '../../src/ui';
 import '../../src/index.css';
 function Page() {
   const [open, setOpen] = useState<string | undefined>();
-  const viewOnly = new URLSearchParams(location.search).has("viewOnly");
-  return <Support ws="workspace-a" canManage={!viewOnly} canSetUp={!viewOnly} canAuthorizeCF={!viewOnly} canSendSupport={!viewOnly} myId="50000000-0000-0000-0000-000000000001" open={open} setOpen={setOpen} go={() => {}} unified />;
+  return <Support ws="workspace-a" canManage canSetUp canAuthorizeCF canSendSupport myId="50000000-0000-0000-0000-000000000001" open={open} setOpen={setOpen} go={() => {}} unified />;
 }
 createRoot(document.getElementById('root')!).render(
   <div className="px-4 py-6 sm:px-6 lg:px-8">

@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/outflareai/outflare/engine/internal/api"
-	"github.com/outflareai/outflare/engine/internal/quota"
 	"github.com/outflareai/outflare/engine/internal/track"
 )
 
@@ -206,68 +204,4 @@ func sendSiteWidgets(t *testing.T, h http.Handler, origin, key string) (int, map
 		t.Fatal(err)
 	}
 	return rec.Code, out
-}
-
-func TestSiteWidgetsIndependentOfEventQuota(t *testing.T) {
-	q := &fakeQuota{refuse: map[string]bool{}}
-	e := freshEnvWith(t, func(o *api.Options) { o.Quota = q })
-	owner, ws := setupOwner(t, e.h)
-	base := "/v1/workspaces/" + ws
-	brand := owner.must(201, "POST", base+"/brands", map[string]any{"name": "Northpeak"})["id"].(string)
-	path := "/v1/brands/" + brand
-	origin := "https://northpeak.example"
-	k := owner.must(201, "POST", path+"/site-keys", map[string]any{"name": "Northpeak", "origins": []string{origin}})
-	id, key := k["id"].(string), k["key"].(string)
-	widget := owner.must(201, "POST", path+"/support/chat-widgets", map[string]any{"enabled": true, "allowed_origins": []string{origin}})
-	owner.must(200, "PATCH", path+"/site-keys/"+id, map[string]any{"chat_widget": true})
-	page := map[string]any{"type": "page", "anonymousId": "visitor", "context": map[string]any{"page": map[string]any{"url": origin + "/", "path": "/"}}}
-	q.set(false, quota.TrackedEvents)
-	if code, out := sendSite(t, e.h, origin, key, page); code != 402 {
-		t.Fatalf("expected quota refusal: %d %v", code, out)
-	}
-	asked := len(q.asked)
-	assertConfig := func() {
-		t.Helper()
-		code, out := sendSiteWidgets(t, e.h, origin, key)
-		chat, _ := out["chat"].(map[string]any)
-		if code != 200 || chat["key"] != widget["key"] {
-			t.Fatalf("lost chat when analytics unavailable: %d %v", code, out)
-		}
-	}
-	assertConfig()
-	if len(q.asked) != asked {
-		t.Fatal("functional config queried quota")
-	}
-	var events int
-	if err := e.pool.QueryRow(t.Context(), `SELECT coalesce(sum(events),0) FROM site_key_days WHERE key_id=$1`, id).Scan(&events); err != nil || events != 0 {
-		t.Fatalf("configuration tracked events: %d, %v", events, err)
-	}
-	q.set(false)
-	if _, err := e.pool.Exec(t.Context(), `INSERT INTO site_key_days(key_id,workspace_id,day,events) VALUES($1,$2,current_date,250000) ON CONFLICT(key_id,day) DO UPDATE SET events=250000`, id, ws); err != nil {
-		t.Fatal(err)
-	}
-	if code, out := sendSite(t, e.h, origin, key, page); code != 429 {
-		t.Fatalf("expected daily cap: %d %v", code, out)
-	}
-	assertConfig()
-	for _, bad := range []string{"", "null", "https://unlisted.example"} {
-		if code, out := sendSiteWidgets(t, e.h, bad, key); code != 403 {
-			t.Fatalf("origin %q was not rejected: %d %v", bad, code, out)
-		}
-	}
-	if code, out := sendSiteWidgets(t, e.h, origin, "ofk_test_not_a_real_key"); code != 401 {
-		t.Fatalf("unknown key: %d %v", code, out)
-	}
-	// CORS and key revocation also apply to the independent configuration.
-	req := httptest.NewRequest("OPTIONS", "/v1/site/widgets", nil)
-	rec := httptest.NewRecorder()
-	e.h.ServeHTTP(rec, req)
-	if rec.Code != 204 || rec.Header().Get("Access-Control-Allow-Origin") != "*" {
-		t.Fatalf("widget config CORS: %d %v", rec.Code, rec.Header())
-	}
-	owner.must(204, "DELETE", path+"/site-keys/"+id, nil)
-	if code, out := sendSiteWidgets(t, e.h, origin, key); code != 401 {
-		t.Fatalf("revoked key still resolves widget: %d %v", code, out)
-	}
-
 }

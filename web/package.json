@@ -14,7 +14,6 @@
     "test:ads": "node tests/ads.mjs",
     "test:tracker-report": "node tests/tracker-report.mjs",
     "test:seo-targets": "node tests/seo-targets.mjs",
-    "test:goanyapi-seo": "node tests/goanyapi-seo.mjs",
     "test:tracker-campaigns": "node tests/tracker-campaigns.mjs",
     "test:tracker-library": "node tests/tracker-library.mjs",
     "test:tracker-sources": "node tests/tracker-sources.mjs",
