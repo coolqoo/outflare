@@ -517,8 +517,8 @@ function CaptureSwitches({ ws, k, canManage, onSaved }: { ws: string; k: SiteKey
     meta_pixel: { id: k.meta_pixel_id, platform: "Meta Ads" },
     tiktok_pixel: { id: k.tiktok_pixel_id, platform: "TikTok Ads" },
   };
-  const noChatWidget = !k.chat_widget_key && !state.chat_widget;
-  const missing = (id: Capture) => (id === "chatgpt_pixel" ? noPixel : id === "chat_widget" ? noChatWidget : !!adPixels[id] && !adPixels[id]!.id && !state[id]);
+  const noChatWidget = !k.chat_widget_key;
+  const missing = (id: Capture) => (id === "chatgpt_pixel" ? noPixel : id === "chat_widget" ? noChatWidget && !state.chat_widget : !!adPixels[id] && !adPixels[id]!.id && !state[id]);
   async function flip(id: Capture, on: boolean) {
     setBusy(id);
     setState((s) => ({ ...s, [id]: on }));
@@ -553,14 +553,14 @@ function CaptureSwitches({ ws, k, canManage, onSaved }: { ws: string; k: SiteKey
                 </div>
               ) : r.id === "chat_widget" && noChatWidget ? (
                 <div className="text-muted-foreground">
-                  Add and enable a chat widget for this brand first: open <a className="underline underline-offset-2" href={appPath(ws, "inbox")}>Inbox, Support settings</a> (the cog at the top of the views column). Then turn this on, and the script loads it on pages matching its allowed origins.
+                  No enabled chat widget matches this site's origins. Open <a className="underline underline-offset-2" href={appPath(ws, "inbox")}>Inbox, Support settings</a> (the cog at the top of the views column) to add or update a widget with matching allowed origins. {state.chat_widget ? "The switch is on, but these origins load no chat widget. You can still turn it off." : "Then turn this on."}
                 </div>
               ) : (
                 <div className="text-muted-foreground">
                   {state[r.id] ? r.on : r.off}
                   {r.id === "chatgpt_pixel" && k.chatgpt_pixel_id && <> Pixel ID <span className="font-mono text-[12px]">{k.chatgpt_pixel_id}</span>.</>}
                   {adPixels[r.id]?.id && <> Pixel ID <span className="font-mono text-[12px]">{adPixels[r.id]!.id}</span>.</>}
-                  {r.id === "chat_widget" && k.chat_widget_key && <> Widget key <span className="font-mono text-[12px]">{k.chat_widget_key}</span>.</>}
+                  {r.id === "chat_widget" && k.chat_widget_key && <> Matching widget example <span className="font-mono text-[12px]">{k.chat_widget_key}</span>. The visitor's origin determines the actual widget.</>}
                 </div>
               )}
             </div>

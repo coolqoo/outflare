@@ -540,7 +540,7 @@
         .then(function (res) {
           if (res.status >= 500) return retry();
           // The answer says whether this brand records visits or draws heatmaps.
-          if (res.ok && res.json) res.json().then(function (o) { if (o) { gotReplay(o.replay || null); gotCapture(o.capture || null); gotPixels(o.pixels || null); gotWidgets(o.widgets || null); } }, function () {});
+          if (res.ok && res.json) res.json().then(function (o) { if (o) { gotReplay(o.replay || null); gotCapture(o.capture || null); gotPixels(o.pixels || null); } }, function () {});
         }, retry);
     } catch (e) { retry(); }
   }
@@ -1820,28 +1820,10 @@
   if (pixelCfg) whenLoaded(applyPixels);
 
   // ---- Built-in widgets ----
-  // Which built-in widgets to load comes with the answer to this page's
-  // events and is kept for the visit. Functional, user-initiated widgets
-  // (starting with Support chat) are not gated on analytics or marketing
-  // consent, and follow api so an own-domain /ofx/ proxy keeps working.
-  function oneChatWidget(c) {
-    return c && /^ofw_[A-Za-z0-9]{24}$/.test(c.key || "") ? { key: c.key } : null;
-  }
-  var WIDGETS = "of_widgets", widgetsOff = script.getAttribute("data-widgets") === "off", chatOff = widgetsOff || script.getAttribute("data-chat") === "off", widgetCfg = null, chatLoaded = false;
-  try {
-    var storedWidgets = JSON.parse(sessionStorage.getItem(WIDGETS) || "null");
-    var storedChat = storedWidgets && storedWidgets.key === key ? oneChatWidget(storedWidgets.chat) : null;
-    if (storedChat) widgetCfg = { key: key, chat: storedChat };
-  } catch (e) {}
-  function keepWidgets() {
-    try { if (widgetCfg) sessionStorage.setItem(WIDGETS, JSON.stringify(widgetCfg)); else sessionStorage.removeItem(WIDGETS); } catch (e) {}
-  }
-  function gotWidgets(wg) {
-    var c = oneChatWidget(wg && wg.chat);
-    widgetCfg = c ? { key: key, chat: c } : null;
-    keepWidgets();
-    whenLoaded(applyWidgets);
-  }
+  // Functional chat has its own configuration request, independent of
+  // analytics consent, event quotas and failed event delivery. Never load
+  // yesterday's widget from storage: the key may have changed brand or been
+  // disabled. Check for standalone snippets again just before injection.
   function hasChatScript() {
     if (w.__outflareChat) return true;
     var tags = d.querySelectorAll ? d.querySelectorAll("script[src]") : [];
@@ -1850,15 +1832,26 @@
     }
     return false;
   }
-  function applyWidgets() {
-    if (chatOff || !widgetCfg || !widgetCfg.chat || chatLoaded || hasChatScript()) return;
-    chatLoaded = true;
-    var js = d.createElement("script");
-    js.async = true;
-    js.src = api + "/chat/" + widgetCfg.chat.key + "/widget.js";
-    (d.head || d.documentElement).appendChild(js);
+  var chatAsked = false, chatLoaded = false;
+  function loadWidgets() {
+    if (chatAsked || !w.fetch || script.getAttribute("data-widgets") === "off" || script.getAttribute("data-chat") === "off" || hasChatScript()) return;
+    chatAsked = true;
+    try {
+      fetch(api + "/v1/site/widgets", {
+        method: "POST", body: JSON.stringify({key: key}), headers: {"Content-Type": "text/plain"}, credentials: "omit"
+      }).then(function (res) { return res.ok ? res.json() : null; })
+        .then(function (out) {
+          var c = out && out.chat;
+          if (!c || !/^ofw_[A-Za-z0-9]{24}$/.test(c.key || "") || chatLoaded || hasChatScript()) return;
+          chatLoaded = true;
+          var js = d.createElement("script");
+          js.async = true;
+          js.src = api + "/chat/" + c.key + "/widget.js";
+          (d.head || d.documentElement).appendChild(js);
+        }, function () {});
+    } catch (e) {}
   }
-  if (widgetCfg) whenLoaded(applyWidgets);
+  whenLoaded(loadWidgets);
 
   // ---- Errors ----
   // An error is sent as the track event Error Caught, which the Errors

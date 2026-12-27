@@ -2,17 +2,21 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
 	"net/url"
 	"strings"
-	"sync"
-	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/outflareai/outflare/engine/internal/auth"
 	"github.com/outflareai/outflare/engine/internal/connectors"
 )
 
 // Built-in widgets the website script loads by itself, starting with the
 // brand's support chat widget. A site key with chat_widget on gets, with
-// the answer to its events, the key of the brand's enabled chat widget
+// the widget configuration response, the key of the brand's enabled chat widget
 // whose allowed origins match the requesting page's Origin, so the site
 // needs no separate chat embed snippet.
 
@@ -20,48 +24,6 @@ import (
 type brandChatWidget struct {
 	id, key string
 	origins []string
-}
-
-// siteWidgetTTL is how long a server remembers a brand's enabled chat
-// widgets between looks, so the script's requests don't each query the DB.
-const siteWidgetTTL = 30 * time.Second
-
-type siteWidgetCache struct {
-	mu sync.Mutex
-	m  map[string]siteWidgetCached
-}
-
-type siteWidgetCached struct {
-	at      time.Time
-	widgets []brandChatWidget
-}
-
-func (c *siteWidgetCache) get(brand string) ([]brandChatWidget, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	x, ok := c.m[brand]
-	if !ok || time.Since(x.at) > siteWidgetTTL {
-		return nil, false
-	}
-	return x.widgets, true
-}
-
-func (c *siteWidgetCache) put(brand string, widgets []brandChatWidget) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.m == nil || len(c.m) > 10000 {
-		c.m = map[string]siteWidgetCached{}
-	}
-	c.m[brand] = siteWidgetCached{time.Now(), widgets}
-}
-
-func (c *siteWidgetCache) invalidate(brand string) {
-	if brand == "" {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	delete(c.m, brand)
 }
 
 // brandChatWidgets returns a brand's enabled support chat widgets, ordered
@@ -162,21 +124,29 @@ func originsOverlap(a, b []string) bool {
 	return false
 }
 
-// siteChatWidgetKey picks the widget key to display on a site key view:
-// when the site key lists origins, prefer the first enabled widget whose
-// allowed origins overlap them; otherwise fall back to the first widget.
+// siteChatWidgetKey returns one representative key for the site key view.
+// A single exact origin resolves exactly as the runtime does; with multiple
+// origins or a wildcard, the actual key depends on the visiting origin.
+// An unrestricted site key can use any of the brand's enabled widgets.
+// Empty means no enabled widget matches the configured site origins.
 func siteChatWidgetKey(widgets []brandChatWidget, siteOrigins []string) string {
 	if len(widgets) == 0 {
 		return ""
 	}
-	if len(siteOrigins) > 0 {
-		for _, w := range widgets {
-			if originsOverlap(w.origins, siteOrigins) {
-				return w.key
-			}
+	if len(siteOrigins) == 0 {
+		return widgets[0].key
+	}
+	if len(siteOrigins) == 1 {
+		if _, _, _, wildcard := parseWildcardOrigin(siteOrigins[0]); !wildcard {
+			return matchChatWidgetForOrigin(widgets, siteOrigins[0])
 		}
 	}
-	return widgets[0].key
+	for _, w := range widgets {
+		if originsOverlap(w.origins, siteOrigins) {
+			return w.key
+		}
+	}
+	return ""
 }
 
 // matchChatWidgetForOrigin returns the enabled widget key that may frame on
@@ -205,25 +175,66 @@ func matchChatWidgetForOrigin(widgets []brandChatWidget, origin string) string {
 	return ""
 }
 
-// siteWidgetsFor is what a key's script is told about built-in widgets,
-// nil when it loads none.
-func (s *Server) siteWidgetsFor(ctx context.Context, k siteKeyRow, origin string) map[string]any {
-	if !k.chatWidget || k.brandID == nil {
-		return nil
+// siteWidgets resolves the requesting page's functional widgets without
+// recording a visit, setting a cookie or consuming the analytics quota.
+func (s *Server) siteWidgets(w http.ResponseWriter, r *http.Request) {
+	siteCORS(w)
+	w.Header().Set("Cache-Control", "no-store")
+	ctx := r.Context()
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1024))
+	if err != nil {
+		writeError(w, r, http.StatusRequestEntityTooLarge, "invalid_request", "the widget configuration request must be under 1 KB")
+		return
 	}
-	widgets, ok := s.widgetCache.get(*k.brandID)
-	if !ok {
-		var err error
-		if widgets, err = s.brandChatWidgets(ctx, s.pool, k.workspaceID, *k.brandID); err != nil {
-			// The events were taken; the widget waits for the next answer.
-			s.log.Warn("site widget: reading the brand's widgets", "error", err, "request_id", RequestID(ctx))
-			return nil
+	var in struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(body, &in); err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "send a site key")
+		return
+	}
+	conn := clientIP(r)
+	if s.siteIPLimit.over(conn) {
+		s.siteIPLimit.allow(w, r, conn)
+		return
+	}
+	var k siteKeyRow
+	if strings.HasPrefix(in.Key, auth.PrefixSiteKey) && len(in.Key) <= 100 {
+		err = s.pool.QueryRow(ctx, `SELECT id::text, workspace_id::text, brand_id::text, origins, proxy_secret_hash, chat_widget FROM site_keys
+			WHERE revoked_at IS NULL AND (key = $1 OR (previous_key = $1 AND previous_expires_at > now()))`, in.Key).
+			Scan(&k.id, &k.workspaceID, &k.brandID, &k.origins, &k.proxyHash, &k.chatWidget)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			s.internal(w, r, err)
+			return
 		}
-		s.widgetCache.put(*k.brandID, widgets)
 	}
-	key := matchChatWidgetForOrigin(widgets, origin)
-	if key == "" {
-		return nil
+	if k.id == "" {
+		if s.siteIPLimit.allow(w, r, conn) {
+			writeError(w, r, http.StatusUnauthorized, "unauthenticated", "the site key is not valid")
+		}
+		return
 	}
-	return map[string]any{"chat": map[string]any{"key": key}}
+	origin := r.Header.Get("Origin")
+	if normalizeOrigin(origin) == "" || !s.siteOriginOK(r, k, origin) {
+		writeError(w, r, http.StatusForbidden, "forbidden", "the site key does not allow this origin")
+		return
+	}
+	if !s.widgetLimit.allow(w, r, k.id) {
+		return
+	}
+	if k.proxyHash != nil && !s.widgetProxyLimit.allow(w, r, k.id+" "+siteClientIP(r, k)) {
+		return
+	}
+	out := map[string]any{}
+	if k.chatWidget && k.brandID != nil {
+		widgets, err := s.brandChatWidgets(ctx, s.pool, k.workspaceID, *k.brandID)
+		if err != nil {
+			s.internal(w, r, err)
+			return
+		}
+		if key := matchChatWidgetForOrigin(widgets, origin); key != "" {
+			out["chat"] = map[string]any{"key": key}
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }

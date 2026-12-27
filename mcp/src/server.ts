@@ -12512,7 +12512,7 @@ export function createServer({ client: gtm, workspace, readOnly = false, brand: 
         "so the platform counts it once; each is refused until the brand sends that platform a conversion. chat_widget (off by default) makes " +
         "the script load the brand's enabled Support chat widget on pages matching its allowed origins (preferring an exact origin match over a wildcard), " +
         "so the site needs no separate chat snippet; it skips loading if the standalone snippet or window.__outflareChat is already on the page, " +
-        "is not gated on analytics or marketing consent, and is refused until the brand has an enabled chat widget (chat_widget_key on the key says which).",
+        "is not gated on analytics or marketing consent. Turning on requires an enabled widget matching the site origins (chat_widget_key is a representative matching key; the actual widget depends on the visitor's origin).",
       inputSchema: {
         brand: brandRef,
         site_key_id: id,

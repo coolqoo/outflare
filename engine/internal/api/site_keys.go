@@ -99,6 +99,8 @@ func (s *Server) routesSiteKeys(mux *http.ServeMux) {
 	// Public: the key in the body is the authority.
 	mux.HandleFunc("POST /v1/site/events", s.siteEvents)
 	mux.HandleFunc("OPTIONS /v1/site/events", s.siteEventsPreflight)
+	mux.HandleFunc("POST /v1/site/widgets", s.siteWidgets)
+	mux.HandleFunc("OPTIONS /v1/site/widgets", s.siteEventsPreflight)
 	mux.HandleFunc("GET /site.js", s.siteJS)
 }
 
@@ -613,14 +615,14 @@ func (s *Server) updateSiteKey(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if chatWidget && (!cur.ChatWidget || moved) {
+	if chatWidget && (!cur.ChatWidget || moved || !slices.Equal(cur.Origins, origins)) {
 		widgets, err := s.brandChatWidgets(ctx, s.pool, a.WorkspaceID, deref(brand))
 		if err != nil {
 			s.internal(w, r, err)
 			return
 		}
-		if len(widgets) == 0 {
-			writeError(w, r, http.StatusBadRequest, "invalid_request", "this brand has no active chat widget yet: under Inbox, Support settings, add and enable a chat widget for this brand, then turn this on")
+		if siteChatWidgetKey(widgets, origins) == "" {
+			writeError(w, r, http.StatusBadRequest, "invalid_request", "no enabled chat widget for this brand matches the site origins: under Inbox, Support settings, add or update and enable a chat widget with matching allowed origins, or turn this switch off")
 			return
 		}
 	}
@@ -830,9 +832,9 @@ func (s *Server) siteEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	var k siteKeyRow
 	if strings.HasPrefix(in.Key, auth.PrefixSiteKey) && len(in.Key) <= 100 {
-		err = s.pool.QueryRow(ctx, `SELECT id::text, workspace_id::text, brand_id::text, origins, excluded_params, proxy_secret_hash, capture_clicks, capture_forms, capture_errors, chatgpt_pixel, meta_pixel, tiktok_pixel, chat_widget FROM site_keys
+		err = s.pool.QueryRow(ctx, `SELECT id::text, workspace_id::text, brand_id::text, origins, excluded_params, proxy_secret_hash, capture_clicks, capture_forms, capture_errors, chatgpt_pixel, meta_pixel, tiktok_pixel FROM site_keys
 			WHERE revoked_at IS NULL AND (key = $1 OR (previous_key = $1 AND previous_expires_at > now()))`, in.Key).
-			Scan(&k.id, &k.workspaceID, &k.brandID, &k.origins, &k.excludedParams, &k.proxyHash, &k.captureClicks, &k.captureForms, &k.captureErrors, &k.chatgptPixel, &k.metaPixel, &k.tiktokPixel, &k.chatWidget)
+			Scan(&k.id, &k.workspaceID, &k.brandID, &k.origins, &k.excludedParams, &k.proxyHash, &k.captureClicks, &k.captureForms, &k.captureErrors, &k.chatgptPixel, &k.metaPixel, &k.tiktokPixel)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			s.internal(w, r, err)
 			return
@@ -960,11 +962,6 @@ func (s *Server) siteEvents(w http.ResponseWriter, r *http.Request) {
 	// signed-in visitor is to them.
 	if px := s.sitePixelsFor(ctx, k, anon); px != nil {
 		out["pixels"] = px
-	}
-	// A site key that loads built-in widgets tells its script which match
-	// this page's Origin.
-	if wg := s.siteWidgetsFor(ctx, k, r.Header.Get("Origin")); wg != nil {
-		out["widgets"] = wg
 	}
 	writeJSON(w, http.StatusOK, out)
 }

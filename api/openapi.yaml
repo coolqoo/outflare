@@ -34752,22 +34752,54 @@ paths:
                               external_id: { type: string, description: "The person's Outflare record id, hashed." }
                               email: { type: string, description: "Their newest verified email address, lowercased and hashed." }
                               phone_number: { type: string, description: "Their phone number in E.164 form, hashed." }
-                  widgets:
-                    type: object
-                    description: "Only when the key loads built-in widgets (its chat_widget) and the brand has an enabled one whose allowed origins match the request's Origin."
-                    properties:
-                      chat:
-                        type: object
-                        description: "The brand's matching enabled support chat widget."
-                        required: [key]
-                        properties:
-                          key: { type: string, description: "The chat widget's public key (ofw_...)." }
         default: { $ref: "#/components/responses/Error" }
     options:
       operationId: sendSiteEventsPreflight
       summary: CORS preflight for website events
       description: "Public. Any origin may send; the key, not the page, is checked."
       tags: [records]
+      responses:
+        "204": { description: Allowed. }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/site/widgets:
+    post:
+      operationId: getSiteWidgets
+      summary: Resolve functional website widgets
+      description: |
+        Public: the website's site key and request Origin identify the allowed page.
+        This read-only configuration request does not record an event, consume analytics quota,
+        or set cookies. Send JSON as text/plain to skip CORS preflight.
+      tags: [support]
+      requestBody:
+        required: true
+        content:
+          text/plain:
+            schema: { type: string }
+          application/json:
+            schema:
+              type: object
+              required: [key]
+              properties:
+                key: { type: string, example: ofk_test_not_a_real_key }
+      responses:
+        "200":
+          description: Matching enabled widgets, or an empty object.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  chat:
+                    type: object
+                    required: [key]
+                    properties:
+                      key: { type: string, description: "The matching support widget's public key." }
+        default: { $ref: "#/components/responses/Error" }
+    options:
+      operationId: getSiteWidgetsPreflight
+      summary: CORS preflight for website widgets
+      description: Public.
+      tags: [support]
       responses:
         "204": { description: Allowed. }
         default: { $ref: "#/components/responses/Error" }
@@ -69954,7 +69986,7 @@ components:
         tiktok_pixel: { type: boolean, description: "The same for TikTok's pixel, the one the brand's TikTok Ads conversions go to. Off by default." }
         tiktok_pixel_id: { type: string, description: "The pixel the brand's TikTok Ads conversions go to; empty when the brand sends TikTok Ads no conversions, and then tiktok_pixel can't be turned on." }
         chat_widget: { type: boolean, description: "The script loads the brand's matching enabled support chat widget, so the site needs no separate chat embed snippet. Off by default." }
-        chat_widget_key: { type: string, description: "The key of the brand's enabled support chat widget that overlaps this site key's origins (or the brand's first enabled one); empty when the brand has no enabled chat widget, and then chat_widget can't be turned on." }
+        chat_widget_key: { type: string, description: "One representative key of the brand's enabled support chat widgets matching these site origins (the first enabled widget for an unrestricted site key); empty when none match. The actual widget depends on the visitor's origin. Cannot turn chat_widget on while empty." }
         flicker_guard: { type: string, description: "Optional: a short script for the top of the site's <head>, above everything else. On a returning visitor's next visit it hides just the parts their test versions change, for a second at most, so they never see the original first." }
         own_domain: { $ref: "#/components/schemas/SiteOwnDomain" }
     SourceMap:
@@ -70646,7 +70678,7 @@ components:
         chatgpt_pixel: { type: boolean, description: "Load the brand's ChatGPT Ads pixel from the script, with the signed-in visitor's hashed email and id (off by default). Refused with invalid_request until the brand's ChatGPT Ads connection has a Pixel ID." }
         meta_pixel: { type: boolean, description: "Load the pixel the brand's Meta Ads conversions go to from the script, and send it the conversions a page causes with the server's event id (off by default). Refused with invalid_request until the brand sends Meta Ads a conversion." }
         tiktok_pixel: { type: boolean, description: "Load the pixel the brand's TikTok Ads conversions go to from the script, and send it the conversions a page causes with the server's event id (off by default). Refused with invalid_request until the brand sends TikTok Ads a conversion." }
-        chat_widget: { type: boolean, description: "Load the brand's matching enabled support chat widget from the script (off by default). Refused with invalid_request until the brand has an enabled chat widget." }
+        chat_widget: { type: boolean, description: "Load the brand's matching enabled support chat widget from the script (off by default). Turning on, moving brands while on, or changing origins while on is refused with invalid_request until an enabled widget for the brand matches the site origins." }
     ConnectionHook:
       type: object
       description: A connection's live updates, its own webhook address.

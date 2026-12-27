@@ -301,9 +301,9 @@ func tracked(r *http.Request, status int, route string) bool {
 	// fine is enough to see the endpoint is used; every failure counts.
 	if status < 400 {
 		switch route {
-		case "OPTIONS /v1/site/events", "OPTIONS /v1/site/flags", "OPTIONS /v1/site/replay", "GET /v1/site/replay.js":
+		case "OPTIONS /v1/site/events", "OPTIONS /v1/site/widgets", "OPTIONS /v1/site/flags", "OPTIONS /v1/site/replay", "GET /v1/site/replay.js":
 			return false
-		case "POST /v1/site/events", "POST /v1/site/flags", "POST /v1/site/replay":
+		case "POST /v1/site/events", "POST /v1/site/widgets", "POST /v1/site/flags", "POST /v1/site/replay":
 			return rand.IntN(100) == 0
 		}
 	}
