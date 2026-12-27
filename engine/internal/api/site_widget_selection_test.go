@@ -35,3 +35,38 @@ func TestSiteChatWidgetRequiresMatchingOrigins(t *testing.T) {
 	}
 	owner.must(400, "PATCH", p, map[string]any{"chat_widget": true})
 }
+
+func TestSiteChatWidgetExplicitDefaultPort(t *testing.T) {
+	e := freshEnv(t)
+	owner, ws := setupOwner(t, e.h)
+	brand := owner.must(201, "POST", "/v1/workspaces/"+ws+"/brands", map[string]any{"name": "Northpeak", "website": "https://northpeak.example"})["id"].(string)
+	b := "/v1/brands/" + brand
+	widget := owner.must(201, "POST", b+"/support/chat-widgets", map[string]any{"enabled": true, "allowed_origins": []string{"https://shop.example:443", "http://localhost:80"}})
+	for _, origins := range [][]string{nil, {"https://shop.example:443", "http://localhost:80"}} {
+		if origins == nil {
+			origins = []string{}
+		}
+		key := owner.must(201, "POST", b+"/site-keys", map[string]any{"name": "website", "origins": origins})
+		key = owner.must(200, "PATCH", b+"/site-keys/"+key["id"].(string), map[string]any{"chat_widget": true})
+		for _, origin := range []string{"https://shop.example", "http://localhost"} {
+			code, out := sendSiteWidgets(t, e.h, origin, key["key"].(string))
+			chat, _ := out["chat"].(map[string]any)
+			if code != 200 || chat["key"] != widget["key"] {
+				t.Fatalf("serialized origin %q with site origins %v: got %d %v", origin, origins, code, out)
+			}
+		}
+		for _, bad := range []string{"https://shop.example/path", "https://user@shop.example", "https://shop.example?x=1", "https://shop.example#", "ftp://shop.example"} {
+			if code, out := sendSiteWidgets(t, e.h, bad, key["key"].(string)); code != 403 {
+				t.Fatalf("non-origin %q should be rejected: got %d %v", bad, code, out)
+			}
+		}
+		code, out := sendSiteWidgets(t, e.h, "https://shop.example:8443", key["key"].(string))
+		if len(origins) == 0 {
+			if code != 200 || out["chat"] != nil {
+				t.Fatalf("unrestricted site with nondefault port: got %d %v", code, out)
+			}
+		} else if code != 403 {
+			t.Fatalf("restricted site must reject nondefault port: got %d %v", code, out)
+		}
+	}
+}

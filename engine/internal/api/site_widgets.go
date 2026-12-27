@@ -55,17 +55,29 @@ func (s *Server) brandChatWidgets(ctx context.Context, q connectors.Querier, ws,
 	return out, rows.Err()
 }
 
+// normalizeOrigin compares origins the way browsers serialize their default
+// ports. Existing site and chat allowlists can explicitly include those ports.
 func normalizeOrigin(origin string) string {
-	u, err := url.Parse(strings.ToLower(strings.TrimSpace(origin)))
-	if err != nil || u.Scheme == "" || u.Hostname() == "" {
+	origin = strings.ToLower(strings.TrimSpace(origin))
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" ||
+		u.User != nil || (u.EscapedPath() != "" && u.EscapedPath() != "/") ||
+		strings.ContainsAny(origin, "?#") || strings.HasSuffix(u.Host, ":") {
 		return ""
 	}
 	host := strings.TrimSuffix(u.Hostname(), ".")
 	exact := u.Scheme + "://" + host
-	if u.Port() != "" {
-		exact += ":" + u.Port()
+	if port := chatOriginPort(u.Scheme, u.Port()); port != "" {
+		exact += ":" + port
 	}
 	return exact
+}
+
+func chatOriginPort(scheme, port string) string {
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		return ""
+	}
+	return port
 }
 
 func parseWildcardOrigin(o string) (scheme, domain, port string, ok bool) {
@@ -78,10 +90,22 @@ func parseWildcardOrigin(o string) (scheme, domain, port string, ok bool) {
 	if domain == "" {
 		return "", "", "", false
 	}
-	return scheme, domain, port, true
+	return scheme, domain, chatOriginPort(scheme, port), true
+}
+
+func normalizeOriginPattern(pattern string) string {
+	if scheme, domain, port, ok := parseWildcardOrigin(pattern); ok {
+		origin := scheme + "://*." + domain
+		if port != "" {
+			origin += ":" + port
+		}
+		return origin
+	}
+	return normalizeOrigin(pattern)
 }
 
 func singleOriginOverlap(x, y string) bool {
+	x, y = normalizeOriginPattern(x), normalizeOriginPattern(y)
 	if x == "" || y == "" {
 		return false
 	}
@@ -94,21 +118,12 @@ func singleOriginOverlap(x, y string) bool {
 		return sx == sy && px == py && (dx == dy || strings.HasSuffix(dx, "."+dy) || strings.HasSuffix(dy, "."+dx))
 	}
 	if wx {
-		canon := sx + "://*." + dx
-		if px != "" {
-			canon += ":" + px
-		}
-		return originAllowed([]string{canon}, y)
+		return originAllowed([]string{x}, y)
 	}
 	if wy {
-		canon := sy + "://*." + dy
-		if py != "" {
-			canon += ":" + py
-		}
-		return originAllowed([]string{canon}, x)
+		return originAllowed([]string{y}, x)
 	}
-	nx := normalizeOrigin(x)
-	return nx != "" && nx == normalizeOrigin(y)
+	return false
 }
 
 // originsOverlap reports whether any origin pattern in a overlaps any in b,
@@ -168,8 +183,10 @@ func matchChatWidgetForOrigin(widgets []brandChatWidget, origin string) string {
 		}
 	}
 	for _, w := range widgets {
-		if len(w.origins) > 0 && originAllowed(w.origins, norm) {
-			return w.key
+		for _, o := range w.origins {
+			if _, _, _, wildcard := parseWildcardOrigin(o); wildcard && originAllowed([]string{normalizeOriginPattern(o)}, norm) {
+				return w.key
+			}
 		}
 	}
 	return ""
@@ -214,8 +231,14 @@ func (s *Server) siteWidgets(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	origin := r.Header.Get("Origin")
-	if normalizeOrigin(origin) == "" || !s.siteOriginOK(r, k, origin) {
+	origin := normalizeOrigin(r.Header.Get("Origin"))
+	// Normalize default ports for widget discovery only. The legacy
+	// tracking path retains its existing site-origin behavior; preserve
+	// the partner portal allowance by using the same siteOriginOK helper.
+	for i, pattern := range k.origins {
+		k.origins[i] = normalizeOriginPattern(pattern)
+	}
+	if origin == "" || !s.siteOriginOK(r, k, origin) {
 		writeError(w, r, http.StatusForbidden, "forbidden", "the site key does not allow this origin")
 		return
 	}
