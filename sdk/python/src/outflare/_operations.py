@@ -1612,7 +1612,7 @@ class Operations(_Mixin):
 
         Scope: mailboxes.manage. From now on the mailbox's new mail goes to the support inbox instead of the sales
         inbox, and sequences never send from it. 409 `mailbox_in_use` while it sends for a sequence or campaign
-        (take it off them first) or when Outflare only knows it from a sequencer and can't read it.
+        (take it off them first) or when Outflare only knows it from a sequencer and can't read it. An active CF Temp Mail recipient may be selected by an unrestricted signed-in workspace owner or admin. It remains receive-only until an administrator separately enables Support sending for this address.
 
         Needs: the mailboxes.manage scope.
         PUT /v1/workspaces/{ws}/support/mailboxes/{id}
@@ -3259,6 +3259,33 @@ class Operations(_Mixin):
             "POST",
             "/v1/brands/{brand}/metrics/{metric}/backfill",
             path={"metric": metric, "brand": brand},
+            idempotency_key=idempotency_key,
+        )
+
+    def bind_cf_temp_mail_mailbox(
+        self,
+        id: str,
+        *,
+        ws: str | None = None,
+        brand_id: str,
+        purpose: Literal["outreach", "support"] | None = None,
+        recipient: str,
+        extra_body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Connect one CF Temp Mail recipient to the regular Inbox or Support.
+
+        An unrestricted signed-in workspace owner or admin binds one exact Worker To address (to_address) to a brand served by the connection. Newly imported mail enters the selected inbox. Support readers and enabled support workflows can access support conversations. The same shared Worker can serve other brands through separate explicit address bindings. Binding alone does not enable sending.
+
+        Needs: the mailboxes.manage scope.
+        POST /v1/workspaces/{ws}/cf-temp-mail/{id}/mailboxes
+        """
+        return self._call(
+            "POST",
+            "/v1/workspaces/{ws}/cf-temp-mail/{id}/mailboxes",
+            path={"id": id, "ws": ws},
+            body={"brand_id": brand_id, "purpose": purpose, "recipient": recipient},
+            extra_body=extra_body,
             idempotency_key=idempotency_key,
         )
 
@@ -10482,6 +10509,7 @@ class Operations(_Mixin):
         capture_clicks: bool | None = None,
         capture_errors: bool | None = None,
         capture_forms: bool | None = None,
+        chat_widget: bool | None = None,
         chatgpt_pixel: bool | None = None,
         excluded_params: list[str] | None = None,
         meta_pixel: bool | None = None,
@@ -10510,6 +10538,7 @@ class Operations(_Mixin):
                 "capture_clicks": capture_clicks,
                 "capture_errors": capture_errors,
                 "capture_forms": capture_forms,
+                "chat_widget": chat_widget,
                 "chatgpt_pixel": chatgpt_pixel,
                 "excluded_params": excluded_params,
                 "meta_pixel": meta_pixel,
@@ -23673,6 +23702,29 @@ class Operations(_Mixin):
             path={"site": site, "brand": brand},
         )
 
+    def get_site_widgets(
+        self,
+        *,
+        key: str,
+        extra_body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Resolve functional website widgets.
+
+        Public: the website's site key and request Origin identify the allowed page.
+        This read-only configuration request does not record an event, consume analytics quota,
+        or set cookies. Send JSON as text/plain to skip CORS preflight.
+
+        POST /v1/site/widgets
+        """
+        return self._call(
+            "POST",
+            "/v1/site/widgets",
+            body={"key": key},
+            extra_body=extra_body,
+            idempotency_key=idempotency_key,
+        )
+
     def get_smart_list(
         self,
         id: str,
@@ -34978,6 +35030,7 @@ class Operations(_Mixin):
         self,
         *,
         ws: str | None = None,
+        brand: str | None = None,
     ) -> Any:
         """List support mailboxes.
 
@@ -34990,6 +35043,7 @@ class Operations(_Mixin):
             "GET",
             "/v1/workspaces/{ws}/support/mailboxes",
             path={"ws": ws},
+            query={"brand": brand},
         )
 
     def list_support_sla_policies(
@@ -39875,7 +39929,7 @@ class Operations(_Mixin):
         Scope: inbox.manage. Emails the customer in the same thread: from the support mailbox the conversation came in
         on, or, for one that came by forwarding, through the workspace's email provider from the address the customer
         wrote to (409 `no_email_provider` or `email_domain_not_verified` until that is set up). It is sent in the
-        background: the message's `status` goes from sending to sent or failed (with `error`). The address must pass the policy check for mail a person asked for: an unsubscribe from marketing
+        background: the message's `status` goes from sending to sent (provider accepted) or failed. An ambiguous Worker outcome is unknown; check the provider before resending. The address must pass the policy check for mail a person asked for: an unsubscribe from marketing
         doesn't stop it, a bounce or a block does (409 `blocked`). The conversation becomes pending (waiting on the
         customer) unless `status` says otherwise, and the first reply sets `first_reply_at`.
 
@@ -43507,6 +43561,34 @@ class Operations(_Mixin):
             idempotency_key=idempotency_key,
         )
 
+    def set_cf_temp_mail_outbound(
+        self,
+        id: str,
+        *,
+        ws: str | None = None,
+        enabled: bool,
+        extra_body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Allow or revoke Support sending from one CF Temp Mail recipient.
+
+        An unrestricted signed-in workspace owner or admin can opt in a bound Support address in a live workspace.
+        Requires the same active Worker connection, an explicitly configured send secret and a matching sender
+        route. Enabling checks the configuration without sending mail. Disabling does not contact the Worker.
+        This is not a cold email or campaign sender. Credentials are never returned.
+
+        Needs: the mailboxes.manage scope.
+        PUT /v1/workspaces/{ws}/mailboxes/{id}/cf-outbound
+        """
+        return self._call(
+            "PUT",
+            "/v1/workspaces/{ws}/mailboxes/{id}/cf-outbound",
+            path={"id": id, "ws": ws},
+            body={"enabled": enabled},
+            extra_body=extra_body,
+            idempotency_key=idempotency_key,
+        )
+
     def set_commission_statement(
         self,
         staff: str,
@@ -45331,6 +45413,37 @@ class Operations(_Mixin):
             "/v1/brands/{brand}/stories/{story}/pitches",
             path={"story": story, "brand": brand},
             body={"record_ids": record_ids, "sequence_id": sequence_id},
+            extra_body=extra_body,
+            idempotency_key=idempotency_key,
+        )
+
+    def start_support_email(
+        self,
+        *,
+        brand: str | None = None,
+        body: str,
+        mailbox_id: str,
+        request_id: str,
+        subject: str,
+        to: str,
+        extra_body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Start a one-to-one email conversation from an authorized CF Temp Mail Support address.
+
+        Queues a Support message using exactly the granted brand mailbox. The recipient must be a first-party
+        contact of this brand or have previously written to this brand by email/chat; sales prospects alone
+        are not eligible. Use the same request_id and payload to recover the original result; reusing
+        the key with changed content gives 409. A 201 indicates a queued message, not delivery to the recipient.
+
+        Needs: the inbox.manage scope.
+        POST /v1/brands/{brand}/support/email
+        """
+        return self._call(
+            "POST",
+            "/v1/brands/{brand}/support/email",
+            path={"brand": brand},
+            body={"body": body, "mailbox_id": mailbox_id, "request_id": request_id, "subject": subject, "to": to},
             extra_body=extra_body,
             idempotency_key=idempotency_key,
         )
@@ -53491,6 +53604,7 @@ class Operations(_Mixin):
         capture_clicks: bool | None = None,
         capture_errors: bool | None = None,
         capture_forms: bool | None = None,
+        chat_widget: bool | None = None,
         chatgpt_pixel: bool | None = None,
         excluded_params: list[str] | None = None,
         meta_pixel: bool | None = None,
@@ -53517,6 +53631,7 @@ class Operations(_Mixin):
                 "capture_clicks": capture_clicks,
                 "capture_errors": capture_errors,
                 "capture_forms": capture_forms,
+                "chat_widget": chat_widget,
                 "chatgpt_pixel": chatgpt_pixel,
                 "excluded_params": excluded_params,
                 "meta_pixel": meta_pixel,

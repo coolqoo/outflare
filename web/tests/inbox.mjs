@@ -40,9 +40,12 @@ try {
   browser = await chromium.launch({ headless: true, args: ['--no-sandbox'], executablePath: process.env.OUTFLARE_TEST_CHROMIUM || undefined });
   const calls = [];
   const shot = async (page, name) => { if (process.env.OUTFLARE_TEST_SHOTS) await page.screenshot({ path: `${process.env.OUTFLARE_TEST_SHOTS}/${name}.png`, fullPage: true }); };
-  let presence = 'away';
+  let presence = 'away', cfEnabled = false, cfReady = true;
+  const cfId = '80000000-0000-0000-0000-000000000002';
+  const requests = [], replyKeys = [];
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
+  page.setDefaultTimeout(20000);
   const errors = []; page.on('pageerror', e => errors.push(e.message));
   await page.route('**/v1/**', async route => {
     const req = route.request(); const u = new URL(req.url()); const p = u.pathname; const m = req.method();
@@ -50,7 +53,26 @@ try {
     const B = `/v1/brands/${brand}`; const W = '/v1/workspaces/workspace-a';
     let body = { data: [] };
     if (p === `${W}/brands`) body = { data: [{ id: brand, name: 'Northpeak', handle: 'northpeak', status: 'active', timezone: 'UTC' }] };
-    else if (p === `${W}/support/mailboxes`) body = { data: [{ id: '80000000-0000-0000-0000-000000000001', email: 'help@northpeak.example', display_name: 'Northpeak help', brand_id: brand, status: 'active', last_synced_at: null, sync_error: null }] };
+    else if (p === `${W}/support/mailboxes`) body = { data: [
+      { id: '80000000-0000-0000-0000-000000000001', email: 'help@northpeak.example', display_name: 'Northpeak help', brand_id: brand, source: 'native', status: 'active', last_synced_at: null, sync_error: null },
+      { id: 'other-brand', email: 'other@brand.example', brand_id: 'other', source: 'cf_temp_mail', status: 'active', cf_send_enabled: true, cf_send_ready: true },
+      { id: cfId, email: 'service@northpeak.example', display_name: 'Service', brand_id: brand, source: 'cf_temp_mail', status: cfReady ? 'active' : 'paused', cf_send_enabled: cfEnabled, cf_send_ready: cfEnabled && cfReady, last_synced_at: null, sync_error: null },
+    ] };
+    else if (p === `${W}/mailboxes/${cfId}/cf-outbound` && m === 'PUT') {
+      cfEnabled = req.postDataJSON().enabled; body = { enabled: cfEnabled };
+    }
+    else if (p === `${B}/support/email` && m === 'POST') {
+      requests.push(req.postDataJSON());
+      // First the response is lost; the edited payload is then held for approval.
+      if (requests.length <= 4) return route.abort('failed'); // three automatic SDK retries
+      if (requests.length === 5) return route.fulfill({ status: 202, json: { action: { id: 'approval-22' }, approval_required: true } });
+      return route.fulfill({ status: 201, json: { conversation_id: one, message_id: 'queued-message' } });
+    }
+    else if (p === `${B}/support/conversations/${one}/replies` && m === 'POST') {
+      replyKeys.push(req.headers()['idempotency-key']);
+      if (replyKeys.length <= 4) return route.abort('failed');
+      return route.fulfill({ status: 201, json: { id: 'queued-reply', status: 'sending' } });
+    }
     else if (p === `${W}/teams`) body = { data: [{ id: sales, name: 'Sales', member_ids: [] }, { id: success, name: 'Customer success', member_ids: [] }] };
     else if (p === `${W}/members`) body = { data: [{ user_id: me, email: 'maya@northpeak.example', name: 'Maya Lindqvist', role: 'owner' }, { user_id: leo, email: 'leo@northpeak.example', name: 'Leo Marsh', role: 'admin' }] };
     else if (p === `${B}/support/stats`) body = { closed: 0, conversations: 2, counts, days: 30, median_first_reply_seconds: null, median_resolution_seconds: null, replied: 0, sla_missed: 0 };
@@ -60,12 +82,12 @@ try {
     else if (p === `${B}/inbox-viewing`) body = { viewers: [{ id: leo, name: 'Leo Marsh', typing: true }] };
     else if (p === `${B}/support/conversations`) body = { data: list, counts, next_cursor: null, total: list.length };
     else if (p === `${B}/support/conversations/${one}` && m === 'PATCH') { Object.assign(list[0], JSON.parse(req.postData()).team_id ? { team: person(success, 'Customer success') } : { team: null }); body = list[0]; }
-    else if (p === `${B}/support/conversations/${one}`) body = { conversation: { ...list[0], unread: false }, followers: [], other_conversations: [], messages: [{ id: '90000000-0000-0000-0000-000000000001', kind: 'in', author: null, from_email: 'tom@brightlane.example', from_name: 'Tom Becker', to_email: 'help@northpeak.example', subject: 'Cannot find my invoice', body: 'Where do I download last month\'s invoice?', auto_reply: false, status: 'received', error: null, created_at: '2026-11-10T09:00:00Z', sent_at: null }] };
+    else if (p === `${B}/support/conversations/${one}`) body = { conversation: { ...list[0], source: 'outflare', mailbox_id: cfId, receive_only: !(cfEnabled && cfReady), unread: false }, followers: [], other_conversations: [], messages: [{ id: '90000000-0000-0000-0000-000000000001', kind: 'in', author: null, from_email: 'tom@brightlane.example', from_name: 'Tom Becker', to_email: 'help@northpeak.example', subject: 'Cannot find my invoice', body: 'Where do I download last month\'s invoice?', auto_reply: false, status: 'received', error: null, created_at: '2026-11-10T09:00:00Z', sent_at: null }] };
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
   });
   const last = (re) => [...calls].reverse().find(c => re.test(c)) ?? '';
 
-  await page.goto(`${origin}/tests/fixtures/inbox.html`);
+  await page.goto(`${origin}/tests/fixtures/inbox.html`, { waitUntil: "domcontentloaded" });
   await page.getByText('Cannot find my invoice').first().waitFor();
 
   // One column of views: support's folders and sales' replies.
@@ -104,6 +126,72 @@ try {
   await page.getByText('Leo Marsh is writing here right now. Check with them before you answer.').waitFor();
   assert.match(last(/GET .*inbox-viewing/), new RegExp(`kind=support&id=${one}`));
   await shot(page, 'inbox-conversation');
+  // A connected CF Worker is receive-only until an owner enables the
+  // exact address; a native or inactive mailbox is not a CF compose sender.
+  const compose = page.getByRole('button', { name: 'New support email' });
+  assert.equal(await compose.count(), 0);
+  const settings = page.getByRole('button', { name: 'Support settings' }).first();
+  await settings.click();
+  await page.getByRole('button', { name: 'Enable sending' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Enable sending' }).click();
+  await page.getByRole('button', { name: 'Turn off sending' }).waitFor();
+  assert.equal(cfEnabled, true);
+  assert.equal(await page.getByText('other@brand.example').count(), 0);
+  await page.getByRole('button', { name: /Back to the inbox/ }).click();
+  await compose.click();
+  const dialog = page.getByRole('dialog', { name: 'New support email' });
+  const send = dialog.getByRole('button', { name: 'Send email' });
+  await dialog.waitFor();
+  assert.deepEqual(await dialog.getByRole('combobox').locator('option').allTextContents(), ['service@northpeak.example']);
+  await dialog.getByLabel('Customer email').fill('tom@brightlane.example');
+  await dialog.getByLabel('Subject').fill('Your invoice');
+  await dialog.getByLabel('Message', { exact: true }).fill('Here is the receipt you requested.');
+  await send.click();
+  await dialog.getByRole('alert').waitFor();
+  await dialog.getByLabel('Subject').fill('Updated invoice');
+  await send.click();
+  await dialog.getByText(/check action approval-22/).waitFor();
+  await dialog.getByLabel('Subject').fill('Your invoice');
+  await send.click();
+  await dialog.waitFor({ state: 'hidden' });
+  await page.getByText('Support email queued').waitFor();
+  assert.equal(requests.length, 6);
+  assert.equal(requests[0].mailbox_id, cfId);
+  assert.match(requests[0].request_id, /^[\da-f]{8}-[\da-f-]{27}$/i);
+  assert.notEqual(requests[0].request_id, requests[4].request_id);
+  assert.deepEqual(requests[0], requests[5], 'recover the original send when the original draft is retried');
+
+  const reply = page.getByRole('textbox', { name: 'Reply' });
+  await reply.fill('Thank you for confirming.');
+  const sendReply = page.getByRole('button', { name: 'Send', exact: true });
+  await sendReply.click();
+  await page.getByText("Couldn't reach Outflare. Check your connection and try again.").waitFor();
+  await sendReply.click();
+  await page.waitForFunction(() => document.querySelector('textarea[aria-label="Reply"]')?.value === '');
+  assert.equal(replyKeys.length, 5);
+  assert.deepEqual([...new Set(replyKeys)], [replyKeys[0]]);
+  assert.match(replyKeys[0], /^[\da-f]{8}-[\da-f-]{27}$/i);
+
+  // A grant can still be revoked after the mailbox becomes unavailable.
+  cfReady = false;
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.getByText('Cannot find my invoice').first().waitFor();
+  assert.equal(await compose.count(), 0);
+  await settings.click();
+  await page.getByText(/Sending authorized but unavailable/).waitFor();
+  await page.getByRole('button', { name: 'Turn off sending' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Turn off sending' }).click();
+  await page.getByRole('button', { name: 'Enable sending' }).waitFor();
+  assert.equal(cfEnabled, false);
+
+  // A read-only teammate can see Support but cannot enable a sender or compose.
+  cfReady = cfEnabled = true;
+  await page.goto(`${origin}/tests/fixtures/inbox.html?viewOnly=1`, { waitUntil: "domcontentloaded" });
+  await page.getByText('Cannot find my invoice').first().waitFor();
+  assert.equal(await compose.count(), 0);
+  await settings.click();
+  await page.getByText(/Support sending on/).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Turn off sending' }).count(), 0);
   assert.deepEqual(errors, []);
   console.log('inbox: ok');
 } catch (e) {

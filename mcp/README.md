@@ -154,6 +154,7 @@ Agents forget everything between chats, and different clients share nothing. Out
 | `get_support_assistant` | Whether the support assistant drafts for chat and email, and how often it answered, asked back or handed off and how many drafts were sent as they were |
 | `find_support_articles` | Help centre articles a customer can be sent, found from what they wrote or a search, each with its page on the brand's help centre |
 | `suggest_support_reply` | A draft answer to the customer's latest email from what customers may be told, with sources. Nothing is sent |
+| `start_support_email` | Queue one plain-text service email to an existing customer of this brand from its explicitly enabled CF Temp Mail mailbox; get approval and reuse the request UUID on retry |
 | `reply_support_conversation`, `add_support_note` | Email the customer in the same thread (show the person first), or leave a note only the team sees |
 | `update_support_conversation`, `get_support_stats` | Assign, tag, close or reopen a conversation; first-reply and resolution times, and how many missed their SLA |
 | `list_chat_widgets`, `create_chat_widget` | The chats on the business's websites, and adding one: its embed code goes on the site, and visitors' messages land in the support inbox |

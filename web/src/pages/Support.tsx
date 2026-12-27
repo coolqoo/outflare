@@ -14,6 +14,7 @@ import { SupportForwarding } from "@/components/support-forwarding";
 import { SupportSLA } from "@/components/support-sla";
 import { SupportChat } from "@/components/support-chat";
 import { CFRecipientForm } from "./CFTempInbox";
+import { CFSendGrant, CFSupportCompose, heldSupportNotice } from "@/components/cf-support-email";
 import { AssistantDraft, SupportAssistantSettings } from "@/components/support-assistant";
 import { SupportHandoffTopics } from "@/components/support-topics";
 import { SalesReplies } from "./Inbox";
@@ -193,6 +194,8 @@ export function Support(props: {
   ws: string;
   canManage: boolean;
   canSetUp: boolean;
+  canSendSupport: boolean;
+  canAuthorizeCF: boolean;
   myId: string;
   open?: string;
   setOpen: (id?: string) => void;
@@ -211,6 +214,8 @@ function SupportPage({
   ws,
   canManage,
   canSetUp,
+  canSendSupport,
+  canAuthorizeCF,
   myId,
   open: item,
   setOpen: setItem,
@@ -221,6 +226,8 @@ function SupportPage({
   ws: string;
   canManage: boolean;
   canSetUp: boolean;
+  canSendSupport: boolean;
+  canAuthorizeCF: boolean;
   myId: string;
   open?: string;
   setOpen: (id?: string) => void;
@@ -323,7 +330,7 @@ function SupportPage({
   const { brand } = useBrand(ws);
 
   useEffect(() => {
-    api.GET("/v1/workspaces/{ws}/support/mailboxes", { params: { path: { ws },query:{brand:brand?.handle} } }).then(({ data }) => setMailboxes(data?.data ?? []));
+    api.GET("/v1/workspaces/{ws}/support/mailboxes", { params: { path: { ws },query:{brand:brand?.handle} } }).then(({ data }) => setMailboxes((data?.data ?? []).filter(m => m.source !== "cf_temp_mail" || m.brand_id === brand?.id)));
     api.GET("/v1/workspaces/{ws}/inbound-addresses", { params: { path: { ws } } }).then(({ data }) =>
       setForwarding((data?.data ?? []).filter((a) => a.purpose === "support").map((a) => a.email)),
     );
@@ -436,6 +443,8 @@ function SupportPage({
   const frame = useFillHeight();
   if (mailboxes === null || forwarding === null || (list === null && !error)) return <Loading />;
 
+  const cfSenders = mailboxes.filter(m => m.source === "cf_temp_mail" && m.cf_send_ready && m.brand_id === brand?.id);
+  const emailsChat = cfSenders.length > 0 || mailboxes.some(m => m.source !== "cf_temp_mail" && m.status === "active" && m.brand_id === brand?.id);
   const setUp = mailboxes.length > 0 || forwarding.length > 0;
   const needsSetUp = !setUp && !list?.length;
   const now: Picked = picked ?? (needsSetUp ? { kind: "sales", status: "open" } : { kind: "support", folder: "open" });
@@ -471,7 +480,7 @@ function SupportPage({
     </select>
   );
   if (settings || (needsSetUp && !unified)) {
-    return <Settings ws={ws} canSetUp={canSetUp} canManage={canManage} mailboxes={mailboxes} first={!setUp} onBack={setUp || unified ? () => setSettings(false) : undefined} onChanged={refresh} go={go} />;
+    return <Settings ws={ws} canSetUp={canSetUp} canAuthorizeCF={canAuthorizeCF} canManage={canManage} mailboxes={mailboxes} first={!setUp} onBack={setUp || unified ? () => setSettings(false) : undefined} onChanged={refresh} go={go} />;
   }
 
   return (
@@ -597,7 +606,15 @@ function SupportPage({
             {viewSelect}
             <Button variant="ghost" aria-label="Support settings" onClick={() => setSettings(true)}><Icon name="settings" className="size-3.5" /></Button>
           </div>
-          <p className="hidden text-[13px] font-medium lg:block">{folder === "sales" ? "From support" : folders.find((f) => f.id === folder)?.label}</p>
+          <div className="flex items-center justify-between gap-2">
+            <p className="hidden text-[13px] font-medium lg:block">{folder === "sales" ? "From support" : folders.find((f) => f.id === folder)?.label}</p>
+            {brand && canSendSupport && cfSenders.length > 0 && folder !== "sales" && (
+              <CFSupportCompose brand={brand.id} senders={cfSenders} onQueued={id => {
+                setPicked({ kind: "support", folder: "all" });
+                setQ(""); setOpen(id); refresh();
+              }} />
+            )}
+          </div>
           <input type="search" aria-label="Search conversations" placeholder="Search name, email or words" className={cn(field, "w-full")} value={q} onChange={(e) => setQ(e.target.value)} />
         </div>
         {error && <div className="p-3"><ErrorText>{error}</ErrorText></div>}
@@ -650,7 +667,7 @@ function SupportPage({
       {/* The conversation */}
       {!sales && !needsSetUp && <div className={cn("min-w-0 flex-1", !open && "hidden md:flex")}>
         {open ? (
-          <Conversation key={open} ws={ws} id={open} canManage={canManage} myId={myId} emailsChat={mailboxes.length > 0} onBack={() => setOpen(undefined)} onChanged={refresh} go={go} />
+          <Conversation key={open} ws={ws} id={open} canManage={canSendSupport} myId={myId} emailsChat={emailsChat} onBack={() => setOpen(undefined)} onChanged={refresh} go={go} />
         ) : (
           <div className="flex flex-1 items-center justify-center p-8 text-center text-[13px] text-muted-foreground">
             <div className="max-w-xs space-y-2">
@@ -684,6 +701,8 @@ function Conversation({ ws, id, canManage, myId, emailsChat, onBack, onChanged, 
     for (const item of [id, `support-${id}`]) window.dispatchEvent(new CustomEvent("outflare:item-name", { detail: { id: item, name: crumb } }));
   }, [id, crumb]);
   const [writeMode, setMode] = useState<"reply" | "note">("reply");
+  const replyKeys = useRef(new Map<string, string>());
+  const submitting = useRef(false);
   const mode = conv?.receive_only || (conv && conv.source !== "outflare") ? "note" : writeMode;
   const [body, setBody] = useState("");
   const [busy, setBusy] = useState(false);
@@ -762,23 +781,37 @@ function Conversation({ ws, id, canManage, myId, emailsChat, onBack, onChanged, 
   }
 
   async function send(after?: "closed") {
-    if (!body.trim() || busy) return;
+    if (!canManage || (mode === "reply" && !canReply) || !body.trim() || busy || submitting.current) return;
+    submitting.current = true;
     setBusy(true);
-    const res =
-      mode === "note"
+    try {
+      const payload = { body, ...(after ? { status: after } : {}), ...(runId ? { assistant_run_id: runId } : {}) };
+      const signature = JSON.stringify(payload);
+      // The SDK retries a single call with its key. Keep that key for a
+      // manual retry too, in case the reply was queued before the response was lost.
+      const replyKey = replyKeys.current.get(signature) ?? crypto.randomUUID();
+      if (mode === "reply") replyKeys.current.set(signature, replyKey);
+      const res = mode === "note"
         ? await api.POST("/v1/brands/{brand}/support/conversations/{id}/notes", { params: { path }, body: { body } })
         : await api.POST("/v1/brands/{brand}/support/conversations/{id}/replies", {
-            params: { path },
-            body: { body, ...(after ? { status: after } : {}), ...(runId ? { assistant_run_id: runId } : {}) },
+            params: { path }, headers: { "Idempotency-Key": replyKey }, body: payload,
           });
-    setBusy(false);
-    if (res.error) return toast(errorMessage(res.error), "error");
-    setBody("");
-    setRunId("");
-    setAiProblem(null);
-    await load();
-    onChanged();
-    if (after) toast("Sent and closed");
+      if (res.error) {
+        if (mode === "reply" && res.response.status < 500 && res.error.error.code !== "idempotency_in_progress") replyKeys.current.delete(signature);
+        return toast(errorMessage(res.error), "error");
+      }
+      if (res.response.status === 202) return toast(heldSupportNotice(res.data));
+      if (mode === "reply") replyKeys.current.delete(signature);
+      setBody("");
+      setRunId("");
+      setAiProblem(null);
+      await load();
+      onChanged();
+      if (after) toast("Reply queued and conversation closed");
+    } finally {
+      submitting.current = false;
+      setBusy(false);
+    }
   }
 
   // insertLink puts an article's title and page where the cursor is, on
@@ -891,7 +924,7 @@ function Conversation({ ws, id, canManage, myId, emailsChat, onBack, onChanged, 
                 <button type="button" aria-label="Dismiss" onClick={() => setAiProblem(null)} className="text-muted-foreground hover:text-foreground"><Icon name="x" className="size-3.5" /></button>
               </p>
             )}
-            {conv.receive_only && <p className="text-xs text-muted-foreground">CF Temp Mail receives only. You can triage this conversation and add private notes, but cannot send or approve an email reply.</p>}
+            {conv.receive_only && <p className="text-xs text-muted-foreground">This CF Temp Mail address cannot send right now. You can still triage this conversation and add private notes.</p>}
             {run && !conv.receive_only && !closed && <AssistantDraft ws={ws} id={id} run={run} onUse={useDraft} onDiscarded={() => setRun(null)}
               onChanged={(r) => (r ? setRun(r) : load().then(onChanged))} />}
             {articles && mode === "reply" && (
@@ -916,7 +949,7 @@ function Conversation({ ws, id, canManage, myId, emailsChat, onBack, onChanged, 
                     ? "Only your team sees notes"
                     : chat
                       ? emailsChat && chatLeft(conv) && conv.contact.email
-                        ? "Also sent by email: they left your site"
+                        ? "Also queued for email: they left your site"
                         : `In their chat${chatLive(conv) ? ": they're on your site now" : conv.contact.email ? "; they see it next time they open it" : ""}`
                       : canReply
                       ? `To ${conv.contact.email}, from ${forwarded ? conv.reply_from : conv.mailbox_email}`
@@ -1025,6 +1058,7 @@ function MessageView({ m, contact }: { m: SupportMessage; contact: SupportConver
           <p className="mt-1 text-right text-[11px]">
             {m.status === "sending" && <span className="text-muted-foreground">Sending…</span>}
             {m.status === "sent" && <span className="text-muted-foreground">Sent</span>}
+            {m.status === "unknown" && <span className="text-amber-700 dark:text-amber-400">Email delivery unconfirmed. Check the CF Temp Mail sent log or provider before resending.</span>}
             {m.status === "failed" && <span className="text-destructive" title={m.error ?? undefined}>Not sent: {m.error}</span>}
           </p>
         )}
@@ -1325,6 +1359,7 @@ function Details({
 function Settings({
   ws,
   canSetUp,
+  canAuthorizeCF,
   canManage,
   mailboxes,
   first,
@@ -1334,6 +1369,7 @@ function Settings({
 }: {
   ws: string;
   canSetUp: boolean;
+  canAuthorizeCF: boolean;
   canManage: boolean;
   mailboxes: SupportMailbox[];
   first: boolean;
@@ -1353,14 +1389,14 @@ function Settings({
     setPick(""); setAll(null); setWorkers([]);
     const params = {path:{ws},query:{brand:brand?.handle}};
     api.GET("/v1/workspaces/{ws}/mailboxes", {params}).then(({data}) => {if(current) setAll(data?.data ?? []);});
-    if (brand && canSetUp) api.GET("/v1/workspaces/{ws}/integrations", {params:{...params,query:{...params.query,connector:"cf_temp_mail"}}}).then(({data}) => {
+    if (brand && canAuthorizeCF) api.GET("/v1/workspaces/{ws}/integrations", {params:{...params,query:{...params.query,connector:"cf_temp_mail"}}}).then(({data}) => {
       if(current) setWorkers((data?.data ?? []).filter(i => i.status==="connected" && (i.brand_id===brand.id || i.brand_kind==="shared")));
     });
     return () => {current=false;};
-  }, [ws, brand?.id, canSetUp, mailboxes.length]);
+  }, [ws, brand?.id, brand?.handle, canAuthorizeCF, mailboxes.length]);
 
   const chosen = new Set(mailboxes.map((m) => m.id));
-  const candidates = (all ?? []).filter((m) => !chosen.has(m.id) && (m.has_login || m.cf_support_eligible));
+  const candidates = (all ?? []).filter((m) => !chosen.has(m.id) && (m.has_login || (canAuthorizeCF && m.cf_support_eligible)));
   const worker = workers.find(w => pick === "cf:"+w.id);
 
   async function add() {
@@ -1421,21 +1457,26 @@ function Settings({
       {mailboxes.length > 0 && (
         <ul className="divide-y rounded-lg border">
           {mailboxes.map((m) => (
-            <li key={m.id} className="flex items-center gap-3 px-4 py-3 text-[13px]">
+            <li key={m.id} className="flex flex-wrap items-center gap-3 px-4 py-3 text-[13px]">
               <Icon name="mailboxes" className="size-4 text-muted-foreground" />
               <div className="min-w-0 flex-1">
                 <p className="truncate font-medium">{m.email}</p>
                 <p className="text-xs text-muted-foreground">
                   {m.sync_error ? <span className="text-destructive">Can't read it: {m.sync_error}</span> : m.last_synced_at ? `Checked ${ago(m.last_synced_at)}` : "Not checked yet"}
                   {m.status !== "active" && ` · ${m.status}`}
+                  {m.source === "cf_temp_mail" && (m.cf_send_ready ? " · Support sending on" : m.cf_send_enabled ? " · Sending authorized but unavailable" : " · Receive only")}
                 </p>
               </div>
-              {canSetUp && <Button variant="danger" onClick={() => remove(m)}>Stop using</Button>}
+              {canAuthorizeCF && m.source === "cf_temp_mail" && m.brand_id === brand?.id && <CFSendGrant ws={ws} mailbox={m} onChanged={onChanged} />}
+              {canSetUp && (m.source !== "cf_temp_mail" || canAuthorizeCF) && <Button variant="danger" onClick={() => remove(m)}>Stop using</Button>}
             </li>
           ))}
         </ul>
       )}
 
+      {canAuthorizeCF && mailboxes.some(m => m.source === "cf_temp_mail" && m.brand_id === brand?.id) && <p className="text-xs text-muted-foreground">
+        To send, set up this exact sender on the CF Temp Mail Worker. In Connectors, use “Replace API key” to enter the Worker URL, read key, and sending key (SEND_SECRET, or API_SECRET again when no SEND_SECRET is set). Then enable sending for the address above. Sales and sequences cannot use it.
+      </p>}
       {canSetUp ? (
         <div className="space-y-2 rounded-lg border p-4">
           <p className="text-[13px] font-medium">{mailboxes.length ? "Add another mailbox" : "Connect your support mailbox"}</p>
@@ -1449,9 +1490,9 @@ function Settings({
             <div className="flex flex-col gap-2 sm:flex-row">
               <select aria-label="Mailbox" className={cn(field, "flex-1")} value={pick} onChange={(e) => setPick(e.target.value)}>
                 <option value="">Choose a connected mailbox…</option>
-                {workers.map(w => <option key={w.id} value={"cf:"+w.id}>{w.name} · bind a recipient (receive only)</option>)}
+                {workers.map(w => <option key={w.id} value={"cf:"+w.id}>{w.name} · bind a recipient (starts receive only)</option>)}
                 {candidates.map((m) => (
-                  <option key={m.id} value={m.id}>{m.email}{m.cf_support_eligible ? " (CF Temp Mail · receive only)" : ""}{m.assignment ? " (sends for a sequence)" : ""}</option>
+                  <option key={m.id} value={m.id}>{m.email}{m.cf_support_eligible ? " (CF Temp Mail · starts receive only)" : ""}{m.assignment ? " (sends for a sequence)" : ""}</option>
                 ))}
               </select>
               {!worker && <Button disabled={!pick || busy} onClick={add}>{busy ? "Adding…" : "Use for support"}</Button>}

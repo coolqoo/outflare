@@ -20,6 +20,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/outflareai/outflare/engine/internal/audit"
+	"github.com/outflareai/outflare/engine/internal/connectors"
+	"github.com/outflareai/outflare/engine/internal/connectors/cftempmail"
 	"github.com/outflareai/outflare/engine/internal/customers"
 	"github.com/outflareai/outflare/engine/internal/emails"
 	"github.com/outflareai/outflare/engine/internal/jobs"
@@ -66,14 +68,22 @@ type Email struct {
 	// wrote to, which replies go out from.
 	InboundAddressID, InboundEmailID string
 	ReplyFrom                        string
-	MessageID                        string
-	InReplyTo                        string
-	References                       []string
-	From, FromName                   string
-	To                               string
-	Subject, Body                    string
-	Received                         time.Time
-	AutoReply                        bool
+	// ReplyTo is the validated destination supplied in an incoming Worker
+	// email; From remains the author shown on the original message.
+	ReplyTo string
+	// An outbound-enabled Worker must not guess a mail thread by subject:
+	// some providers accept mail without returning its RFC Message-ID.
+	// A private Worker reply can only join a chat whose exact address the
+	// site has verified. A visitor typing an email is not that proof.
+	RequireThreadHeaders bool
+	MessageID            string
+	InReplyTo            string
+	References           []string
+	From, FromName       string
+	To                   string
+	Subject, Body        string
+	Received             time.Time
+	AutoReply            bool
 }
 
 // Received is what Intake did with an email.
@@ -114,6 +124,10 @@ func Intake(ctx context.Context, tx pgx.Tx, e Email) (Received, error) {
 	var out Received
 	ws := e.WorkspaceID
 	from := strings.ToLower(strings.TrimSpace(e.From))
+	contact := from
+	if e.ReplyTo != "" {
+		contact = strings.ToLower(e.ReplyTo)
+	}
 	if e.UID != 0 {
 		err := tx.QueryRow(ctx, `SELECT id::text, conversation_id::text FROM support_messages
 			WHERE mailbox_id = $1 AND uidvalidity = $2 AND uid = $3`, e.MailboxID, e.UIDValidity, e.UID).Scan(&out.MessageID, &out.ConversationID)
@@ -128,7 +142,7 @@ func Intake(ctx context.Context, tx pgx.Tx, e Email) (Received, error) {
 		e.Received = time.Now()
 	}
 	var ids []string
-	for _, id := range append([]string{e.InReplyTo}, e.References...) {
+	for _, id := range append(append([]string{}, e.References...), e.InReplyTo) {
 		if id = cleanID(id); id != "" {
 			ids = append(ids, id)
 		}
@@ -136,33 +150,49 @@ func Intake(ctx context.Context, tx pgx.Tx, e Email) (Received, error) {
 	// The conversation the email answers.
 	var conv string
 	if len(ids) > 0 {
-		err := tx.QueryRow(ctx, `SELECT conversation_id::text FROM support_messages
-			WHERE workspace_id = $1 AND message_id = ANY($2) ORDER BY created_at DESC LIMIT 1`, ws, ids).Scan(&conv)
+		// A Message-ID is not an authorization token. An email can refer to
+		// any ID, including another customer's or another brand's. Use the
+		// original message's mailbox: a chat itself has no mailbox.
+		err := tx.QueryRow(ctx, `SELECT c.id::text FROM support_messages m
+			JOIN support_conversations c ON c.id = m.conversation_id AND c.workspace_id = m.workspace_id
+			WHERE m.workspace_id = $1 AND m.message_id = ANY($2)
+			  AND c.brand_id IS NOT DISTINCT FROM COALESCE($3::uuid, outflare_first_brand($1))
+			  AND $4 <> '' AND lower(c.contact_email) = $4
+			  AND (lower(c.contact_email)=$8 OR EXISTS (SELECT FROM support_messages author
+			    WHERE author.conversation_id=c.id AND author.kind='in' AND author.from_email=$8))
+			  AND m.mailbox_id IS NOT DISTINCT FROM $5::uuid
+			  AND c.inbound_address_id IS NOT DISTINCT FROM $6::uuid
+			  AND (NOT $9 OR c.channel <> 'chat' OR c.verified_contact_email=$4)
+			ORDER BY (m.message_id = $7) DESC, m.created_at DESC LIMIT 1`,
+			ws, ids, e.BrandID, contact, nilIfEmpty(e.MailboxID), nilIfEmpty(e.InboundAddressID), cleanID(e.InReplyTo), from, e.RequireThreadHeaders).Scan(&conv)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return out, err
 		}
 	}
-	if conv == "" && from != "" {
-		err := tx.QueryRow(ctx, `SELECT id::text FROM support_conversations
+	if conv == "" && contact != "" && !e.RequireThreadHeaders {
+		err := tx.QueryRow(ctx, `SELECT id::text FROM support_conversations c
 			WHERE workspace_id = $1 AND mailbox_id IS NOT DISTINCT FROM $2::uuid AND inbound_address_id IS NOT DISTINCT FROM $6::uuid
+			  AND brand_id IS NOT DISTINCT FROM COALESCE($7::uuid, outflare_first_brand($1))
 			  AND contact_email = $3 AND lower(subject) = lower($4)
+			  AND (contact_email=$8 OR EXISTS (SELECT FROM support_messages author
+			    WHERE author.conversation_id=c.id AND author.kind='in' AND author.from_email=$8))
 			  AND last_message_at > $5 ORDER BY last_message_at DESC LIMIT 1`,
-			ws, nilIfEmpty(e.MailboxID), from, baseSubject(e.Subject), e.Received.Add(-threadFor), nilIfEmpty(e.InboundAddressID)).Scan(&conv)
+			ws, nilIfEmpty(e.MailboxID), contact, baseSubject(e.Subject), e.Received.Add(-threadFor), nilIfEmpty(e.InboundAddressID), e.BrandID, from).Scan(&conv)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return out, err
 		}
 	}
 	var record *string
-	if from != "" {
+	if contact != "" {
 		brand := ""
 		if e.BrandID != nil {
 			brand = *e.BrandID
 		}
-		ids, err := customers.EnsurePeopleIn(ctx, tx, ws, brand, "first_party", "support", []customers.Person{{Email: from, Name: e.FromName}})
+		ids, err := customers.EnsurePeopleIn(ctx, tx, ws, brand, "first_party", "support", []customers.Person{{Email: contact, Name: e.FromName}})
 		if err != nil {
 			return out, err
 		}
-		if id, ok := ids[from]; ok {
+		if id, ok := ids[contact]; ok {
 			record = &id
 		}
 	}
@@ -172,7 +202,7 @@ func Intake(ctx context.Context, tx pgx.Tx, e Email) (Received, error) {
 			INSERT INTO support_conversations (workspace_id, brand_id, record_id, mailbox_id, subject, contact_email,
 				first_message_at, last_message_at, inbound_address_id, reply_from)
 			VALUES ($1, COALESCE($2::uuid, outflare_first_brand($1)), $3, $4, $5, $6, $7, $7, $8, $9) RETURNING id::text`,
-			ws, e.BrandID, record, nilIfEmpty(e.MailboxID), truncate(baseSubject(e.Subject), 1000), from, e.Received,
+			ws, e.BrandID, record, nilIfEmpty(e.MailboxID), truncate(baseSubject(e.Subject), 1000), contact, e.Received,
 			nilIfEmpty(e.InboundAddressID), nilIfEmpty(truncate(strings.ToLower(e.ReplyFrom), 320))).Scan(&conv)
 		if err != nil {
 			return out, err
@@ -235,7 +265,9 @@ func Intake(ctx context.Context, tx pgx.Tx, e Email) (Received, error) {
 type Reply struct {
 	WorkspaceID, ConversationID string
 	AuthorID                    string // the user, or "" for a token
-	Body                        string
+	// Automatic means an unattended assistant, not a person approving its draft.
+	Automatic bool
+	Body      string
 	// Status to set the conversation to once the reply is queued:
 	// pending (the default) or closed.
 	Status string
@@ -291,11 +323,11 @@ func QueueReply(ctx context.Context, tx pgx.Tx, r Reply) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if mbSource != nil && *mbSource == "cf_temp_mail" {
-		return "", ErrBlocked{"CF Temp Mail only receives email. Add an internal note or reply separately from a verified sender."}
-	}
 	if channel == ChannelChat {
 		return queueChatReply(ctx, tx, r)
+	}
+	if r.Automatic && mbSource != nil && *mbSource == cftempmail.ID {
+		return "", ErrBlocked{cfDraftOnly}
 	}
 	forwarded := mailboxID == nil && inboundID != nil
 	switch {
@@ -313,7 +345,7 @@ func QueueReply(ctx context.Context, tx pgx.Tx, r Reply) (string, error) {
 	}
 	// Answering someone who wrote in is mail they asked for: an unsubscribe
 	// from marketing doesn't stop it, a bounce or a block does.
-	d, err := policy.CheckPurpose(ctx, tx, r.WorkspaceID, policy.PurposeTransactional, []string{contact})
+	d, err := policy.CheckPurposeIn(ctx, tx, r.WorkspaceID, value(brandID), policy.PurposeTransactional, []string{contact})
 	if err != nil {
 		return "", err
 	}
@@ -324,7 +356,7 @@ func QueueReply(ctx context.Context, tx pgx.Tx, r Reply) (string, error) {
 	var inReplyTo, refs string
 	if err := tx.QueryRow(ctx, `
 		SELECT message_id, references_ids FROM support_messages
-		WHERE conversation_id = $1 AND kind IN ('in', 'out') AND message_id <> '' ORDER BY created_at DESC LIMIT 1`,
+		WHERE conversation_id = $1 AND kind IN ('in', 'out') AND message_id <> '' AND status IN ('received','sent') ORDER BY created_at DESC LIMIT 1`,
 		r.ConversationID).Scan(&inReplyTo, &refs); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
 	}
@@ -367,7 +399,9 @@ func QueueReply(ctx context.Context, tx pgx.Tx, r Reply) (string, error) {
 		emailID = &eid
 	} else {
 		from, fromName, mbID = *mbEmail, *mbName, mailboxID
-		msgID = newID() + "@" + from[strings.LastIndexByte(from, '@')+1:]
+		if *mbSource != cftempmail.ID {
+			msgID = newID() + "@" + from[strings.LastIndexByte(from, '@')+1:]
+		}
 	}
 	err = tx.QueryRow(ctx, `
 		INSERT INTO support_messages (workspace_id, conversation_id, kind, record_id, author_id, from_email, from_name, to_email,
@@ -397,9 +431,7 @@ func QueueReply(ctx context.Context, tx pgx.Tx, r Reply) (string, error) {
 		// The provider sends it; its status is the email's.
 		return id, nil
 	}
-	_, err = jobs.Enqueue(ctx, tx, jobs.NewJob{Kind: JobSend, WorkspaceID: &r.WorkspaceID,
-		Payload: map[string]string{"message_id": id}, IdempotencyKey: "support-send:" + id, MaxAttempts: 5})
-	return id, err
+	return id, EnqueueMailboxSend(ctx, tx, r.WorkspaceID, id)
 }
 
 // queueChatReply stores a reply to a chat as sent: the widget shows it the
@@ -409,19 +441,23 @@ func QueueReply(ctx context.Context, tx pgx.Tx, r Reply) (string, error) {
 // their answer by email joins the same conversation.
 func queueChatReply(ctx context.Context, tx pgx.Tx, r Reply) (string, error) {
 	var contact, subject string
-	var mbID, mbEmail, mbName *string
+	var brandID *string
+	var mbID, mbEmail, mbName, mbSource *string
 	err := tx.QueryRow(ctx, `
-		SELECT c.contact_email, c.subject, mb.id::text, mb.email, mb.display_name
+		SELECT c.contact_email, c.subject, mb.id::text, mb.email, mb.display_name, mb.source, c.brand_id::text
 		FROM support_conversations c LEFT JOIN mailboxes mb ON mb.id = (`+supportMailboxSQL+`)
 			AND c.contact_email <> '' AND (c.visitor_seen_at IS NULL OR c.visitor_seen_at < now() - `+awaySQL+`)
-		WHERE c.id = $1 AND c.workspace_id = $2`, r.ConversationID, r.WorkspaceID).Scan(&contact, &subject, &mbID, &mbEmail, &mbName)
+		WHERE c.id = $1 AND c.workspace_id = $2`, r.ConversationID, r.WorkspaceID).Scan(&contact, &subject, &mbID, &mbEmail, &mbName, &mbSource, &brandID)
 	if err != nil {
 		return "", err
 	}
 	byEmail := mbID != nil
+	if byEmail && r.Automatic && *mbSource == cftempmail.ID {
+		return "", ErrBlocked{cfDraftOnly}
+	}
 	if byEmail {
 		// A bounced or blocked address just stays in the chat.
-		d, err := policy.CheckPurpose(ctx, tx, r.WorkspaceID, policy.PurposeTransactional, []string{contact})
+		d, err := policy.CheckPurposeIn(ctx, tx, r.WorkspaceID, value(brandID), policy.PurposeTransactional, []string{contact})
 		if err != nil {
 			return "", err
 		}
@@ -432,7 +468,7 @@ func queueChatReply(ctx context.Context, tx pgx.Tx, r Reply) (string, error) {
 		var inReplyTo, refs string
 		if err := tx.QueryRow(ctx, `
 			SELECT message_id, references_ids FROM support_messages
-			WHERE conversation_id = $1 AND kind IN ('in', 'out') AND message_id <> '' ORDER BY created_at DESC LIMIT 1`,
+			WHERE conversation_id = $1 AND kind IN ('in', 'out') AND message_id <> '' AND status IN ('received','sent') ORDER BY created_at DESC LIMIT 1`,
 			r.ConversationID).Scan(&inReplyTo, &refs); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return "", err
 		}
@@ -444,7 +480,10 @@ func queueChatReply(ctx context.Context, tx pgx.Tx, r Reply) (string, error) {
 			subj = "Re: your message"
 		}
 		from := *mbEmail
-		msgID := newID() + "@" + from[strings.LastIndexByte(from, '@')+1:]
+		var msgID string
+		if *mbSource != cftempmail.ID {
+			msgID = newID() + "@" + from[strings.LastIndexByte(from, '@')+1:]
+		}
 		err = tx.QueryRow(ctx, `
 			INSERT INTO support_messages (workspace_id, conversation_id, kind, record_id, author_id, from_email, from_name, to_email,
 				subject, body, message_id, in_reply_to, references_ids, status, mailbox_id)
@@ -479,9 +518,7 @@ func queueChatReply(ctx context.Context, tx pgx.Tx, r Reply) (string, error) {
 		return id, nil
 	}
 	metrics.SupportChatRouted("email")
-	_, err = jobs.Enqueue(ctx, tx, jobs.NewJob{Kind: JobSend, WorkspaceID: &r.WorkspaceID,
-		Payload: map[string]string{"message_id": id}, IdempotencyKey: "support-send:" + id, MaxAttempts: 5})
-	return id, err
+	return id, EnqueueMailboxSend(ctx, tx, r.WorkspaceID, id)
 }
 
 // mailAddress is "Name <address>", quoting the name when it needs it.
@@ -496,10 +533,11 @@ func ptr(s string) *string { return &s }
 
 // Sender runs JobSend.
 type Sender struct {
-	Pool *pgxpool.Pool
-	Mail *mailbox.Service
-	Log  *slog.Logger
-	Now  func() time.Time
+	Pool       *pgxpool.Pool
+	Mail       *mailbox.Service
+	Connectors *connectors.Store
+	Log        *slog.Logger
+	Now        func() time.Time
 }
 
 // Register adds the send job to the queue.
@@ -513,19 +551,17 @@ func (s *Sender) now() time.Time {
 }
 
 func (s *Sender) job(ctx context.Context, j jobs.Job) error {
-	var p struct {
-		MessageID string `json:"message_id"`
-	}
+	var p sendJob
 	if err := json.Unmarshal(j.Payload, &p); err != nil || j.WorkspaceID == nil {
 		return nil
 	}
 	ws := *j.WorkspaceID
-	var conv, status, mailboxID, from, fromName, to, subject, body, msgID, inReplyTo, refs string
+	var conv, status, mailboxID, from, fromName, to, subject, body, msgID, inReplyTo, refs, brand string
 	err := s.Pool.QueryRow(ctx, `
 		SELECT conversation_id::text, status, COALESCE(mailbox_id::text, ''), from_email, from_name, to_email, subject, body,
-			message_id, in_reply_to, references_ids
-		FROM support_messages WHERE id = $1 AND workspace_id = $2 AND kind = 'out'`, p.MessageID, ws,
-	).Scan(&conv, &status, &mailboxID, &from, &fromName, &to, &subject, &body, &msgID, &inReplyTo, &refs)
+			message_id, in_reply_to, references_ids, COALESCE((SELECT c.brand_id::text FROM support_conversations c WHERE c.id=m.conversation_id AND c.workspace_id=m.workspace_id),'')
+		FROM support_messages m WHERE id = $1 AND workspace_id = $2 AND kind = 'out'`, p.MessageID, ws,
+	).Scan(&conv, &status, &mailboxID, &from, &fromName, &to, &subject, &body, &msgID, &inReplyTo, &refs, &brand)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && status != "sending" {
 		return nil // deleted with its workspace, or already done
 	}
@@ -533,17 +569,29 @@ func (s *Sender) job(ctx context.Context, j jobs.Job) error {
 		return err
 	}
 	start := s.now()
+	var receipt cftempmail.Receipt
 	sendErr := func() error {
 		if mailboxID == "" {
 			return ErrBlocked{BlockedNoMailbox}
 		}
 		// The address may have bounced since the reply was written.
-		d, err := policy.CheckPurpose(ctx, s.Pool, ws, policy.PurposeTransactional, []string{to})
+		d, err := policy.CheckPurposeIn(ctx, s.Pool, ws, brand, policy.PurposeTransactional, []string{to})
 		if err != nil {
 			return err
 		}
 		if !d[0].Allowed {
 			return ErrBlocked{"this address can't be emailed: " + strings.Join(d[0].Reasons, ", ")}
+		}
+		if p.CFIntegrationID != "" {
+			request := cftempmail.SendRequest{From: from, FromName: fromName, To: []string{to}, Subject: subject, Text: body}
+			if inReplyTo != "" {
+				request.InReplyTo = "<" + inReplyTo + ">"
+			}
+			for _, id := range strings.Fields(refs) {
+				request.References = append(request.References, "<"+id+">")
+			}
+			receipt, err = s.sendCF(ctx, ws, conv, mailboxID, p, request)
+			return err
 		}
 		acct, err := s.Mail.Load(ctx, s.Pool, ws, mailboxID)
 		if err != nil {
@@ -563,7 +611,12 @@ func (s *Sender) job(ctx context.Context, j jobs.Job) error {
 	}()
 	var blocked ErrBlocked
 	var ce *mailbox.ConnError
-	retry := sendErr != nil && !errors.As(sendErr, &blocked) && !errors.Is(sendErr, mailbox.ErrNotFound) && j.Attempt < j.MaxAttempts
+	var workerErr *connectors.Error
+	uncertain := errors.Is(sendErr, cftempmail.ErrSendUnknown) || errors.Is(sendErr, cftempmail.ErrSendPending)
+	// A processing reservation may be re-read with the same key and payload.
+	// A provider rejection or an ambiguous result must not create a new send.
+	permanent := (errors.As(sendErr, &workerErr) && workerErr.Kind != connectors.ErrQuota) || errors.Is(sendErr, cftempmail.ErrSendUnknown)
+	retry := sendErr != nil && !permanent && !errors.As(sendErr, &blocked) && !errors.Is(sendErr, mailbox.ErrNotFound) && j.Attempt < j.MaxAttempts
 	if retry && !errors.As(sendErr, &ce) {
 		// A database error: try again without marking it.
 		return sendErr
@@ -576,14 +629,20 @@ func (s *Sender) job(ctx context.Context, j jobs.Job) error {
 	if sendErr != nil {
 		s.Log.Warn("support reply not sent", "workspace", ws, "message", p.MessageID, "err", sendErr)
 		outcome, errText = "failed", sendErr.Error()
+		if uncertain {
+			outcome, errText = "unknown", cftempmail.ErrSendUnknown.Error()
+		}
 		if errors.Is(sendErr, mailbox.ErrNotFound) {
 			errText = BlockedNoMailbox
 		}
 	}
 	metrics.SupportSent(outcome, s.now().Sub(start))
 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `UPDATE support_messages SET status = $2, error = NULLIF($3, ''),
-			sent_at = CASE WHEN $2 = 'sent' THEN now() END WHERE id = $1`, p.MessageID, outcome, truncate(errText, 1000)); err != nil {
+		tag, err := tx.Exec(ctx, `UPDATE support_messages SET status = $2, error = NULLIF($3, ''),
+			message_id = CASE WHEN $4 AND $2 = 'sent' THEN $5 ELSE message_id END,
+			sent_at = CASE WHEN $2 = 'sent' THEN now() END WHERE id = $1 AND workspace_id = $6 AND status = 'sending'`,
+			p.MessageID, outcome, truncate(errText, 1000), p.CFIntegrationID != "", cleanID(receipt.MessageID), ws)
+		if err != nil || tag.RowsAffected() == 0 {
 			return err
 		}
 		if sendErr == nil {
@@ -597,9 +656,20 @@ func (s *Sender) job(ctx context.Context, j jobs.Job) error {
 		if err := Clock(ctx, tx, conv); err != nil {
 			return err
 		}
-		return audit.Record(ctx, tx, audit.Event{WorkspaceID: ws, ActorType: "system", Action: "support.reply_failed",
+		action := "support.reply_failed"
+		if uncertain {
+			action = "support.reply_unconfirmed"
+		}
+		return audit.Record(ctx, tx, audit.Event{WorkspaceID: ws, ActorType: "system", Action: action,
 			TargetType: "support_conversation", TargetID: conv, Data: map[string]any{"message_id": p.MessageID}})
 	})
+}
+
+func value(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 func nilIfEmpty(s string) *string {

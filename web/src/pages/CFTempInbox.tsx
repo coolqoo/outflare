@@ -9,7 +9,7 @@ export function CFRecipientForm({ ws, id, brandID, brandName, purpose, onBound }
   const [problem, setProblem] = useState("");
   return <section className="space-y-4">
     {!brandID ? <p>Choose an active brand to bind a recipient.</p> : <>
-      <p>Import mail with this exact To address into <strong>{brandName || "this brand"}</strong>. {purpose === "support" ? "Its authorized Support users and enabled assistants can read and triage new conversations. Private notes are available, not email replies." : "Authorized Inbox users and agents can read and triage imported messages."} Previously unseen Worker mail may be imported. Display names and multiple recipients won’t match. To is sender-controlled, not proof of delivery. This Worker receives mail only.</p>
+      <p>Import mail with this exact To address into <strong>{brandName || "this brand"}</strong>. {purpose === "support" ? "New conversations start receive-only. A workspace owner or admin can separately enable Support sending from this address in Support settings." : "Authorized Inbox users and agents can read and triage imported messages. This Inbox binding cannot send email or run cold outreach."} Previously unseen Worker mail may be imported. Display names and multiple recipients won’t match. To is sender-controlled, not proof of delivery.</p>
       <form className="flex flex-wrap items-end gap-3" onSubmit={async e => {
         e.preventDefault(); if (busy) return; setBusy(true); setProblem(""); setSuccess(false);
         try {

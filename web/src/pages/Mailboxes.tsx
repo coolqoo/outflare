@@ -411,7 +411,7 @@ function MailboxName({ m, go }: { m: Mailbox; go: (tab: Tab, item?: string) => v
     <div className="min-w-0 sm:min-w-[16rem]">
       <div className="flex flex-wrap items-center gap-1.5"><span className="font-mono text-[13px] font-medium break-all">{m.email}</span> <BrandBadge id={m.brand_id} /></div>
       <div className="text-xs text-muted-foreground">
-        {m.source === "cf_temp_mail" ? <span>CF Temp Mail · receive only</span> : m.has_login === false
+        {m.source === "cf_temp_mail" ? <span>CF Temp Mail · {m.cf_send_ready ? "Support sending on" : m.cf_send_enabled ? "Support sending unavailable" : "receive only"}</span> : m.has_login === false
           ? <span title="Outflare has no login for it, so it only sends in that platform's campaigns and has no inbox sync here.">In {(m.platforms ?? []).map((p) => shortPlatform(p.integration_name)).join(", ") || "an outside sequencer"}</span>
           : <>{providerLabel(m.provider)}{m.auth_method === "oauth" ? " · signed in with OAuth" : " · app password"}</>} ·{" "}
         <button className="underline-offset-2 hover:underline" title={`DNS health and settings for ${m.domain}`} onClick={() => go("domains", m.domain)}>{m.domain}</button>

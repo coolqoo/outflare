@@ -51,19 +51,32 @@ func IntakeChat(ctx context.Context, tx pgx.Tx, m ChatMessage) (Received, error)
 	var out Received
 	ws := m.WorkspaceID
 	email := strings.ToLower(strings.TrimSpace(m.Email))
+	conv, err := ChatConversation(ctx, tx, ws, m.WidgetID, m.TokenHash)
+	if err != nil {
+		return out, err
+	}
+	if conv != "" && email != "" {
+		var stored string
+		if err := tx.QueryRow(ctx, `SELECT contact_email FROM support_conversations WHERE id=$1 AND workspace_id=$2 FOR UPDATE`, conv, ws).Scan(&stored); err != nil {
+			return out, err
+		}
+		// The visitor's token identifies this chat, not another contact.
+		// A site signature for a different email must not verify the
+		// stored contact (or attach a different CRM record to it).
+		if stored != "" && !strings.EqualFold(stored, email) {
+			email, m.Name, m.Verified = "", "", false
+		}
+	}
+	m.Verified = m.Verified && email != ""
 	var record *string
 	if email != "" {
-		ids, err := customers.EnsurePeople(ctx, tx, ws, "first_party", "support", []customers.Person{{Email: email, Name: m.Name}})
+		ids, err := customers.EnsurePeopleIn(ctx, tx, ws, value(m.BrandID), "first_party", "support", []customers.Person{{Email: email, Name: m.Name}})
 		if err != nil {
 			return out, err
 		}
 		if id, ok := ids[email]; ok {
 			record = &id
 		}
-	}
-	conv, err := ChatConversation(ctx, tx, ws, m.WidgetID, m.TokenHash)
-	if err != nil {
-		return out, err
 	}
 	now := time.Now()
 	if conv == "" {
@@ -74,8 +87,9 @@ func IntakeChat(ctx context.Context, tx pgx.Tx, m ChatMessage) (Received, error)
 		}
 		err := tx.QueryRow(ctx, `
 			INSERT INTO support_conversations (workspace_id, brand_id, record_id, channel, subject, contact_email,
-				first_message_at, last_message_at, chat_widget_id, chat_token_hash, identity_verified, visitor_seen_at)
-			VALUES ($1, COALESCE($2::uuid, outflare_first_brand($1)), $3, 'chat', $4, $5, $6, $6, $7, $8, $9, $6) RETURNING id::text`,
+				first_message_at, last_message_at, chat_widget_id, chat_token_hash, identity_verified, visitor_seen_at, verified_contact_email)
+			VALUES ($1, COALESCE($2::uuid, outflare_first_brand($1)), $3, 'chat', $4, $5, $6, $6, $7, $8, $9, $6,
+				CASE WHEN $9 THEN $5 END) RETURNING id::text`,
 			ws, m.BrandID, record, subject, email, now, m.WidgetID, m.TokenHash, m.Verified).Scan(&conv)
 		if err != nil {
 			return out, err
@@ -83,7 +97,8 @@ func IntakeChat(ctx context.Context, tx pgx.Tx, m ChatMessage) (Received, error)
 	} else if _, err := tx.Exec(ctx, `
 		UPDATE support_conversations SET last_message_at = $2, last_from = 'customer', unread = true, status = 'open',
 			record_id = COALESCE(record_id, $3), contact_email = CASE WHEN contact_email = '' THEN $4 ELSE contact_email END,
-			identity_verified = identity_verified OR $5, visitor_seen_at = $2, updated_at = now()
+			identity_verified = identity_verified OR $5,
+			verified_contact_email = CASE WHEN $5 THEN $4 ELSE verified_contact_email END, visitor_seen_at = $2, updated_at = now()
 		WHERE id = $1`, conv, now, record, email, m.Verified); err != nil {
 		return out, err
 	}
@@ -128,13 +143,24 @@ func SetChatContact(ctx context.Context, tx pgx.Tx, ws, conv, email, name string
 	if email == "" {
 		return nil
 	}
-	ids, err := customers.EnsurePeople(ctx, tx, ws, "first_party", "support", []customers.Person{{Email: email, Name: name}})
+	var brand string
+	err := tx.QueryRow(ctx, `SELECT COALESCE(brand_id::text,'') FROM support_conversations
+		WHERE workspace_id=$1 AND id=$2 AND channel='chat' AND (contact_email='' OR lower(contact_email)=$3)
+		FOR UPDATE`, ws, conv, email).Scan(&brand)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	ids, err := customers.EnsurePeopleIn(ctx, tx, ws, brand, "first_party", "support", []customers.Person{{Email: email, Name: name}})
 	if err != nil {
 		return err
 	}
 	rec := ids[email]
 	_, err = tx.Exec(ctx, `UPDATE support_conversations SET record_id = COALESCE(record_id, NULLIF($3, '')::uuid),
-		contact_email = CASE WHEN contact_email = '' THEN $4 ELSE contact_email END, identity_verified = identity_verified OR $5, updated_at = now()
+		contact_email = CASE WHEN contact_email = '' THEN $4 ELSE contact_email END, identity_verified = identity_verified OR $5,
+		verified_contact_email = CASE WHEN $5 THEN $4 ELSE verified_contact_email END, updated_at = now()
 		WHERE id = $1 AND workspace_id = $2`, conv, ws, rec, email, verified)
 	return err
 }

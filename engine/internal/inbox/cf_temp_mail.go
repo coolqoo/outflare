@@ -129,7 +129,8 @@ func (s *Syncer) syncCF(ctx context.Context, ws, id string) (int, error) {
 				// Serialize with connection/brand edits and mailbox pause/delete. Do not
 				// store a fetched body after its credential, owner or mapping changed.
 				var purpose string
-				err := tx.QueryRow(ctx, `SELECT m.purpose`+cfBound+` AND i.updated_at=$3 AND b.next_page=$4 FOR UPDATE OF b,m,i`, id, ws, version, tail).Scan(&purpose)
+				var canSend bool
+				err := tx.QueryRow(ctx, `SELECT m.purpose, b.send_enabled`+cfBound+` AND i.updated_at=$3 AND b.next_page=$4 FOR UPDATE OF b,m,i`, id, ws, version, tail).Scan(&purpose, &canSend)
 				if err != nil {
 					return err
 				}
@@ -154,7 +155,9 @@ func (s *Syncer) syncCF(ctx context.Context, ws, id string) (int, error) {
 							continue
 						}
 						_, err = support.Intake(ctx, tx, support.Email{WorkspaceID: ws, BrandID: &brand, MailboxID: id, From: cfText(sender, 1024),
-							FromName: cfText(name, 1024), To: recipient, Subject: cfText(d.Subject, 4096), Body: body, Received: d.ReceivedAt})
+							FromName: cfText(name, 1024), To: recipient, Subject: cfText(d.Subject, 4096), Body: body, Received: d.ReceivedAt,
+							MessageID: d.MessageID, InReplyTo: d.InReplyTo, References: d.References, ReplyTo: d.ReplyTo,
+							RequireThreadHeaders: canSend || d.InReplyTo != "" || len(d.References) > 0})
 						if err != nil {
 							return err
 						}

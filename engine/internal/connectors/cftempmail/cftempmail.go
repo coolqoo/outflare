@@ -1,4 +1,4 @@
-// Package cftempmail reads one workspace's own CF Temp Mail Worker on demand.
+// Package cftempmail connects to one workspace's own CF Temp Mail Worker.
 package cftempmail
 
 import (
@@ -26,9 +26,9 @@ type Connector struct{}
 
 func (Connector) Definition() c.Definition {
 	return c.Definition{ID: ID, Name: "CF Temp Mail", Category: c.CategoryMailbox, BrandKind: c.KindShared, Auth: c.AuthAPIKey, Website: repo, DocsURL: repo + "#api-reference",
-		Summary:     "Receive mail for selected addresses in the regular Inbox or Support.",
-		Description: "After connecting, bind each exact To address to one brand served by this Worker. Its normal Inbox readers and authorized agents can read and triage imported messages. No outbound mail or changes to Worker messages.",
-		Fields:      []c.Field{{Name: "origin", Label: "Worker HTTPS origin", Placeholder: "https://mail.example.com"}, {Name: "api_key", Label: "Worker API secret", Secret: true, Help: "The API_SECRET for your Worker. Outflare only makes GET requests."}}, Capabilities: []string{CapRead}}
+		Summary:     "Receive mail for selected addresses and optionally send from approved Support mailboxes.",
+		Description: "Bind an exact address to one brand served by this Worker. Existing bindings are receive-only. Support sending needs a separate explicit opt-in for each address and an allowed sender route on the Worker. Not for cold email.",
+		Fields:      []c.Field{{Name: "origin", Label: "Worker HTTPS origin", Placeholder: "https://mail.example.com"}, {Name: "api_key", Label: "Worker API secret", Secret: true, Help: "The API_SECRET for reading mail and inspecting sender routes."}, {Name: "send_key", Label: "Worker send secret", Secret: true, Optional: true, Help: "Optional. Enter SEND_SECRET to allow Support sending for selected addresses. If your Worker has no separate SEND_SECRET, explicitly enter API_SECRET here too. Leave empty for receive-only."}}, Capabilities: []string{CapRead}}
 }
 
 // The list and detail allowlists intentionally do not expose the Worker's
@@ -49,7 +49,11 @@ type Page struct {
 }
 type Detail struct {
 	Summary
-	Text *string `json:"textBody"`
+	Text       *string  `json:"textBody"`
+	MessageID  string   `json:"messageId"`
+	InReplyTo  string   `json:"inReplyTo"`
+	References []string `json:"references"`
+	ReplyTo    string   `json:"replyTo"`
 }
 
 var ErrMissing = errors.New("message not found")
@@ -65,13 +69,13 @@ func workerOrigin(raw string) (string, error) {
 	return "https://" + u.Host, nil
 }
 
-func get(ctx context.Context, cl *c.Client, creds c.Creds, path string, out any) error {
+func request(ctx context.Context, cl *c.Client, creds c.Creds, method, path, secret string, body io.Reader) (*http.Client, *http.Request, error) {
 	origin, e := workerOrigin(creds["origin"])
 	if e != nil {
-		return e
+		return nil, nil, e
 	}
-	if creds["api_key"] == "" {
-		return c.Errf(c.ErrInvalid, "The Worker API secret is required.")
+	if creds[secret] == "" {
+		return nil, nil, c.Errf(c.ErrInvalid, "The required Worker credential is missing.")
 	}
 	h := *publicClient
 	// A connector-client endpoint override is installed by the test harness,
@@ -85,12 +89,20 @@ func get(ctx context.Context, cl *c.Client, creds c.Creds, path string, out any)
 		}
 	}
 	h.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	req, e := http.NewRequestWithContext(ctx, http.MethodGet, origin+path, nil)
+	req, e := http.NewRequestWithContext(ctx, method, origin+path, body)
 	if e != nil {
-		return c.Errf(c.ErrInvalid, "Invalid Worker address.")
+		return nil, nil, c.Errf(c.ErrInvalid, "Invalid Worker address.")
 	}
-	req.Header.Set("Authorization", "Bearer "+creds["api_key"])
+	req.Header.Set("Authorization", "Bearer "+creds[secret])
 	req.Header.Set("Accept", "application/json")
+	return &h, req, nil
+}
+
+func get(ctx context.Context, cl *c.Client, creds c.Creds, path string, out any) error {
+	h, req, e := request(ctx, cl, creds, http.MethodGet, path, "api_key", nil)
+	if e != nil {
+		return e
+	}
 	res, e := h.Do(req)
 	if e != nil {
 		return c.Errf(c.ErrUnavailable, "Could not reach the Worker.")
@@ -181,6 +193,12 @@ func (Connector) Read(ctx context.Context, cl *c.Client, creds c.Creds, id strin
 		}
 		text := strings.Join(words, " ")
 		d.Text = &text
+	}
+	d.MessageID = checkedID(d.MessageID)
+	d.InReplyTo = checkedID(d.InReplyTo)
+	d.References = threadReferences(d.References, "")
+	if !ValidAddress(d.ReplyTo) {
+		d.ReplyTo = ""
 	}
 	return d.Detail, e
 }
