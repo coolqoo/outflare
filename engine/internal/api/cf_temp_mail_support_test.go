@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestCFTempMailSupport(t *testing.T) {
@@ -24,7 +25,7 @@ func TestCFTempMailSupport(t *testing.T) {
 	const addrB = "inbox+b@receiver.example"
 	rows := []map[string]any{}
 	add := func(n int, to, sub string) {
-		rows = append(rows, map[string]any{"id": fmt.Sprintf("00000000-0000-4000-8000-%012d", n), "address": "forwarded@example.com", "toAddress": to, "sender": "One Person <writer@example.test>", "subject": sub, "textBody": "Support fixture", "receivedAt": "2025-03-01T12:00:00Z", "isRead": false})
+		rows = append(rows, map[string]any{"id": fmt.Sprintf("00000000-0000-4000-8000-%012d", n), "address": "forwarded@example.com", "toAddress": to, "sender": "One Person <writer@example.test>", "subject": sub, "textBody": "Support fixture", "receivedAt": time.Now().UTC().Format(time.RFC3339Nano), "isRead": false})
 	}
 	add(1, addrA, "Already in regular Inbox")
 	var hits atomic.Int32
@@ -38,14 +39,20 @@ func TestCFTempMailSupport(t *testing.T) {
 		if r.URL.Path == "/api/emails" {
 			q := r.URL.Query()
 			size := 20
-			items := rows
+			items := []map[string]any{}
 			if q.Get("pageSize") == "1" {
 				size = 1
 				items = []map[string]any{}
 			} else if to := q.Get("to_address"); to != addrA && to != addrB {
-				t.Error("missing or incorrect To address")
+				t.Error("missing or incorrect bound To address")
+			} else {
+				for _, row := range rows {
+					if row["toAddress"] == to {
+						items = append(items, row)
+					}
+				}
 			}
-			json.NewEncoder(w).Encode(map[string]any{"page": 1, "pageSize": size, "totalPages": 1, "items": items})
+			json.NewEncoder(w).Encode(map[string]any{"page": 1, "pageSize": size, "total": len(items), "totalPages": (len(items) + size - 1) / size, "hasMore": false, "nextCursor": nil, "items": items})
 			return
 		}
 		for _, v := range rows {
