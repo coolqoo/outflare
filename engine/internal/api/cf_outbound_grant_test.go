@@ -85,10 +85,35 @@ func TestCFOutboundGrant(t *testing.T) {
 		}
 		t.Fatal("bound sender missing")
 	}
+	// Read internal generation IDs only in tests: the admin API deliberately
+	// never exposes them as credentials or public authorization controls.
+	readGrant := func() string {
+		t.Helper()
+		var grant string
+		if err := e.pool.QueryRow(ctx, `SELECT COALESCE(send_grant_id::text,'') FROM cf_temp_mail_sync WHERE mailbox_id=$1`, box).Scan(&grant); err != nil {
+			t.Fatal(err)
+		}
+		return grant
+	}
+	requireNewGrant := func(previous string) string {
+		t.Helper()
+		grant := readGrant()
+		if grant == "" || grant == previous {
+			t.Fatal("new authorization must have a new grant identity")
+		}
+		return grant
+	}
+	requireRevoked := func() {
+		t.Helper()
+		if readGrant() != "" {
+			t.Fatal("revoked authorization retained its grant identity")
+		}
+	}
 	adminList := base + "/mailboxes?brand=service"
 	supportList := base + "/support/mailboxes?brand=service"
 	assertMailbox(supportList, box, false, false)
 	assertMailbox(adminList, box, false, false)
+	requireRevoked()
 	owner.must(400, "PUT", url(box), map[string]bool{})
 	operator, _ := joinAs(t, owner, ws, "operator@acme.test", map[string]any{"role": "operator"})
 	operator.must(403, "PUT", url(box), on)
@@ -123,6 +148,12 @@ func TestCFOutboundGrant(t *testing.T) {
 	if err := e.pool.QueryRow(ctx, `SELECT COUNT(*) FROM audit_events WHERE workspace_id=$1 AND target_id=$2 AND action='support.cf_sender_updated' AND data->>'enabled'='true'`, ws, box).Scan(&seen); err != nil || seen != 1 {
 		t.Fatalf("no grant audit: %d %v", seen, err)
 	}
+	firstGrant := requireNewGrant("")
+	owner.must(200, "PUT", url(box), on)
+	if readGrant() != firstGrant {
+		t.Fatal("idempotent enable changed the grant identity and invalidated queued replies")
+	}
+	assertProbe(4)
 	// A paused/revoked connection can be disabled without looking up a key or
 	// contacting the Worker; do not hide the grant when it is temporarily inert.
 	if _, err := e.pool.Exec(ctx, `UPDATE integrations SET status='error' WHERE id=$1`, intID); err != nil {
@@ -131,8 +162,9 @@ func TestCFOutboundGrant(t *testing.T) {
 	assertMailbox(supportList, box, true, false)
 	route.Store(3)
 	owner.must(200, "PUT", url(box), off)
-	assertProbe(3)
+	assertProbe(4)
 	assertMailbox(supportList, box, false, false)
+	requireRevoked()
 	if _, err := e.pool.Exec(ctx, `UPDATE integrations SET status='connected' WHERE id=$1`, intID); err != nil {
 		t.Fatal(err)
 	}
@@ -143,13 +175,17 @@ func TestCFOutboundGrant(t *testing.T) {
 	}
 	route.Store(2)
 	owner.must(200, "PUT", url(box), on)
+	afterDisable := requireNewGrant(firstGrant)
 	// An address cannot re-acquire the grant by moving out of, then back into, Support.
 	purposeURL := base + "/support/mailboxes/" + box
 	owner.must(204, "DELETE", purposeURL, nil)
 	assertMailbox(adminList, box, false, false)
+	requireRevoked()
 	owner.must(200, "PUT", purposeURL, nil)
 	assertMailbox(supportList, box, false, false)
+	requireRevoked()
 	owner.must(200, "PUT", url(box), on)
+	afterPurpose := requireNewGrant(afterDisable)
 	// Exact sender only, even though the Worker advertises an entire domain.
 	sibling := bind(brand, "second@acme.test", "support")
 	assertMailbox(supportList, sibling, false, false)
@@ -163,11 +199,19 @@ func TestCFOutboundGrant(t *testing.T) {
 	assertMailbox(supportList, box, true, true)
 	share([]string{other})
 	assertMailbox(supportList, box, false, false)
+	requireRevoked()
 	share([]string{brand, other})
 	assertMailbox(supportList, box, false, false)
+	requireRevoked()
 	owner.must(200, "PUT", url(box), on)
+	afterShare := requireNewGrant(afterPurpose)
 	reconnect() // even a same-origin reconnect does not inherit the old sender grant
 	assertMailbox(supportList, box, false, false)
+	requireRevoked()
+	owner.must(200, "PUT", url(box), on)
+	requireNewGrant(afterShare)
+	owner.must(200, "PUT", url(box), off)
+	requireRevoked()
 	if _, err := e.pool.Exec(ctx, `UPDATE workspaces SET test=true WHERE id=$1`, ws); err != nil {
 		t.Fatal(err)
 	}

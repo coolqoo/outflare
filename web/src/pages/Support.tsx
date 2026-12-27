@@ -702,6 +702,9 @@ function Conversation({ ws, id, canManage, myId, emailsChat, onBack, onChanged, 
   }, [id, crumb]);
   const [writeMode, setMode] = useState<"reply" | "note">("reply");
   const replyKeys = useRef(new Map<string, string>());
+  const [confirmedDestination, setConfirmedDestination] = useState("");
+  const legacyDestination = conv?.confirm_reply_to ? `${conv.id}:${conv.contact.email}` : "";
+  const unconfirmed = !!legacyDestination && confirmedDestination !== legacyDestination;
   const submitting = useRef(false);
   const mode = conv?.receive_only || (conv && conv.source !== "outflare") ? "note" : writeMode;
   const [body, setBody] = useState("");
@@ -781,11 +784,12 @@ function Conversation({ ws, id, canManage, myId, emailsChat, onBack, onChanged, 
   }
 
   async function send(after?: "closed") {
-    if (!canManage || (mode === "reply" && !canReply) || !body.trim() || busy || submitting.current) return;
+    if (!canManage || (mode === "reply" && (!canReply || unconfirmed)) || !body.trim() || busy || submitting.current) return;
     submitting.current = true;
     setBusy(true);
     try {
-      const payload = { body, ...(after ? { status: after } : {}), ...(runId ? { assistant_run_id: runId } : {}) };
+      const payload = { body, ...(after ? { status: after } : {}), ...(runId ? { assistant_run_id: runId } : {}),
+        ...(mode === "reply" && legacyDestination && conv ? { confirmed_to: conv.contact.email } : {}) };
       const signature = JSON.stringify(payload);
       // The SDK retries a single call with its key. Keep that key for a
       // manual retry too, in case the reply was queued before the response was lost.
@@ -801,7 +805,7 @@ function Conversation({ ws, id, canManage, myId, emailsChat, onBack, onChanged, 
         return toast(errorMessage(res.error), "error");
       }
       if (res.response.status === 202) return toast(heldSupportNotice(res.data));
-      if (mode === "reply") replyKeys.current.delete(signature);
+      if (mode === "reply") { replyKeys.current.delete(signature); setConfirmedDestination(""); }
       setBody("");
       setRunId("");
       setAiProblem(null);
@@ -988,6 +992,15 @@ function Conversation({ ws, id, canManage, myId, emailsChat, onBack, onChanged, 
                   </button>
                 )}
               </div>
+              {mode === "reply" && legacyDestination && (
+                <div className="mx-3 mt-2 rounded border border-amber-500/40 p-2 text-xs" role="group" aria-label="Confirm reply destination">
+                  The original Reply-To was not saved. This From address may belong to a forwarding service. If it is not the intended customer, do not send this reply.
+                  <label className="mt-1.5 flex items-center gap-2">
+                    <input type="checkbox" checked={!unconfirmed} onChange={(e) => setConfirmedDestination(e.target.checked ? legacyDestination : "")} />
+                    I checked that {conv.contact.email} is the intended recipient.
+                  </label>
+                </div>
+              )}
               <textarea
                 ref={box}
                 aria-label={mode === "note" ? "Note" : "Reply"}
@@ -1002,8 +1015,8 @@ function Conversation({ ws, id, canManage, myId, emailsChat, onBack, onChanged, 
               />
               <div className="flex items-center justify-end gap-2 px-2 pb-2">
                 <span className="mr-auto hidden text-[11px] text-muted-foreground sm:inline">⌘↵ to send</span>
-                {mode === "reply" && <Button variant="ghost" disabled={!body.trim() || busy || !canReply} onClick={() => send("closed")}>Send and close</Button>}
-                <Button disabled={!body.trim() || busy || (mode === "reply" && !canReply)} onClick={() => send()}>{busy ? "Sending…" : mode === "note" ? "Add note" : "Send"}</Button>
+                {mode === "reply" && <Button variant="ghost" disabled={!body.trim() || busy || !canReply || unconfirmed} onClick={() => send("closed")}>Send and close</Button>}
+                <Button disabled={!body.trim() || busy || (mode === "reply" && (!canReply || unconfirmed))} onClick={() => send()}>{busy ? "Sending…" : mode === "note" ? "Add note" : "Send"}</Button>
               </div>
             </div>
           </div>

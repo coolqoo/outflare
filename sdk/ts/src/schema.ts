@@ -69980,6 +69980,8 @@ export interface components {
             mailbox_email: string | null;
             /** @description The source currently receives mail only. Internal notes and triage are available; email replies cannot be sent. */
             receive_only?: boolean;
+            /** @description The Worker did not retain the original reply destination. Explicitly verify contact.email and send it as confirmed_to when replying. */
+            confirm_reply_to?: boolean;
             /**
              * @description How it came in: a connected support mailbox, forwarding to the brand's support address, the chat on the website, or copied from another tool (see source).
              * @enum {string}
@@ -119973,6 +119975,11 @@ export interface operations {
                      * @description The assistant's draft this reply came from: marks it sent, or edited when the body differs. 400 unless it is a draft waiting on this conversation.
                      */
                     assistant_run_id?: string;
+                    /**
+                     * Format: email
+                     * @description For a historical CF Temp Mail ticket with confirm_reply_to=true, explicitly confirm the exact displayed contact.email after checking it. This never changes the recipient; missing or mismatched confirmation is blocked. An action-gated agent cannot confirm without a person.
+                     */
+                    confirmed_to?: string;
                 };
             };
         };

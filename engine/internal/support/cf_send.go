@@ -18,6 +18,7 @@ type sendJob struct {
 	MessageID       string `json:"message_id"`
 	CFIntegrationID string `json:"cf_integration_id,omitempty"`
 	CFOrigin        string `json:"cf_origin,omitempty"`
+	CFGrantID       string `json:"cf_grant_id,omitempty"`
 }
 
 const cfDraftOnly = "CF Temp Mail Support email requires an approved reply. Review and send this draft."
@@ -30,25 +31,39 @@ const cfBlocked = "CF Temp Mail sending is not enabled for this Support address.
 func EnqueueMailboxSend(ctx context.Context, tx pgx.Tx, ws, id string) error {
 	p := sendJob{MessageID: id}
 	var source string
-	err := tx.QueryRow(ctx, `SELECT mb.source, COALESCE(v.integration_id::text,''), COALESCE(v.origin,'')
+	err := tx.QueryRow(ctx, `SELECT mb.source, COALESCE(v.integration_id::text,''), COALESCE(v.origin,''), COALESCE(v.grant_id::text,'')
 		FROM support_messages sm JOIN support_conversations c ON c.id=sm.conversation_id AND c.workspace_id=sm.workspace_id
 		JOIN mailboxes mb ON mb.id=sm.mailbox_id AND mb.workspace_id=sm.workspace_id
 		LEFT JOIN cf_temp_mail_active_senders v ON v.mailbox_id=mb.id AND v.workspace_id=sm.workspace_id
 		  AND v.brand_id=c.brand_id AND v.recipient=sm.from_email
 		WHERE sm.id=$1 AND sm.workspace_id=$2 AND sm.kind='out' AND sm.status='sending'`, id, ws).
-		Scan(&source, &p.CFIntegrationID, &p.CFOrigin)
+		Scan(&source, &p.CFIntegrationID, &p.CFOrigin, &p.CFGrantID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrBlocked{BlockedNoMailbox}
 	}
 	if err != nil {
 		return err
 	}
-	if source == cftempmail.ID && p.CFIntegrationID == "" {
+	if source == cftempmail.ID && (p.CFIntegrationID == "" || p.CFGrantID == "") {
 		return ErrBlocked{cfBlocked}
 	}
 	_, err = jobs.Enqueue(ctx, tx, jobs.NewJob{Kind: JobSend, WorkspaceID: &ws, Payload: p,
 		IdempotencyKey: "support-send:" + id, MaxAttempts: 5})
 	return err
+}
+
+// beginCFAttempt returns whether a previous execution may have submitted this
+// message. The one autocommitted statement both records a first attempt and
+// serializes that observation with another worker recovering the same job.
+func (s *Sender) beginCFAttempt(ctx context.Context, ws, id string) (bool, error) {
+	var previouslyStarted bool
+	err := s.Pool.QueryRow(ctx, `WITH target AS (
+		SELECT id, cf_send_attempted FROM support_messages
+		WHERE id=$1 AND workspace_id=$2 AND kind='out' AND status='sending' FOR UPDATE
+	)
+	UPDATE support_messages m SET cf_send_attempted=true FROM target WHERE m.id=target.id
+	RETURNING target.cf_send_attempted`, id, ws).Scan(&previouslyStarted)
+	return previouslyStarted, err
 }
 
 // Recheck the grant immediately before the external side effect. A short
@@ -60,15 +75,15 @@ func (s *Sender) sendCF(ctx context.Context, ws, conv, box string, p sendJob, ms
 	// Worker's limits. Prefixing "Re: " must not make a valid reply unsendable.
 	msg.Subject = cfHeader(msg.Subject, 255)
 	msg.FromName = cfHeader(msg.FromName, 128)
-	if s.Connectors == nil {
+	if s.Connectors == nil || p.CFGrantID == "" {
 		return receipt, ErrBlocked{cfBlocked}
 	}
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		var origin string
 		err := tx.QueryRow(ctx, `SELECT v.origin FROM cf_temp_mail_active_senders v
 			JOIN support_conversations c ON c.id=$2 AND c.workspace_id=v.workspace_id AND c.brand_id=v.brand_id
-			WHERE v.workspace_id=$1 AND v.mailbox_id=$3 AND v.integration_id=$4 AND v.origin=$5 AND v.recipient=$6
-			FOR SHARE OF v,c`, ws, conv, box, p.CFIntegrationID, p.CFOrigin, msg.From).Scan(&origin)
+			WHERE v.workspace_id=$1 AND v.mailbox_id=$3 AND v.integration_id=$4 AND v.origin=$5 AND v.recipient=$6 AND v.grant_id::text=$7
+			FOR SHARE OF v,c`, ws, conv, box, p.CFIntegrationID, p.CFOrigin, msg.From, p.CFGrantID).Scan(&origin)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrBlocked{cfBlocked}
 		}

@@ -104,8 +104,8 @@ func (s *Server) startSupportEmail(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if err := tx.QueryRow(ctx, `INSERT INTO support_conversations(workspace_id,brand_id,mailbox_id,record_id,
-			subject,contact_email,status,last_from,unread,first_reply_at,cf_compose_request_id,cf_compose_fingerprint)
-			VALUES($1,$2,$3,$4,$5,$6,'pending','team',false,now(),$7,$8) RETURNING id::text`,
+			subject,contact_email,status,last_from,unread,first_reply_at,cf_compose_request_id,cf_compose_fingerprint,cf_reply_address_known)
+			VALUES($1,$2,$3,$4,$5,$6,'pending','team',false,now(),$7,$8,true) RETURNING id::text`,
 			a.WorkspaceID, a.Brand, req.MailboxID, people[req.To], req.Subject, req.To, req.RequestID, fingerprint).Scan(&conv); err != nil {
 			return err
 		}

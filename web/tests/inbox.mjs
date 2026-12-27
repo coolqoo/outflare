@@ -69,6 +69,7 @@ try {
       return route.fulfill({ status: 201, json: { conversation_id: one, message_id: 'queued-message' } });
     }
     else if (p === `${B}/support/conversations/${one}/replies` && m === 'POST') {
+      assert.equal(req.postDataJSON().confirmed_to, list[0].contact.email);
       replyKeys.push(req.headers()['idempotency-key']);
       if (replyKeys.length <= 4) return route.abort('failed');
       return route.fulfill({ status: 201, json: { id: 'queued-reply', status: 'sending' } });
@@ -82,7 +83,7 @@ try {
     else if (p === `${B}/inbox-viewing`) body = { viewers: [{ id: leo, name: 'Leo Marsh', typing: true }] };
     else if (p === `${B}/support/conversations`) body = { data: list, counts, next_cursor: null, total: list.length };
     else if (p === `${B}/support/conversations/${one}` && m === 'PATCH') { Object.assign(list[0], JSON.parse(req.postData()).team_id ? { team: person(success, 'Customer success') } : { team: null }); body = list[0]; }
-    else if (p === `${B}/support/conversations/${one}`) body = { conversation: { ...list[0], source: 'outflare', mailbox_id: cfId, receive_only: !(cfEnabled && cfReady), unread: false }, followers: [], other_conversations: [], messages: [{ id: '90000000-0000-0000-0000-000000000001', kind: 'in', author: null, from_email: 'tom@brightlane.example', from_name: 'Tom Becker', to_email: 'help@northpeak.example', subject: 'Cannot find my invoice', body: 'Where do I download last month\'s invoice?', auto_reply: false, status: 'received', error: null, created_at: '2026-11-10T09:00:00Z', sent_at: null }] };
+    else if (p === `${B}/support/conversations/${one}`) body = { conversation: { ...list[0], source: 'outflare', mailbox_id: cfId, receive_only: !(cfEnabled && cfReady), confirm_reply_to: true, unread: false }, followers: [], other_conversations: [], messages: [{ id: '90000000-0000-0000-0000-000000000001', kind: 'in', author: null, from_email: 'tom@brightlane.example', from_name: 'Tom Becker', to_email: 'help@northpeak.example', subject: 'Cannot find my invoice', body: 'Where do I download last month\'s invoice?', auto_reply: false, status: 'received', error: null, created_at: '2026-11-10T09:00:00Z', sent_at: null }] };
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
   });
   const last = (re) => [...calls].reverse().find(c => re.test(c)) ?? '';
@@ -163,6 +164,9 @@ try {
 
   const reply = page.getByRole('textbox', { name: 'Reply' });
   await reply.fill('Thank you for confirming.');
+  assert.equal(await page.getByRole('button', { name: 'Send', exact: true }).isDisabled(), true);
+  await page.getByRole('checkbox', { name: /I checked that/ }).check();
+
   const sendReply = page.getByRole('button', { name: 'Send', exact: true });
   await sendReply.click();
   await page.getByText("Couldn't reach Outflare. Check your connection and try again.").waitFor();

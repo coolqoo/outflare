@@ -395,6 +395,7 @@ export function registerSupportTools(server: McpServer, gtm: MissionClient, work
         body: z.string().min(1).max(20000).describe("Plain text."),
         status: z.enum(["pending", "closed", "open"]).optional(),
         assistant_run_id: z.string().uuid().optional().describe("The assistant's draft this reply came from (draft_support_reply), so its report counts it."),
+        confirmed_to: z.string().email().max(254).optional().describe("Only when the ticket has confirm_reply_to=true: show the exact contact.email to the person and ask them to confirm it is the intended recipient. Never infer the original Reply-To or change the address."),
         request_id: id.optional().describe("One UUID for this intended reply. Reuse it after a lost response (for 24 hours)."),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },

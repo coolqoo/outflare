@@ -88,9 +88,10 @@ type supportConversationView struct {
 		Name  string `json:"name"`
 		Email string `json:"email"`
 	} `json:"contact"`
-	MailboxID    *string `json:"mailbox_id"`
-	MailboxEmail *string `json:"mailbox_email"`
-	ReceiveOnly  bool    `json:"receive_only"`
+	MailboxID      *string `json:"mailbox_id"`
+	MailboxEmail   *string `json:"mailbox_email"`
+	ReceiveOnly    bool    `json:"receive_only"`
+	ConfirmReplyTo bool    `json:"confirm_reply_to,omitempty"`
 	// How it came in: mailbox (a connected support mailbox) or forwarding
 	// (the brand's support address); for forwarding, the address and the
 	// business's own address replies go out from.
@@ -161,7 +162,8 @@ const supportConversationSelect = `
 	SELECT c.id::text, c.brand_id::text, c.record_id::text, COALESCE(NULLIF(r.name, ''), ''),
 		COALESCE(NULLIF(c.contact_email, ''), (SELECT ri.value FROM record_identities ri WHERE ri.record_id = c.record_id AND ri.namespace = 'email'
 			AND ri.valid_to IS NULL ORDER BY ri.verified DESC, ri.valid_from LIMIT 1), ''),
-		c.mailbox_id::text, m.email, COALESCE(m.source='cf_temp_mail' AND NOT EXISTS (SELECT FROM cf_temp_mail_active_senders v WHERE v.mailbox_id=m.id AND v.brand_id=c.brand_id AND v.workspace_id=c.workspace_id),false), CASE WHEN c.source <> 'outflare' THEN 'imported' WHEN c.channel = 'chat' THEN 'chat' WHEN c.inbound_address_id IS NOT NULL AND c.mailbox_id IS NULL THEN 'forwarding' ELSE 'mailbox' END,
+		c.mailbox_id::text, m.email, COALESCE(m.source='cf_temp_mail' AND NOT EXISTS (SELECT FROM cf_temp_mail_active_senders v WHERE v.mailbox_id=m.id AND v.brand_id=c.brand_id AND v.workspace_id=c.workspace_id),false),
+		COALESCE(m.source='cf_temp_mail' AND c.channel='email' AND NOT c.cf_reply_address_known,false), CASE WHEN c.source <> 'outflare' THEN 'imported' WHEN c.channel = 'chat' THEN 'chat' WHEN c.inbound_address_id IS NOT NULL AND c.mailbox_id IS NULL THEN 'forwarding' ELSE 'mailbox' END,
 		ia.local_part, c.reply_from, c.channel, c.subject, c.status,
 		c.assignee_id::text, COALESCE(NULLIF(u.name, ''), u.email), c.team_id::text, t.name,
 		c.tags, c.unread, c.last_from,
@@ -190,7 +192,7 @@ func (s *Server) scanSupportConversation(row pgx.CollectableRow) (supportConvers
 	var ratingRemark *string
 	var ratedAt *time.Time
 	var ai supportAIView
-	err := row.Scan(&v.ID, &v.BrandID, &v.RecordID, &v.Contact.Name, &v.Contact.Email, &v.MailboxID, &v.MailboxEmail, &v.ReceiveOnly,
+	err := row.Scan(&v.ID, &v.BrandID, &v.RecordID, &v.Contact.Name, &v.Contact.Email, &v.MailboxID, &v.MailboxEmail, &v.ReceiveOnly, &v.ConfirmReplyTo,
 		&v.Via, &v.InboundAddress, &v.ReplyFrom, &v.Channel, &v.Subject, &v.Status, &assigneeID, &assigneeName, &teamID, &teamName, &v.Tags, &v.Unread, &v.LastFrom,
 		&v.Preview, &v.Messages, &v.FirstMessageAt, &v.FirstReplyAt, &v.ClosedAt, &v.LastMessageAt, &v.CreatedAt,
 		&v.SLA.ReplyDueAt, &v.SLA.ReplyBreachedAt, &v.SLA.ResolveDueAt, &v.SLA.ResolveBreachedAt, &v.IdentityVerified, &v.VisitorSeenAt,
@@ -707,6 +709,7 @@ func (s *Server) replySupportConversation(w http.ResponseWriter, r *http.Request
 		Status string `json:"status"`
 		// The assistant's draft this reply came from, if any.
 		AssistantRunID string `json:"assistant_run_id"`
+		ConfirmedTo    string `json:"confirmed_to"`
 	}
 	if !decode(w, r, &req) || !supportBody(w, r, req.Body) {
 		return
@@ -738,7 +741,7 @@ func (s *Server) replySupportConversation(w http.ResponseWriter, r *http.Request
 				return err
 			}
 		}
-		reply := support.Reply{WorkspaceID: a.WorkspaceID, ConversationID: c.ID, AuthorID: a.UserID, Body: req.Body, Status: req.Status,
+		reply := support.Reply{WorkspaceID: a.WorkspaceID, ConversationID: c.ID, AuthorID: a.UserID, Body: req.Body, Status: req.Status, ConfirmedTo: req.ConfirmedTo,
 			Who: s.emailWho(ctx, a)}
 		if s.emails != nil {
 			reply.Provider = s.emails

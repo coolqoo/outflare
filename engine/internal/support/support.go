@@ -200,10 +200,10 @@ func Intake(ctx context.Context, tx pgx.Tx, e Email) (Received, error) {
 		out.Started = true
 		err := tx.QueryRow(ctx, `
 			INSERT INTO support_conversations (workspace_id, brand_id, record_id, mailbox_id, subject, contact_email,
-				first_message_at, last_message_at, inbound_address_id, reply_from)
-			VALUES ($1, COALESCE($2::uuid, outflare_first_brand($1)), $3, $4, $5, $6, $7, $7, $8, $9) RETURNING id::text`,
+				first_message_at, last_message_at, inbound_address_id, reply_from, cf_reply_address_known)
+			VALUES ($1, COALESCE($2::uuid, outflare_first_brand($1)), $3, $4, $5, $6, $7, $7, $8, $9, $10) RETURNING id::text`,
 			ws, e.BrandID, record, nilIfEmpty(e.MailboxID), truncate(baseSubject(e.Subject), 1000), contact, e.Received,
-			nilIfEmpty(e.InboundAddressID), nilIfEmpty(truncate(strings.ToLower(e.ReplyFrom), 320))).Scan(&conv)
+			nilIfEmpty(e.InboundAddressID), nilIfEmpty(truncate(strings.ToLower(e.ReplyFrom), 320)), e.ReplyTo != "").Scan(&conv)
 		if err != nil {
 			return out, err
 		}
@@ -212,8 +212,9 @@ func Intake(ctx context.Context, tx pgx.Tx, e Email) (Received, error) {
 		if _, err := tx.Exec(ctx, `
 			UPDATE support_conversations SET last_message_at = GREATEST(last_message_at, $2), last_from = 'customer', unread = true,
 				status = CASE WHEN $3 THEN status ELSE 'open' END,
-				record_id = COALESCE(record_id, $4), reply_from = COALESCE(reply_from, $5), updated_at = now()
-			WHERE id = $1`, conv, e.Received, e.AutoReply, record, nilIfEmpty(truncate(strings.ToLower(e.ReplyFrom), 320))); err != nil {
+				record_id = COALESCE(record_id, $4), reply_from = COALESCE(reply_from, $5),
+				cf_reply_address_known = cf_reply_address_known OR (channel='email' AND $6<>'' AND lower(contact_email)=$6), updated_at = now()
+			WHERE id = $1`, conv, e.Received, e.AutoReply, record, nilIfEmpty(truncate(strings.ToLower(e.ReplyFrom), 320)), strings.ToLower(e.ReplyTo)); err != nil {
 			return out, err
 		}
 	}
@@ -266,8 +267,9 @@ type Reply struct {
 	WorkspaceID, ConversationID string
 	AuthorID                    string // the user, or "" for a token
 	// Automatic means an unattended assistant, not a person approving its draft.
-	Automatic bool
-	Body      string
+	Automatic   bool
+	ConfirmedTo string // explicit acknowledgement of a legacy Worker From, not a substitute recipient
+	Body        string
 	// Status to set the conversation to once the reply is queued:
 	// pending (the default) or closed.
 	Status string
@@ -311,12 +313,13 @@ func QueueReply(ctx context.Context, tx pgx.Tx, r Reply) (string, error) {
 	var mailboxID, inboundID, replyFrom, brandID *string
 	var contact, subject, channel string
 	var mbStatus, mbPurpose, mbEmail, mbName, mbSource *string
+	var replyAddressKnown bool
 	err := tx.QueryRow(ctx, `
 		SELECT c.mailbox_id::text, c.inbound_address_id::text, c.reply_from, c.brand_id::text, c.contact_email, c.subject, c.channel,
-			m.status, m.purpose, m.email, m.display_name, m.source
+			m.status, m.purpose, m.email, m.display_name, m.source, c.cf_reply_address_known
 		FROM support_conversations c LEFT JOIN mailboxes m ON m.id = c.mailbox_id
 		WHERE c.id = $1 AND c.workspace_id = $2 FOR UPDATE OF c`, r.ConversationID, r.WorkspaceID,
-	).Scan(&mailboxID, &inboundID, &replyFrom, &brandID, &contact, &subject, &channel, &mbStatus, &mbPurpose, &mbEmail, &mbName, &mbSource)
+	).Scan(&mailboxID, &inboundID, &replyFrom, &brandID, &contact, &subject, &channel, &mbStatus, &mbPurpose, &mbEmail, &mbName, &mbSource, &replyAddressKnown)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrNotFound
 	}
@@ -326,8 +329,17 @@ func QueueReply(ctx context.Context, tx pgx.Tx, r Reply) (string, error) {
 	if channel == ChannelChat {
 		return queueChatReply(ctx, tx, r)
 	}
-	if r.Automatic && mbSource != nil && *mbSource == cftempmail.ID {
-		return "", ErrBlocked{cfDraftOnly}
+	if mbSource != nil && *mbSource == cftempmail.ID {
+		if r.Automatic {
+			return "", ErrBlocked{cfDraftOnly}
+		}
+		// A legacy worker or inbound import may have retained only From.
+		// Never silently use that address for a private customer reply.
+		// Always bind a supplied confirmation to the actual address.
+		if (!replyAddressKnown || r.ConfirmedTo != "") &&
+			(!cftempmail.ValidAddress(contact) || !strings.EqualFold(strings.TrimSpace(r.ConfirmedTo), contact)) {
+			return "", ErrBlocked{"the Worker did not establish this reply destination or it no longer matches: confirm the displayed contact email with confirmed_to before sending"}
+		}
 	}
 	forwarded := mailboxID == nil && inboundID != nil
 	switch {
@@ -557,11 +569,13 @@ func (s *Sender) job(ctx context.Context, j jobs.Job) error {
 	}
 	ws := *j.WorkspaceID
 	var conv, status, mailboxID, from, fromName, to, subject, body, msgID, inReplyTo, refs, brand string
+	var priorCFAttempt bool
 	err := s.Pool.QueryRow(ctx, `
 		SELECT conversation_id::text, status, COALESCE(mailbox_id::text, ''), from_email, from_name, to_email, subject, body,
-			message_id, in_reply_to, references_ids, COALESCE((SELECT c.brand_id::text FROM support_conversations c WHERE c.id=m.conversation_id AND c.workspace_id=m.workspace_id),'')
+			message_id, in_reply_to, references_ids, COALESCE((SELECT c.brand_id::text FROM support_conversations c WHERE c.id=m.conversation_id AND c.workspace_id=m.workspace_id),''),
+			cf_send_attempted
 		FROM support_messages m WHERE id = $1 AND workspace_id = $2 AND kind = 'out'`, p.MessageID, ws,
-	).Scan(&conv, &status, &mailboxID, &from, &fromName, &to, &subject, &body, &msgID, &inReplyTo, &refs, &brand)
+	).Scan(&conv, &status, &mailboxID, &from, &fromName, &to, &subject, &body, &msgID, &inReplyTo, &refs, &brand, &priorCFAttempt)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && status != "sending" {
 		return nil // deleted with its workspace, or already done
 	}
@@ -570,6 +584,7 @@ func (s *Sender) job(ctx context.Context, j jobs.Job) error {
 	}
 	start := s.now()
 	var receipt cftempmail.Receipt
+	var resolved bool
 	sendErr := func() error {
 		if mailboxID == "" {
 			return ErrBlocked{BlockedNoMailbox}
@@ -590,7 +605,24 @@ func (s *Sender) job(ctx context.Context, j jobs.Job) error {
 			for _, id := range strings.Fields(refs) {
 				request.References = append(request.References, "<"+id+">")
 			}
+			// Persist the boundary before beginning the external attempt. It
+			// must survive a crash or rollback of the receipt transaction.
+			hadAttempt, err := s.beginCFAttempt(ctx, ws, p.MessageID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				resolved = true
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			priorCFAttempt = priorCFAttempt || hadAttempt
 			receipt, err = s.sendCF(ctx, ws, conv, mailboxID, p, request)
+			// sendCF's transaction only locks the binding. Even if that
+			// transaction ends with an error, an accepted Worker receipt
+			// is still authoritative about the submission.
+			if receipt.Status == "accepted" {
+				return nil
+			}
 			return err
 		}
 		acct, err := s.Mail.Load(ctx, s.Pool, ws, mailboxID)
@@ -609,10 +641,19 @@ func (s *Sender) job(ctx context.Context, j jobs.Job) error {
 		_, err = s.Mail.Dialer.Send(ctx, acct.SMTP, acct.SMTPCred, from, []string{to}, strings.NewReader(string(email.Bytes())))
 		return err
 	}()
+	if resolved {
+		return nil
+	}
 	var blocked ErrBlocked
 	var ce *mailbox.ConnError
 	var workerErr *connectors.Error
 	uncertain := errors.Is(sendErr, cftempmail.ErrSendUnknown) || errors.Is(sendErr, cftempmail.ErrSendPending)
+	// A refusal during recovery (local policy, revoked grant, Worker
+	// authentication, quota, etc.) cannot establish what the earlier
+	// submission did. Only a definitive same-key failed receipt can.
+	if p.CFIntegrationID != "" && priorCFAttempt && sendErr != nil && receipt.Status != "failed" {
+		uncertain = true
+	}
 	// A processing reservation may be re-read with the same key and payload.
 	// A provider rejection or an ambiguous result must not create a new send.
 	permanent := (errors.As(sendErr, &workerErr) && workerErr.Kind != connectors.ErrQuota) || errors.Is(sendErr, cftempmail.ErrSendUnknown)
@@ -631,8 +672,7 @@ func (s *Sender) job(ctx context.Context, j jobs.Job) error {
 		outcome, errText = "failed", sendErr.Error()
 		if uncertain {
 			outcome, errText = "unknown", cftempmail.ErrSendUnknown.Error()
-		}
-		if errors.Is(sendErr, mailbox.ErrNotFound) {
+		} else if errors.Is(sendErr, mailbox.ErrNotFound) {
 			errText = BlockedNoMailbox
 		}
 	}

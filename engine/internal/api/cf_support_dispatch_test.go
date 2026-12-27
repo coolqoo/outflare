@@ -50,6 +50,9 @@ func TestCFSupportDispatch(t *testing.T) {
 		rec := map[string]any{"id": fmt.Sprintf("00000000-0000-4000-8000-%012d", len(incoming)+1), "toAddress": to, "sender": author,
 			"subject": subject, "textBody": "customer question", "receivedAt": time.Now().UTC().Format(time.RFC3339Nano),
 			"messageId": rfc, "replyTo": replyTo}
+		if replyTo == "" {
+			rec["replyTo"] = nil // older Worker rows
+		}
 		if parent != "" {
 			rec["inReplyTo"], rec["references"] = parent, []string{parent}
 		}
@@ -65,6 +68,12 @@ func TestCFSupportDispatch(t *testing.T) {
 				t.Error("invalid fixture send request or credential")
 				w.WriteHeader(403)
 				return
+			}
+			// An eventual receipt can be interrupted, but this durable mark
+			// must already be visible to another DB connection during POST.
+			var attempted bool
+			if err := e.pool.QueryRow(r.Context(), `SELECT cf_send_attempted FROM support_messages WHERE id=$1`, strings.TrimPrefix(key, "outflare-support:")).Scan(&attempted); err != nil || !attempted {
+				t.Error("Worker request began before its attempt was durably recorded")
 			}
 			if existing, ok := seen[key]; ok && !reflect.DeepEqual(existing, req) {
 				t.Error("same operation key changed payload")
@@ -164,6 +173,24 @@ func TestCFSupportDispatch(t *testing.T) {
 		}
 	}
 
+	// Simulate a worker stopping after the remote outcome but before its
+	// local receipt commit. Keep the independently committed attempt mark.
+	// Wait for the previous job's bookkeeping to avoid racing its completion.
+	rewind := func(id string) {
+		t.Helper()
+		deadline := time.Now().Add(8 * time.Second)
+		for {
+			if got := brandOf(t, e, `SELECT status FROM jobs WHERE kind='support.send' AND payload->>'message_id'=$1`, id); got == "succeeded" {
+				break
+			} else if time.Now().After(deadline) {
+				t.Fatalf("job status %s, want succeeded", got)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		exec(`UPDATE support_messages SET status='sending', sent_at=NULL,message_id='',error=NULL WHERE id=$1`, id)
+		exec(`UPDATE jobs SET status='queued',run_at=now() WHERE kind='support.send' AND payload->>'message_id'=$1`, id)
+	}
+
 	// Before explicit opt-in, even the widget cannot offer offline email.
 	widget := owner.must(201, "POST", brandAPI+"/chat-widgets", map[string]any{"allowed_origins": []string{"website.example"}})
 	chat := "/chat/" + widget["key"].(string)
@@ -233,8 +260,7 @@ func TestCFSupportDispatch(t *testing.T) {
 
 	// A process can stop after the provider accepts but before the bookkeeping
 	// commit. Simulate replay of the persisted job, not a second send action.
-	exec(`UPDATE support_messages SET status='sending', sent_at=NULL,message_id='' WHERE id=$1`, mid)
-	exec(`UPDATE jobs SET status='queued',run_at=now() WHERE kind='support.send' AND payload->>'message_id'=$1`, mid)
+	rewind(mid)
 	status(mid, "sent")
 	if count() != 2 || !reflect.DeepEqual(last(), p) {
 		t.Fatal("queue replay changed its key, sender, body or thread")
@@ -277,9 +303,54 @@ func TestCFSupportDispatch(t *testing.T) {
 		if got := brandOf(t, e, `SELECT error FROM support_messages WHERE id=$1`, id); strings.Contains(got, "private-upstream-text") {
 			t.Fatal("leaked raw provider error")
 		}
+		if tc.outcome == "failed" {
+			// A real terminal failure receipt of that very same key IS
+			// proof of failure, even if it had to be obtained again.
+			failedSubmission := last()
+			rewind(id)
+			status(id, "failed")
+			if count() != before+2 || !reflect.DeepEqual(last(), failedSubmission) {
+				t.Fatal("definitive failed receipt recovery changed request")
+			}
+		}
 	}
+	// If a previously accepted submission cannot safely be rechecked once
+	// the grant is revoked, neither a replacement grant nor a newly blocked
+	// recipient establishes that the first attempt failed. Do not POST.
+	revokeRecovery := reply(conv, "accepted-before-revocation")
+	status(revokeRecovery, "sent")
+	beforeRevoke := count()
+	enable(false)
+	rewind(revokeRecovery)
+	status(revokeRecovery, "unknown")
+	if count() != beforeRevoke {
+		t.Fatal("recovery contacted a revoked Worker")
+	}
+	enable(true)
+
+	// Even when the same origin/credential is reauthorized, the caller
+	// approved a different grant. Never dispatch an old job under it.
+	regrantRecovery := reply(conv, "accepted-before-regrant")
+	status(regrantRecovery, "sent")
+	beforeRegrant := count()
+	enable(false)
+	enable(true)
+	rewind(regrantRecovery)
+	status(regrantRecovery, "unknown")
+	if count() != beforeRegrant {
+		t.Fatal("old operation replayed under a replacement grant")
+	}
+
+	holdRecovery := reply(conv, "accepted-before-hold")
+	status(holdRecovery, "sent")
+	beforeHold := count()
 	// The same hold moved onto this brand *does* apply.
 	exec(`UPDATE suppressions SET brand_id=$2 WHERE workspace_id=$1 AND value=$3`, ws, brand, person)
+	rewind(holdRecovery)
+	status(holdRecovery, "unknown")
+	if count() != beforeHold {
+		t.Fatal("recovery ignored a newly blocked recipient")
+	}
 	owner.must(409, "POST", brandAPI+"/conversations/"+conv+"/replies", map[string]string{"body": "not-allowed"})
 
 	// Open-page replies remain chat only. A closed tab selects the capable
@@ -335,4 +406,43 @@ func TestCFSupportDispatch(t *testing.T) {
 	if convFor("verified@customer.test") != chatID {
 		t.Fatal("verified reply did not return to originating chat")
 	}
+
+	// An older Worker may have discarded Reply-To (not the same thing as
+	// proving that the sender used no Reply-To). The same default applies to
+	// an email conversation imported before Outflare supported sending.
+	const historical = "forms@gateway.test"
+	add(boxAddr, historical, "", "Historical form", "", "")
+	syncNew(box)
+	old := brandOf(t, e, `SELECT id::text FROM support_conversations WHERE brand_id=$1 AND subject='Historical form'`, brand)
+	oldURL := brandAPI + "/conversations/" + old
+	view := owner.must(200, "GET", oldURL, nil)["conversation"].(map[string]any)
+	if view["confirm_reply_to"] != true {
+		t.Fatalf("legacy From was treated as a known destination: %v", view)
+	}
+	oldReply := oldURL + "/replies"
+	beforeLegacy := count()
+	owner.must(409, "POST", oldReply, map[string]string{"body": "unconfirmed"})
+	owner.must(409, "POST", oldReply, map[string]string{"body": "different address", "confirmed_to": "someone@customer.test"})
+	agent, aid := gatedAgent(t, owner, base, "Legacy support agent", "inbox.manage")
+	owner.must(201, "POST", base+"/action-grants", map[string]any{"token_id": aid, "path": "**", "mode": "run"})
+	held := agent.must(202, "POST", oldReply, map[string]string{"body": "held", "confirmed_to": historical})
+	if held["approval_required"] != true || count() != beforeLegacy {
+		t.Fatal("legacy confirmation was allowed to choose a recipient on its own")
+	}
+	ack := owner.must(201, "POST", oldReply, map[string]string{"body": "approved legacy reply", "confirmed_to": historical})["id"].(string)
+	status(ack, "sent")
+	if got := last().msg.To; !reflect.DeepEqual(got, []string{historical}) {
+		t.Fatalf("confirmed reply went to %v", got)
+	}
+	// A normal Worker fallback supplies a non-null resolved replyTo even
+	// for ordinary mail without an RFC Reply-To. No manual step is needed.
+	add(boxAddr, historical, historical, "Fresh mail", "<fresh@gateway.test>", "")
+	syncNew(box)
+	fresh := convFor("fresh@gateway.test")
+	freshView := owner.must(200, "GET", brandAPI+"/conversations/"+fresh, nil)["conversation"].(map[string]any)
+	if freshView["confirm_reply_to"] == true {
+		t.Fatal("Worker-resolved address unexpectedly needed an override")
+	}
+	status(reply(fresh, "known reply destination"), "sent")
+
 }

@@ -39920,6 +39920,7 @@ class Operations(_Mixin):
         brand: str | None = None,
         assistant_run_id: str | None = None,
         body: str,
+        confirmed_to: str | None = None,
         status: Literal["pending", "closed", "open"] | None = None,
         extra_body: dict[str, Any] | None = None,
         idempotency_key: str | None = None,
@@ -39940,7 +39941,7 @@ class Operations(_Mixin):
             "POST",
             "/v1/brands/{brand}/support/conversations/{id}/replies",
             path={"id": id, "brand": brand},
-            body={"assistant_run_id": assistant_run_id, "body": body, "status": status},
+            body={"assistant_run_id": assistant_run_id, "body": body, "confirmed_to": confirmed_to, "status": status},
             extra_body=extra_body,
             idempotency_key=idempotency_key,
         )
