@@ -139,27 +139,27 @@ func (s *Server) withLastImports(r *http.Request, siteID string, imports []rankC
 
 // rankConnections are the workspace's connected SERP connections, the one
 // checks use by default first.
-func (s *Server) rankConnections(r *http.Request) ([]rankConnection, error) {
+func (s *Server) rankConnections(r *http.Request, brand *string) ([]rankConnection, error) {
 	if s.integrations == nil {
 		return []rankConnection{}, nil
 	}
-	return s.connectionsOf(r, ranks.SERPConnectors(s.integrations.Registry))
+	return s.connectionsOf(r, brand, ranks.SERPConnectors(s.integrations.Registry))
 }
 
 // rankImports are the workspace's connected rank trackers, whose own
 // projects' keywords are imported.
-func (s *Server) rankImports(r *http.Request) ([]rankConnection, error) {
+func (s *Server) rankImports(r *http.Request, brand *string) ([]rankConnection, error) {
 	if s.integrations == nil {
 		return []rankConnection{}, nil
 	}
-	return s.connectionsOf(r, ranks.TrackedConnectors(s.integrations.Registry))
+	return s.connectionsOf(r, brand, ranks.TrackedConnectors(s.integrations.Registry))
 }
 
-func (s *Server) connectionsOf(r *http.Request, connectors []string) ([]rankConnection, error) {
+func (s *Server) connectionsOf(r *http.Request, brand *string, connectors []string) ([]rankConnection, error) {
 	list := []rankConnection{}
-	rows, err := s.pool.Query(r.Context(), `SELECT id::text, name, connector FROM integrations
-		WHERE workspace_id = $1 AND connector = ANY($2) AND status = 'connected'
-		ORDER BY array_position($2, connector), created_at, id`, accessFrom(r.Context()).WorkspaceID, connectors)
+	rows, err := s.pool.Query(r.Context(), `SELECT id::text, name, connector FROM integrations i
+		WHERE workspace_id = $1 AND connector = ANY($2) AND status = 'connected' AND integration_serves(i,$3::uuid)
+		ORDER BY connector = 'goanyapi', array_position($2, connector), created_at, id`, accessFrom(r.Context()).WorkspaceID, connectors, accessFrom(r.Context()).orRoute(brand))
 	if err != nil {
 		return nil, err
 	}
@@ -196,12 +196,12 @@ func (s *Server) listRankings(w http.ResponseWriter, r *http.Request) {
 	if list == nil {
 		list = []trackedView{}
 	}
-	conns, err := s.rankConnections(r)
+	conns, err := s.rankConnections(r, site.BrandID)
 	if err != nil {
 		s.internal(w, r, err)
 		return
 	}
-	imports, err := s.rankImports(r)
+	imports, err := s.rankImports(r, site.BrandID)
 	if err == nil {
 		err = s.withLastImports(r, site.ID, imports)
 	}
@@ -210,7 +210,7 @@ func (s *Server) listRankings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var conn *rankConnection
-	if len(conns) > 0 {
+	if len(conns) > 0 && conns[0].Connector != "goanyapi" {
 		conn = &conns[0]
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": list, "connection": conn, "connections": conns, "imports": imports})
@@ -251,11 +251,11 @@ func (in *trackInput) check() error {
 
 // serpConnection checks that an integration is one of the workspace's SERP
 // connections.
-func (s *Server) serpConnection(r *http.Request, id string) error {
+func (s *Server) serpConnection(r *http.Request, id string, brand *string) error {
 	var connector string
-	err := s.pool.QueryRow(r.Context(), `SELECT connector FROM integrations WHERE id = $1 AND workspace_id = $2`, id, accessFrom(r.Context()).WorkspaceID).Scan(&connector)
+	err := s.pool.QueryRow(r.Context(), `SELECT connector FROM integrations i WHERE id = $1 AND workspace_id = $2 AND status = 'connected' AND integration_serves(i,$3::uuid)`, id, accessFrom(r.Context()).WorkspaceID, accessFrom(r.Context()).orRoute(brand)).Scan(&connector)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !slices.Contains(ranks.SERPConnectors(s.integrations.Registry), connector)) {
-		return errInvalid("integration_id is a connection that can check rankings: DataForSEO or Geonode")
+		return errInvalid("integration_id must be a connected SERP source shared with this brand")
 	}
 	return err
 }
@@ -315,8 +315,23 @@ func (s *Server) trackKeywords(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.IntegrationID != nil {
-		if err := s.serpConnection(r, *in.IntegrationID); s.allocError(w, r, err) {
+		if err := s.serpConnection(r, *in.IntegrationID, site.BrandID); s.allocError(w, r, err) {
 			return
+		}
+	} else {
+		// A newly requested track can use a sole GoAnyAPI connection.
+		// Pin it now, never reinterpret already-tracked NULL pins.
+		sources, err := s.rankConnections(r, site.BrandID)
+		if err != nil {
+			s.internal(w, r, err)
+			return
+		}
+		if len(sources) > 0 && sources[0].Connector == "goanyapi" {
+			if len(sources) != 1 {
+				writeError(w, r, http.StatusBadRequest, "invalid_request", "choose a GoAnyAPI connection with integration_id")
+				return
+			}
+			in.IntegrationID = &sources[0].IntegrationID
 		}
 	}
 	country, device, freq := "US", "desktop", "weekly"
@@ -422,7 +437,7 @@ func (s *Server) updateTracked(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.IntegrationID != nil {
-		if err := s.serpConnection(r, *in.IntegrationID); s.allocError(w, r, err) {
+		if err := s.serpConnection(r, *in.IntegrationID, site.BrandID); s.allocError(w, r, err) {
 			return
 		}
 	}
@@ -481,7 +496,7 @@ func (s *Server) checkRankings(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	conns, err := s.rankConnections(r)
+	conns, err := s.rankConnections(r, site.BrandID)
 	if err != nil {
 		s.internal(w, r, err)
 		return
@@ -512,7 +527,7 @@ func (s *Server) checkRankings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if needed {
-		writeError(w, r, http.StatusConflict, "connector_needed", "rank tracking needs a SERP connection: connect DataForSEO or Geonode on the Connectors page, or SE Ranking to bring in the keywords its projects track")
+		writeError(w, r, http.StatusConflict, "connector_needed", "rank tracking needs a SERP connection such as GoAnyAPI, DataForSEO or Geonode, or SE Ranking to import keywords its projects track")
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"queued": true})

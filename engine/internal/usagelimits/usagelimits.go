@@ -62,6 +62,7 @@ var starting = map[string]struct {
 }{
 	"ahrefs":     {"API unit", 10000},
 	"dataforseo": {USD, 10},
+	"goanyapi":   {"API unit", 100}, // One GoAnyAPI credit is one unit, shared by SEO and SERP reads.
 	"seranking":  {"API unit", 10000},
 }
 

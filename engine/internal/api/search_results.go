@@ -67,19 +67,23 @@ func (s *Server) readSearchResults(w http.ResponseWriter, r *http.Request) {
 		bad("integration_id is a SERP connection's id")
 		return
 	}
-	conns, err := s.rankConnections(r)
+	conns, err := s.rankConnections(r, nil)
 	if err != nil {
 		s.internal(w, r, err)
 		return
 	}
 	if len(conns) == 0 {
-		writeError(w, r, http.StatusConflict, "connector_needed", "searching needs a SERP connection: connect DataForSEO or Geonode on the Connectors page")
+		writeError(w, r, http.StatusConflict, "connector_needed", "searching needs a SERP connection: connect GoAnyAPI, DataForSEO or Geonode on the Connectors page")
+		return
+	}
+	if in.IntegrationID == "" && conns[0].Connector == "goanyapi" {
+		bad("select your GoAnyAPI connection explicitly with integration_id")
 		return
 	}
 	id := conns[0].IntegrationID
 	if in.IntegrationID != "" {
 		if !slices.ContainsFunc(conns, func(c rankConnection) bool { return c.IntegrationID == in.IntegrationID }) {
-			bad("integration_id is a connected SERP connection: DataForSEO or Geonode")
+			bad("integration_id must be a connected SERP source shared with this brand")
 			return
 		}
 		id = in.IntegrationID

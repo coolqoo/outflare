@@ -578,6 +578,21 @@ func (s *Server) updateIntegration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Config != nil {
+		// PATCH replaces config wholesale. Clearing it must not activate
+		// GoAnyAPI's weekly spend through the legacy scheduler default.
+		if i.Connector == "goanyapi" {
+			var config map[string]json.RawMessage
+			_ = json.Unmarshal(req.Config, &config)
+			var sync string
+			if raw := config["sync"]; raw != nil && (json.Unmarshal(raw, &sync) != nil || (sync != "weekly" && sync != "off")) {
+				writeError(w, r, http.StatusBadRequest, "invalid_request", "sync is weekly or off")
+				return
+			}
+			if sync == "" {
+				config["sync"] = json.RawMessage(`"off"`)
+				req.Config, _ = json.Marshal(config)
+			}
+		}
 		msg := checkWarmupTags(req.Config)
 		if msg == "" {
 			msg = checkPushReplies(req.Config)
@@ -668,6 +683,18 @@ func (s *Server) deleteIntegration(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := s.integrations.Disconnecting(r.Context(), tx, i); err != nil {
 			return err
+		}
+		// The FK clears deleted connection IDs. A GoAnyAPI pin must not
+		// become a paid check on the workspace's default provider.
+		if i.Connector == "goanyapi" {
+			// Serialize with FK checks when a new pin and a disconnect race.
+			if _, err := tx.Exec(r.Context(), `SELECT id FROM integrations WHERE workspace_id=$1 AND id=$2 FOR UPDATE`, a.WorkspaceID, i.ID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(r.Context(), `UPDATE tracked_keywords SET status='paused', updated_at=now()
+				WHERE workspace_id=$1 AND integration_id=$2 AND status='active'`, a.WorkspaceID, i.ID); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.Exec(r.Context(), `DELETE FROM integrations WHERE workspace_id = $1 AND id = $2`, a.WorkspaceID, i.ID); err != nil {
 			return err

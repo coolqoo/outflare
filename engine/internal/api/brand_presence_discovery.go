@@ -294,7 +294,7 @@ func (s *Server) coverageSearchJob(ctx context.Context, j jobs.Job) error {
 	}
 	var integration string
 	if s.integrations != nil {
-		if integration, err = ranks.DefaultConnection(ctx, s.pool, s.integrations.Registry, ws); err != nil {
+		if integration, err = ranks.DefaultConnection(ctx, s.pool, s.integrations.Registry, ws, &req.Brand); err != nil {
 			return err
 		}
 	}

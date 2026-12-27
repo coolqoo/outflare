@@ -49,7 +49,7 @@ const pct = (c: number) => `${c > 0 ? "+" : ""}${(c * 100).toFixed(Math.abs(c) <
 type Rate = "percent" | "position";
 const show = (v: number | null | undefined, rate?: Rate, digits = 0) =>
   v === null || v === undefined ? "–" : rate === "percent" ? `${(v * 100).toLocaleString(undefined, { maximumFractionDigits: 1 })}%` : fmt(v, rate === "position" ? 1 : digits);
-const connectorName = (c: string) => ({ ahrefs: "Ahrefs", dataforseo: "DataForSEO" })[c] ?? c;
+const connectorName = (c: string) => ({ ahrefs: "Ahrefs", dataforseo: "DataForSEO", goanyapi: "GoAnyAPI", seranking: "SE Ranking" })[c] ?? c;
 
 const verdict: Record<SEOTrend["direction"], { label: string; tone: Tone; arrow: string }> = {
   up: { label: "Growing", tone: "green", arrow: "↑" },
@@ -285,7 +285,7 @@ function Trends({ ws, go, tabs }: Props & { tabs: React.ReactNode }) {
       {tabs}
       {nothing && (
         <Empty title="Nothing to compare yet" action={<Button onClick={() => go("connectors")}>Connect a tool</Button>}>
-          Connect Google Search Console for branded search, an analytics tool such as GA4 or Plausible for visitors, and Ahrefs or DataForSEO for domain rating and backlinks. Each runs on your own account. Numbers show up here after their first sync.
+          Connect Google Search Console for branded search, an analytics tool such as GA4 or Plausible for visitors, and GoAnyAPI, Ahrefs or DataForSEO for domain rating and backlink totals. Each runs on your own account. Numbers show up here after their first sync.
         </Empty>
       )}
       {!nothing && (
@@ -350,7 +350,7 @@ function BrandSection({ b, dates, go }: { b: SEOOverviewBrand; dates: Dates; go:
   const missing = [
     !hasSearch && src.search.state === "not_connected" && "a search console",
     !hasTraffic && src.traffic.state === "not_connected" && "an analytics tool",
-    status.state === "not_connected" && "Ahrefs or DataForSEO",
+    status.state === "not_connected" && "an SEO data connection",
   ].filter(Boolean) as string[];
   // Tools that are connected, but read other websites of the workspace.
   const elsewhere = [
@@ -358,13 +358,14 @@ function BrandSection({ b, dates, go }: { b: SEOOverviewBrand; dates: Dates; go:
     !hasTraffic && src.traffic.state === "other_sites" && { what: "Visitor numbers", hosts: src.traffic.hosts },
   ].filter(Boolean) as { what: string; hosts: string[] }[];
   const ahrefs = b.seo.at(-1)?.connector === "ahrefs";
+  const onlyGoAnySnapshots = b.seo.length > 0 && b.seo.every((s) => s.connector === "goanyapi");
   const weeks = b.weeks.length;
   const before = `the ${weeks} ${weeks === 1 ? "week" : "weeks"} before`;
   const weekly = (key: keyof Trends, k: keyof Week, label: string, sub: string, empty: string, o: { rate?: Rate } = {}) => (
     <WeeklyCard label={label} sub={sub} period={b.period[key]} weeks={b.weeks} previous={b.previous_weeks} pick={(w) => w[k] as number | null} before={before} empty={empty} rate={o.rate} />
   );
   const snapshot = (key: keyof Trends, k: keyof Snap, label: string, sub: string, digits = 0, fit = true) => (
-    <SnapshotCard label={label} sub={sub} period={b.period[key]} snaps={b.seo} pick={(s) => s[k] as number | null} since={dates.from} digits={digits} fit={fit} empty={snapshotEmpty(status)} />
+    <SnapshotCard label={label} sub={sub} period={b.period[key]} snaps={b.seo} pick={(s) => s[k] as number | null} since={dates.from} digits={digits} fit={fit} empty={onlyGoAnySnapshots && (k === "top3" || k === "organic_keywords" || k === "organic_traffic") ? "GoAnyAPI snapshots don’t include this metric." : snapshotEmpty(status)} />
   );
 
   return (
@@ -427,7 +428,7 @@ function BrandSection({ b, dates, go }: { b: SEOOverviewBrand; dates: Dates; go:
 }
 
 function snapshotEmpty(status: SEOStatus): string {
-  if (status.state === "not_connected") return "Connect Ahrefs or DataForSEO to see this. It runs on your own account.";
+  if (status.state === "not_connected") return "Connect an SEO tool that supplies this metric. It runs on your own account.";
   if (status.state === "reading") return "The first read is under way. This fills in on its own.";
   return "No snapshot in these weeks yet.";
 }

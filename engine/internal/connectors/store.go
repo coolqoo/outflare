@@ -246,14 +246,20 @@ func (s *Store) Insert(ctx context.Context, tx pgx.Tx, ws, connector, method, na
 		return Integration{}, err
 	}
 	acct, _ := json.Marshal(account)
+	// New GoAnyAPI keys are usable on demand. A connection alone must not
+	// start paid domain snapshots or change existing rank checks.
+	config := json.RawMessage(`{}`)
+	if connector == "goanyapi" {
+		config = json.RawMessage(`{"sync":"off"}`)
+	}
 	var actor *string
 	if actorID != "" {
 		actor = &actorID
 	}
 	i, err := scanIntegration(tx.QueryRow(ctx, `
-		INSERT INTO integrations (id, workspace_id, connector, auth_method, name, status, credentials, account, last_checked_at, created_by)
-		VALUES ($1, $2, $3, $4, $5, 'connected', $6, $7, now(), $8)
-		RETURNING `+integrationCols, id, ws, connector, method, name, sealed, acct, actor))
+		INSERT INTO integrations (id, workspace_id, connector, auth_method, name, status, credentials, account, last_checked_at, created_by, config)
+		VALUES ($1, $2, $3, $4, $5, 'connected', $6, $7, now(), $8, $9)
+		RETURNING `+integrationCols, id, ws, connector, method, name, sealed, acct, actor, config))
 	return s.kinded(i), err
 }
 

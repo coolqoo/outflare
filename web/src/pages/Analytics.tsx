@@ -271,7 +271,7 @@ function AnalyticsPage({ ws, canManage, go, item }: { ws: string; canManage: boo
       {view === "tools" && (!sources || !seo) && !error && <Loading />}
       {view === "tools" && sources && seo && sources.length + seo.length === 0 && (
         <Empty title="Connect the analytics you already use" action={connect}>
-          Google Analytics, Search Console, Bing Webmaster Tools, PostHog, Plausible, Fathom, Matomo, Umami, Mixpanel, Amplitude, Cloudflare, Simple Analytics, Clarity or Vercel. Google tools connect with a sign-in; the rest take an API key. For rankings and backlinks, add DataForSEO or Ahrefs from the SEO connectors. Nothing else in Outflare needs this.
+          Google Analytics, Search Console, Bing Webmaster Tools, PostHog, Plausible, Fathom, Matomo, Umami, Mixpanel, Amplitude, Cloudflare, Simple Analytics, Clarity or Vercel. Google tools connect with a sign-in; the rest take an API key. For Google positions or domain link metrics, choose a provider from the SEO connectors. Nothing else in Outflare needs this.
         </Empty>
       )}
       {view === "tools" && sources && seo && sources.length + seo.length > 0 && !opened && (

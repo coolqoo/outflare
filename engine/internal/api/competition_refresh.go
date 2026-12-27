@@ -49,7 +49,7 @@ func (s *Server) seoReaderFor(ctx context.Context, q pgx.Tx, ws, brand string) (
 	var ids []string
 	for _, d := range s.integrations.Registry.All() {
 		if c, ok := s.integrations.Registry.Get(d.ID); ok {
-			if _, ok := c.(connectors.SEOReader); ok {
+			if r, ok := c.(connectors.SEOReader); ok && (connectors.SupportsSEO(r, connectors.SEOKeywords) || connectors.SupportsSEO(r, connectors.SEOCompetitors)) {
 				ids = append(ids, d.ID)
 			}
 		}

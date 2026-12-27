@@ -39,7 +39,7 @@ const categories: { id: ConnectorCategory; label: string; help: string }[] = [
   { id: "fraud", label: "Fraud checks", help: "Score the addresses of tracker clicks on your own account, so proxies, VPNs and data centres are flagged as suspect." },
   { id: "analytics", label: "Analytics", help: "Read visitors, top pages, sources, search queries and conversions from the tools already on your website." },
   { id: "code", label: "Code and deploys", help: "Know when your website ships, from the repository on GitHub or the project on Vercel, so fixes are re-checked and experiments start on the real deploy. Read only." },
-  { id: "seo", label: "SEO", help: "Domain rating, backlinks, keyword rankings, competitors and site audits from DataForSEO or Ahrefs, paid per call within a monthly budget." },
+  { id: "seo", label: "SEO", help: "Connect GoAnyAPI for Google rankings and domain link totals, or choose an SEO tool with keyword, competitor or site audit reports. Paid reads use the connection's budget." },
   { id: "payments", label: "Payments", help: "See who pays you: customers, subscriptions, payments and refunds on each person's record, with their plan and revenue. Read-only." },
   { id: "partners", label: "Partner programs", help: "Move a referral or affiliate program over from Tolt: partners, codes, referred customers and commissions. Read only; run it from Partners." },
   { id: "ads", label: "Ad platforms", help: "Read spend, clicks and platform-reported conversions from your own ad accounts. Read only; see them under Paid ads." },

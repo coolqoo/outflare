@@ -2055,7 +2055,7 @@ export function createServer({ client: gtm, workspace, readOnly = false, brand: 
             type: "text",
             text:
               `Check SEO for ${host ?? "my websites"} with Outflare.\n` +
-              "1. list_seo: which SEO tools are connected, the domains they follow and the budget left. If none, say what DataForSEO or Ahrefs would add and offer request_connection.\n" +
+              "1. list_seo: which SEO tools are connected, the domains they follow and the budget left. If none, offer request_connection for a tool that supports the report needed.\n" +
               `2. get_seo_history${host ? ` with host ${host}` : ""}, report overview, then report keywords: domain rating, referring domains and ranking keywords over time, and keywords that moved.\n` +
               "3. get_analytics_changes for search clicks and the search queries that moved, to tie rankings to real visits.\n" +
               "4. Suggest up to three next steps. Only call get_seo_report (backlinks or competitors) if I agree to the cost it shows.",
@@ -2072,8 +2072,8 @@ export function createServer({ client: gtm, workspace, readOnly = false, brand: 
     {
       title: "List SEO connections",
       description:
-        "DataForSEO and Ahrefs connections: the reports each answers, the domains it follows, its country, and this month's budget and spend " +
-        "(dollars for DataForSEO, API units for Ahrefs). Empty means none is connected: find one with list_connectors category seo and request_connection.",
+        "SEO connections: the reports each actually supports, the domains it follows, its country, and this month's budget and spend " +
+        "(dollars for DataForSEO; API units for Ahrefs, SE Ranking and GoAnyAPI). GoAnyAPI's only domain report is overview (link totals and domain rating). Empty means none is connected: find one with list_connectors category seo and request_connection.",
       inputSchema: { brand: brandRef },
       annotations: read,
     },
@@ -6624,8 +6624,8 @@ export function createServer({ client: gtm, workspace, readOnly = false, brand: 
     {
       title: "Ask an SEO tool now (costs money)",
       description:
-        "Live SEO report from DataForSEO or Ahrefs for any domain (yours or a competitor's): overview, keywords, backlinks (linking domains), links (single links; since adds ones lost after that date), competitors, pages (the domain's pages that get the most search traffic, with visits and keywords: the best ones to pitch on another site), or audit (Ahrefs Site Audit projects only). " +
-        "Each call costs money: the answer says its cost and the budget left; a call over the connection's monthly budget is refused with budget_reached. " +
+        "Live SEO report from the named connection (check list_seo for its supported reports): overview, keywords, backlinks (linking domains), links (single links; since adds ones lost after that date), competitors, pages (the domain's pages that get the most search traffic, with visits and keywords: the best ones to pitch on another site), or audit (Ahrefs Site Audit projects only). " +
+        "GoAnyAPI only offers a global link-metrics overview (up to 4 credits); it does not supply ranked keywords, link lists or organic traffic. Check the connection's budget before a live call. " +
         "Answers are kept for a day, so asking again is free unless fresh. Check get_seo_history first for your own domains.",
       inputSchema: {
         integration_id: id,
@@ -6647,8 +6647,8 @@ export function createServer({ client: gtm, workspace, readOnly = false, brand: 
     {
       title: "Set an SEO connection's domains, country, budget and snapshots",
       description:
-        "domains: the domains to snapshot weekly (null follows the domains your analytics tools line up, at most five). monthly_budget: dollars for DataForSEO or API units for Ahrefs " +
-        "(null is the default, $10 or 10,000 units; 0 stops every call). Raising a budget lets Outflare spend more of the user's money, so only with their OK.",
+        "domains: the domains to snapshot weekly (null follows the domains your analytics tools line up, at most five). monthly_budget: dollars for DataForSEO, API units for Ahrefs, or credits for SE Ranking / GoAnyAPI " +
+        "(null restores the provider default, 0 stops paid calls). Raising a budget lets Outflare spend more of the user's money, so only with their OK.",
       inputSchema: {
         integration_id: id,
         domains: z.array(z.string().max(253)).max(25).nullable().optional(),
@@ -6684,8 +6684,8 @@ export function createServer({ client: gtm, workspace, readOnly = false, brand: 
     {
       title: "Take an SEO snapshot now (costs money)",
       description:
-        "Store the overview and top 50 keywords of every domain an SEO connection follows, within its budget (this also runs weekly). About $0.04 a domain on DataForSEO, 1,200 API units on Ahrefs. " +
-        "It also reads the links to every active SEO site into list_backlinks (about $0.03 a site on DataForSEO, 50 to 200 units on Ahrefs).",
+        "Store the supported reports for the connection's followed domains, within its budget (weekly if enabled). GoAnyAPI only reads the domain overview, up to 4 credits each. About $0.04 a domain on DataForSEO, 1,200 API units on Ahrefs. " +
+        "Connections that support individual links also read them into list_backlinks (about $0.03 a site on DataForSEO, 50 to 200 units on Ahrefs).",
       inputSchema: { integration_id: id },
       annotations: { ...write, openWorldHint: true },
     },
@@ -9509,7 +9509,7 @@ export function createServer({ client: gtm, workspace, readOnly = false, brand: 
     {
       title: "Search the web",
       description:
-        "Reads one search results page for a query from the workspace's own DataForSEO or Geonode connection (the one rank tracking uses): organic results, best first. " +
+        "Reads organic search results for a query using the brand's SERP connection. Pass GoAnyAPI’s integration_id to use Stable SERP (1 credit per successful page). " +
         "Google operators work, such as intitle:resources or \"Northpeak\" -site:northpeak.example. Costs money within the connection's budget (about $0.02 a search on DataForSEO), " +
         "so call it with estimate_only first and tell the person the cost. The search is the brand's: its cost and, when it waits for a person, the approval show in that brand. " +
         "Fails with connector_needed without a SERP connection. Add pages worth asking with add_link_prospects.",
@@ -10216,7 +10216,7 @@ export function createServer({ client: gtm, workspace, readOnly = false, brand: 
       title: "List a site's tracked keywords and rankings",
       description:
         "Each keyword an SEO site tracks, with the site's latest Google position in the top 100 (null when not there), the ranking page, the position the check before, the best so far and the page that targets it. " +
-        "connection is the SERP connection checks use by default (DataForSEO, else Geonode), or null; connections lists every one, for integration_id.",
+        "connection is the default for unpinned checks (or null); connections lists all available sources. Explicitly pass the chosen integration_id to use GoAnyAPI.",
       inputSchema: { brand: brandRef, site_id: id },
       annotations: read,
     },
@@ -10228,8 +10228,8 @@ export function createServer({ client: gtm, workspace, readOnly = false, brand: 
     {
       title: "Track keywords for a site",
       description:
-        "Adds up to 100 keywords to rank tracking for one country and device; from_targets also adds every page's target keyword. Checks run weekly by default (or daily) through the workspace's own DataForSEO or Geonode connection (integration_id picks one), " +
-        "about $0.02 each with DataForSEO or $0.005 with Geonode, within its monthly budget, and the first check starts now.",
+        "Adds up to 100 keywords to rank tracking for one country and device; from_targets also adds every page's target keyword. Checks run weekly by default (or daily) on the chosen connection; set integration_id to select GoAnyAPI, DataForSEO or Geonode. " +
+        "A GoAnyAPI check uses up to 10 credits (1 per successful page), within its credit budget. The first check starts now.",
       inputSchema: { brand: brandRef,
         site_id: id,
         keywords: z.array(z.string().max(200)).max(100).optional(),

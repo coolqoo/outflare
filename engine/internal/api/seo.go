@@ -145,6 +145,9 @@ func setSEOBudget(ctx context.Context, tx pgx.Tx, a *access, id, unit string, bu
 	next := usagelimits.Limits{Unit: unit, Monthly: budget, Stop: true}
 	if budget == nil {
 		def := seosync.DefaultBudget(unit)
+		if u, m, ok := usagelimits.Starting(l.Connector); ok && u == unit {
+			def = m
+		}
 		next.Monthly = &def
 	}
 	if kept {
@@ -378,8 +381,10 @@ func (s *Server) setSEOSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		// New settings (a raised budget, new domains) can fix a failed read:
 		// try again now rather than at next week's snapshot.
-		if _, err := seosync.EnqueueRetry(r.Context(), tx, a.WorkspaceID, o.ID); err != nil {
-			return err
+		if o.Integration.Connector != "goanyapi" || set.Sync == "weekly" {
+			if _, err := seosync.EnqueueRetry(r.Context(), tx, a.WorkspaceID, o.ID); err != nil {
+				return err
+			}
 		}
 		return record(r.Context(), tx, &a.principal, a.WorkspaceID, "seo.settings_set", "integration", o.ID, map[string]any{"domains": set.Domains, "country": set.Country, "monthly_budget": set.MonthlyBudget, "sync": set.Sync, "link_rows": set.LinkRows, "link_traffic": set.LinkTraffic, "gap_rows": set.GapRows, "competitor_read_days": set.CompetitorDays})
 	})

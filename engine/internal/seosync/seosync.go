@@ -287,11 +287,6 @@ func Fetch(ctx context.Context, pool *pgxpool.Pool, o *connectors.Opened, r conn
 	if !connectors.SupportsSEO(r, q.Report) {
 		return out, connectors.Errf(connectors.ErrInvalid, "%s has no %s report; it answers %s", o.Connector.Definition().Name, q.Report, strings.Join(r.SEOReports(), ", "))
 	}
-	b, err := BudgetOf(ctx, pool, o, r)
-	if err != nil {
-		return out, err
-	}
-	out.Budget = b
 	key := "seo|" + strings.Join([]string{q.Report, q.Target, q.Country, strconv.Itoa(q.Limit)}, "|")
 	if q.Traffic {
 		key += "|traffic"
@@ -311,26 +306,30 @@ func Fetch(ctx context.Context, pool *pgxpool.Pool, o *connectors.Opened, r conn
 		if err == nil && json.Unmarshal(raw, &out.SEOReport) == nil {
 			out.Cached, out.FetchedAt = true, at
 			out.Cost = connectors.SEOCost{}
-			return out, nil
-		}
-	}
-	est := amountOf(b.Unit, r.Estimate(q))
-	if err := CheckBudget(ctx, pool, o.WorkspaceID, o.ID, o.Name, b, est); err != nil {
-		return out, err
-	}
-	cctx, cancel := context.WithTimeout(ctx, 90*time.Second)
-	defer cancel()
-	rep, callErr := r.SEOReport(cctx, o.Client, o.Creds, q)
-	// A failed provider call must not count against the budget: Ahrefs
-	// (and the others) still put an estimate on the report when they
-	// return 403 or another error, and booking that cost was how a
-	// refused report was billed again on every retry.
-	cost := chargeableCost(callErr, rep.Cost)
-	if spent := amountOf(b.Unit, cost); spent > 0 {
-		if err := record(ctx, pool, o, b.Unit, q, cost, opt.ActorID); err != nil {
+			out.Budget, err = BudgetOf(ctx, pool, o, r)
 			return out, err
 		}
-		out.Budget.Spent += spent
+	}
+	unit := Unit(r)
+	var rep connectors.SEOReport
+	var callErr, err error
+	out.Budget, err = PaidRead(ctx, pool, o, unit, amountOf(unit, r.Estimate(q)), func(call context.Context) connectors.SEOCost {
+		rep, callErr = r.SEOReport(call, o.Client, o.Creds, q)
+		// Other readers return an estimate even for an unpaid refusal.
+		// GoAnyAPI can return a confirmed charge for unusable data.
+		out.Cost = chargeableCost(callErr, rep.Cost)
+		if callErr != nil && o.Integration.Connector == "goanyapi" && !rep.Cost.Estimated {
+			out.Cost = rep.Cost
+		}
+		return out.Cost
+	}, func(settle context.Context, db jobs.Querier, cost connectors.SEOCost) error {
+		if amountOf(unit, cost) <= 0 {
+			return nil
+		}
+		return record(settle, db, o, unit, q, cost, opt.ActorID)
+	})
+	if err != nil {
+		return out, err
 	}
 	if callErr != nil {
 		return out, callErr
@@ -351,7 +350,7 @@ func Fetch(ctx context.Context, pool *pgxpool.Pool, o *connectors.Opened, r conn
 
 // record puts one call's cost in the Outcomes ledger, counted against the
 // connection's budget.
-func record(ctx context.Context, pool *pgxpool.Pool, o *connectors.Opened, unit string, q connectors.SEOQuery, cost connectors.SEOCost, actor *string) error {
+func record(ctx context.Context, pool jobs.Querier, o *connectors.Opened, unit string, q connectors.SEOQuery, cost connectors.SEOCost, actor *string) error {
 	units := amountOf(unit, cost)
 	id := o.ID
 	e := outcomes.Entry{
@@ -682,7 +681,7 @@ func (s *Syncer) Watch() {
 		if !ok {
 			return nil
 		}
-		if _, ok := c.(connectors.SEOReader); !ok {
+		if _, ok := c.(connectors.SEOReader); !ok || SettingsOf(i.Config).Sync == "off" {
 			return nil
 		}
 		_, err := Enqueue(ctx, tx, i.WorkspaceID, i.ID, i.ID+":connected")
@@ -710,7 +709,7 @@ func (s *Syncer) job(ctx context.Context, job jobs.Job) error {
 	if p.RefreshBrand != "" {
 		return s.refreshBrand(ctx, *job.WorkspaceID, p.Integration, p.RefreshBrand)
 	}
-	res, err := s.sync(ctx, *job.WorkspaceID, p.Integration, p.NewOnly, p.Retry)
+	res, err := s.sync(ctx, *job.WorkspaceID, p.Integration, p.NewOnly, p.Retry, true)
 	s.report(ctx, *job.WorkspaceID, p.Integration, res, err)
 	if err != nil && connectors.KindOf(err) == connectors.ErrUnavailable && !errors.Is(err, connectors.ErrNotFound) {
 		return err
@@ -808,13 +807,13 @@ func (s *Syncer) report(ctx context.Context, ws, integrationID string, res Resul
 // SyncOnce snapshots every domain of one connection now: its overview and
 // top keywords.
 func (s *Syncer) SyncOnce(ctx context.Context, ws, integrationID string) (Result, error) {
-	return s.sync(ctx, ws, integrationID, false, false)
+	return s.sync(ctx, ws, integrationID, false, false, false)
 }
 
 // sync snapshots a connection's domains; newOnly reads only the ones it
 // has never read, and nothing else, and retry adds the ones whose last
 // read failed.
-func (s *Syncer) sync(ctx context.Context, ws, integrationID string, newOnly, retry bool) (Result, error) {
+func (s *Syncer) sync(ctx context.Context, ws, integrationID string, newOnly, retry, scheduled bool) (Result, error) {
 	o, err := s.Store.Open(ctx, s.Pool, ws, integrationID)
 	if err != nil {
 		return Result{}, err
@@ -824,6 +823,11 @@ func (s *Syncer) sync(ctx context.Context, ws, integrationID string, newOnly, re
 		return Result{}, connectors.Errf(connectors.ErrInvalid, "%s is not an SEO connection", o.Name)
 	}
 	res := Result{Domains: []string{}, Unit: Unit(r), Links: []LinkRun{}, Competitors: []CompetitorRun{}, DeadPages: []DeadPageRun{}}
+	// Queued work can outlive the weekly opt-in. A deliberate Sync now
+	// is synchronous and remains available with the schedule turned off.
+	if scheduled && o.Integration.Connector == "goanyapi" && SettingsOf(o.Config).Sync != "weekly" {
+		return res, nil
+	}
 	domains, _, err := Domains(ctx, s.Pool, o.Integration)
 	if err != nil {
 		return res, err
@@ -842,6 +846,9 @@ func (s *Syncer) sync(ctx context.Context, ws, integrationID string, newOnly, re
 		var hostErr error
 		var cost float64
 		for _, report := range []string{connectors.SEOOverview, connectors.SEOKeywords} {
+			if !connectors.SupportsSEO(r, report) {
+				continue
+			}
 			q, err := connectors.CheckSEOQuery(connectors.SEOQuery{Report: report, Target: host, Country: set.Country, Limit: keywordRows})
 			if err == nil {
 				var a Answer
@@ -876,12 +883,16 @@ func (s *Syncer) sync(ctx context.Context, ws, integrationID string, newOnly, re
 	var be *BudgetError
 	// Each SEO site's competitors, then its links, while the budget lasts.
 	var sites []LinkSite
-	if !newOnly && !errors.As(firstErr, &be) && connectors.KindOf(firstErr) != connectors.ErrAuth {
+	competitors := connectors.SupportsSEO(r, connectors.SEOKeywords) || connectors.SupportsSEO(r, connectors.SEOCompetitors)
+	if !newOnly && (competitors || connectors.SupportsSEO(r, connectors.SEOLinks)) && !errors.As(firstErr, &be) && connectors.KindOf(firstErr) != connectors.ErrAuth {
 		if sites, err = LinkSites(ctx, s.Pool, ws); err != nil {
 			return res, err
 		}
 	}
 	for _, site := range sites {
+		if !competitors {
+			break
+		}
 		run, err := s.SyncSiteCompetitors(ctx, o, r, site, set.Country, time.Now())
 		res.Competitors = append(res.Competitors, run)
 		res.Cost += run.Cost

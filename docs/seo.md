@@ -1,9 +1,9 @@
 # SEO
 
-Outflare reads how a domain looks from the outside through **DataForSEO**,
-**Ahrefs** and **SE Ranking**: domain rating, backlinks and referring domains, the
+Outflare reads how a domain looks from the outside through **GoAnyAPI**, **DataForSEO**,
+**Ahrefs** and **SE Ranking**, depending on which reports they provide: domain rating, backlinks and referring domains, the
 keywords a site ranks for and where, competitors in search, and (Ahrefs)
-site audit issues. All three are paid per call, so every live call is capped by a
+site audit issues. Live reports are paid per call, so every live call is capped by a
 monthly budget, cached for a day and recorded in Outcomes with its cost.
 Outflare only reads, and nothing else in Outflare needs SEO connected.
 
@@ -11,30 +11,31 @@ Outflare only reads, and nothing else in Outflare needs SEO connected.
 
 | Tool | What to paste | Where to find it |
 | --- | --- | --- |
+| GoAnyAPI | Your API key | [GoAnyAPI dashboard](https://goanyapi.com/) |
 | DataForSEO | API login and API password | dataforseo.com, Dashboard → API Access (the API password is not your account password) |
 | Ahrefs | Sign in with Ahrefs (Ahrefs Connect), or an API key | ahrefs.com, Account settings → API keys (needs a plan with API access). Signing in needs an Ahrefs Connect app on the server (`CONNECTOR_AHREFS_CLIENT_ID`); calls then spend the signed-in account's units. |
 | SE Ranking | Data API key | seranking.com, API dashboard → Data API key (needs a Data API plan) |
 
-Connect either on the Connectors page (category SEO), with
+Connect a tool on the Connectors page (category SEO), with
 `POST /v1/workspaces/$WS/integrations`, or let an agent ask with
 `request_connection`: you get a one-time link to paste the key into, so the
 key never passes through the chat. The connection test reads your DataForSEO
-balance, your Ahrefs unit limit and usage, or your SE Ranking credits left,
+balance, your GoAnyAPI credit balance, your Ahrefs unit limit and usage, or your SE Ranking credits left,
 and costs nothing.
 
 ## Reports
 
-Every tool answers the same reports in the same shape, keyed by domain.
+Supported reports use the same shape, keyed by domain. `list_seo` lists each connection’s actual reports.
 
-| Report | What it answers | DataForSEO | Ahrefs | SE Ranking |
-| --- | --- | --- | --- | --- |
-| `overview` | Domain rating, backlinks, referring domains, ranking keywords, keywords in the top 3, estimated visits and traffic value per month | Yes | Yes | Yes, without domain rating, links or the top 3 (it counts positions 1 to 5 together) |
-| `keywords` | The keywords the domain ranks for: position, searches per month, estimated visits, ranking page | Yes | Yes | Yes |
-| `backlinks` | The referring domains linking to it, strongest first | Yes | Yes | No |
-| `links` | Single links to it, strongest linking domains first; `since=YYYY-MM-DD` adds links lost since then | Yes | Yes | No |
-| `competitors` | Domains competing for the same keywords, with keywords in common | Yes | Yes | Yes |
-| `pages` | The domain's pages that get the most search traffic: estimated visits a month, ranking keywords and (Ahrefs) the top search | Yes | Yes | No |
-| `audit` | Site audit health score and issues, errors first | No | Yes, for a site already set up as an Ahrefs Site Audit project | No |
+| Report | What it answers | DataForSEO | Ahrefs | SE Ranking | GoAnyAPI |
+| --- | --- | --- | --- | --- | --- |
+| `overview` | Domain rating, backlinks, referring domains, ranking keywords, keywords in the top 3, estimated visits and traffic value per month | Yes | Yes | Yes, without domain rating, links or the top 3 (it counts positions 1 to 5 together) | Domain rating, backlink count and referring-domain count only |
+| `keywords` | The keywords the domain ranks for: position, searches per month, estimated visits, ranking page | Yes | Yes | Yes | No |
+| `backlinks` | The referring domains linking to it, strongest first | Yes | Yes | No | No |
+| `links` | Single links to it, strongest linking domains first; `since=YYYY-MM-DD` adds links lost since then | Yes | Yes | No | No |
+| `competitors` | Domains competing for the same keywords, with keywords in common | Yes | Yes | Yes | No |
+| `pages` | The domain's pages that get the most search traffic: estimated visits a month, ranking keywords and (Ahrefs) the top search | Yes | Yes | No | No |
+| `audit` | Site audit health score and issues, errors first | No | Yes, for a site already set up as an Ahrefs Site Audit project | No | No |
 
 DataForSEO's domain rating is its own 0 to 100 rank, and Ahrefs' is Ahrefs
 DR, so the two are not the same scale. Traffic numbers are each tool's
@@ -49,8 +50,18 @@ same budget. A Geonode connection can check ranks too, through Geonode's
 Google Search Light API: one credit per page of 10 results, about $0.005 for
 the top 100, within a monthly budget you set on the Geonode connection.
 
+### Use GoAnyAPI instead of DataForSEO
+
+1. In **Connectors → SEO → GoAnyAPI**, add a key from **your own** account and choose the brand(s) that should use it. Testing the key reads the free credit balance; it does not buy a search.
+2. For a keyword you choose, go to **Keywords → Rankings → Check with**, select the named GoAnyAPI connection, then track it. To switch an existing keyword, change its connection in the row. Existing DataForSEO connections and their checks are not switched automatically.
+3. For an on-demand Google search, pass the GoAnyAPI `integration_id` to `POST /v1/brands/{brand}/search-results` (MCP `search_web`). Start with `estimate_only: true` to see the credit estimate without calling the provider. Use the same ID on the paid request. For a domain, use `get_seo_report` with that ID and `report: "overview"`, or `GET /v1/workspaces/{ws}/seo/{id}/reports/overview?target=example.com`.
+4. Weekly GoAnyAPI snapshots start **off**. If you want them, open **Rankings & backlinks → Settings** for that connection, choose the domains and budget, and turn weekly snapshots on. **Snapshot now** is a paid manual read. If replacing an existing weekly DataForSEO read, turn that connection’s snapshots off separately; enabling GoAnyAPI does not cancel any other provider’s work.
+
+GoAnyAPI's **Stable SERP** reads Google organic positions for a *supplied* query on desktop or mobile. Outflare maps country to the search language; supported country codes are US, GB, AU, CA, NZ, IE, IN, SG, ZA, DE, FR, ES, IT, NL, BR, MX, SE, PL and JP. Its **domain overview** returns global link metrics, not organic traffic, a domain’s ranked keywords, top pages, competitor suggestions or a list of linking sites. Unavailable metrics stay missing, not zero. It does not supply AI answers, AI demand or AI mentions benchmarks in Outflare. An unsupported report or provider error does **not** trigger a paid DataForSEO call. Domain rating is the provider's measure; compare trends within the same source.
+
 ## Cost and budget
 
+- **GoAnyAPI** uses your own prepaid credits: **1 credit per successful Stable SERP page** (including an empty valid page; up to 10 pages for a depth of 100), and **4 credits for a non-empty domain overview**. A short page is not proof that a site ranks outside the requested range. Outflare budgets credits as API units (1 unit = 1 credit), not fixed US dollars. The starting monthly limit is **100 credits**; change it on the connection if needed. Paid searches, rank checks and overviews share that budget: overlapping reads on one GoAnyAPI connection wait for the previous charge before checking the next estimate. The limit does not cover calls made outside Outflare or credits the provider did not report. See the provider's [SERP](https://goanyapi.com/docs/serp-api), [backlink](https://goanyapi.com/docs/backlink-api) and [pricing](https://goanyapi.com/pricing) pages.
 - **DataForSEO** reports the exact cost of every call in dollars. An
   overview costs about $0.03 and a keyword list about $0.01 plus $0.0001 a
   row. The default budget is **$10 a month** per connection.
@@ -73,8 +84,7 @@ the top 100, within a monthly budget you set on the Geonode connection.
   Connectors can also set a daily limit, make the limits only warn, and
   shows usage by day. Owners and admins are emailed at 80% and when a
   limit is reached ([usage-limits.md](usage-limits.md)).
-- Every live call is recorded in Outcomes (category `data`, provider
-  `dataforseo` or `ahrefs`), so SEO spend shows next to the rest of your
+- Every live call is recorded in Outcomes (category `data`, by provider), so SEO spend shows next to the rest of your
   cost per meeting. Calls that fail after the provider charged are recorded
   too.
 - Answers are kept for 24 hours, so asking again the same day is free.
@@ -85,10 +95,10 @@ the top 100, within a monthly budget you set on the Geonode connection.
 
 ## Weekly snapshots
 
-Once a week each SEO connection takes an overview and the top 50 keywords
-for each of its domains and stores them (`seo_snapshots`). That is what the
+When weekly snapshots are on, each SEO connection takes an overview and,
+if supported, the top 50 keywords for each of its domains and stores them (`seo_snapshots`). That is what the
 Analytics page, `GET /seo/history` and the overview read, so looking is free.
-A new connection takes its first snapshot straight away, so its numbers show
+A new connection with weekly snapshots enabled takes its first snapshot straight away, so its numbers show
 a few minutes after you connect it, and a domain it starts following (a new
 brand's website, say) is read within the hour instead of at the next weekly
 snapshot.
@@ -800,11 +810,11 @@ read: your backlinks already name the page that dropped the link.
 ### Searching the web
 
 `POST /v1/brands/{brand}/search-results` (MCP `search_web`) reads one
-Google results page for any query, as you'd type it (operators such as
+Google organic results for any query, as you'd type it (operators such as
 `intitle:` and `-site:` work), from your own DataForSEO or Geonode
-connection: the one rank tracking uses, or `integration_id`. It costs
+connection, or from GoAnyAPI when you set its `integration_id`. It costs
 money within the connection's budget (about $0.02 a search on DataForSEO,
-$0.005 on Geonode), so ask with `estimate_only` first. You get the organic
+$0.005 on Geonode, or 1 GoAnyAPI credit per successful page), so ask with `estimate_only` first. You get the organic
 results, best first; only the cost is kept, in Outcomes. The search is
 the brand's: its cost, and the approval when an agent's search waits for
 a person, show in that brand on the Agents page and nowhere else.
