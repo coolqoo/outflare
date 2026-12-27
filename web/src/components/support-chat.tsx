@@ -5,6 +5,7 @@ import { Button, CopyButton, ErrorText, field, Loading, toast } from "../ui";
 import { cn } from "@/lib/utils";
 import { track } from "@/lib/analytics";
 import { pickedBrandId } from "@/lib/brand";
+import { appPath } from "@/lib/paths";
 
 // Chat on your website: a chat button for the business's site. Visitors'
 // messages land in the support inbox, the team's replies show in the chat.
@@ -142,6 +143,10 @@ export function SupportChat({ ws, canManage }: { ws: string; canManage: boolean 
               <CopyButton text={w.embed_code} label="Copy code" />
             </div>
             <p className="text-xs text-muted-foreground">Paste it before <code className="font-mono">&lt;/body&gt;</code> on every page the chat should show on.</p>
+            <p className="text-xs text-muted-foreground">
+              Sites already running <code className="font-mono">site.js</code> can turn on <span className="font-medium">Load the Support chat widget</span> under{" "}
+              <a className="underline underline-offset-2" href={appPath(ws, "tracking")}>Website tracking</a> instead of pasting a separate chat snippet.
+            </p>
             {secret?.id === w.id && (
               <div className="space-y-1.5 rounded-md border border-amber-500/40 bg-amber-50/60 p-2 text-xs dark:bg-amber-500/5">
                 <p className="font-medium">Identity secret: shown once, keep it on your server</p>

@@ -116,6 +116,15 @@
 // cookies. A page that carries the platform's own snippet keeps it, and
 // the script then does nothing for that platform.
 //
+// Built-in widgets: with the site key's "Support chat widget" switch on
+// (Website tracking), the script loads the brand's matching enabled chat
+// widget, so the site needs no separate chat embed snippet. It is a
+// user-initiated widget and is not gated on analytics or marketing consent.
+// A page that still carries the standalone chat embed code keeps it: the
+// script checks for window.__outflareChat and an existing chat widget
+// script tag so it never loads a second copy. data-widgets="off" stops all
+// built-in widgets; data-chat="off" stops only the chat widget.
+//
 // Errors: with the site key's "Capture errors" switch on, uncaught errors
 // and rejected promises are sent as Error Caught (type, message, stack,
 // where it was thrown), and Outflare's Errors page groups them into
@@ -142,7 +151,7 @@
   if (!script) return;
   var key = script.getAttribute("data-key") || "";
   // Sent with every batch, so Outflare can tell a site running an old copy.
-  var VERSION = "25";
+  var VERSION = "26";
   // Events go where the script came from: a path the site forwards keeps
   // its prefix.
   var src = new URL(script.src, location.href);
@@ -1809,6 +1818,40 @@
     } catch (x) {}
   }
   if (pixelCfg) whenLoaded(applyPixels);
+
+  // ---- Built-in widgets ----
+  // Functional chat has its own configuration request, independent of
+  // analytics consent, event quotas and failed event delivery. Never load
+  // yesterday's widget from storage: the key may have changed brand or been
+  // disabled. Check for standalone snippets again just before injection.
+  function hasChatScript() {
+    if (w.__outflareChat) return true;
+    var tags = d.querySelectorAll ? d.querySelectorAll("script[src]") : [];
+    for (var i = 0; i < tags.length; i++) {
+      if (/(?:^|\/)chat\/ofw_[A-Za-z0-9]{24}\/widget\.js(?:[?#]|$)/.test(tags[i].getAttribute("src") || "")) return true;
+    }
+    return false;
+  }
+  var chatAsked = false, chatLoaded = false;
+  function loadWidgets() {
+    if (chatAsked || !w.fetch || script.getAttribute("data-widgets") === "off" || script.getAttribute("data-chat") === "off" || hasChatScript()) return;
+    chatAsked = true;
+    try {
+      fetch(api + "/v1/site/widgets", {
+        method: "POST", body: JSON.stringify({key: key}), headers: {"Content-Type": "text/plain"}, credentials: "omit"
+      }).then(function (res) { return res.ok ? res.json() : null; })
+        .then(function (out) {
+          var c = out && out.chat;
+          if (!c || !/^ofw_[A-Za-z0-9]{24}$/.test(c.key || "") || chatLoaded || hasChatScript()) return;
+          chatLoaded = true;
+          var js = d.createElement("script");
+          js.async = true;
+          js.src = api + "/chat/" + c.key + "/widget.js";
+          (d.head || d.documentElement).appendChild(js);
+        }, function () {});
+    } catch (e) {}
+  }
+  whenLoaded(loadWidgets);
 
   // ---- Errors ----
   // An error is sent as the track event Error Caught, which the Errors

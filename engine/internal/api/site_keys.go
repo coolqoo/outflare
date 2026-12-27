@@ -99,6 +99,8 @@ func (s *Server) routesSiteKeys(mux *http.ServeMux) {
 	// Public: the key in the body is the authority.
 	mux.HandleFunc("POST /v1/site/events", s.siteEvents)
 	mux.HandleFunc("OPTIONS /v1/site/events", s.siteEventsPreflight)
+	mux.HandleFunc("POST /v1/site/widgets", s.siteWidgets)
+	mux.HandleFunc("OPTIONS /v1/site/widgets", s.siteEventsPreflight)
 	mux.HandleFunc("GET /site.js", s.siteJS)
 }
 
@@ -150,6 +152,11 @@ type siteKeyView struct {
 	MetaPixelID   string `json:"meta_pixel_id"`
 	TikTokPixel   bool   `json:"tiktok_pixel"`
 	TikTokPixelID string `json:"tiktok_pixel_id"`
+	// The script loads the brand's matching enabled support chat widget
+	// (site_widgets.go), so the site needs no separate chat embed snippet.
+	// Off until someone turns it on.
+	ChatWidget    bool   `json:"chat_widget"`
+	ChatWidgetKey string `json:"chat_widget_key"`
 	// An optional two-line guard for the top of the site's <head>, so a
 	// returning visitor never sees the original of what a test changes.
 	FlickerGuard string `json:"flicker_guard"`
@@ -206,6 +213,8 @@ type siteKeyInput struct {
 	// to from the script (off by default).
 	MetaPixel   *bool `json:"meta_pixel"`
 	TikTokPixel *bool `json:"tiktok_pixel"`
+	// Load the brand's matching enabled support chat widget from the script (off by default).
+	ChatWidget *bool `json:"chat_widget"`
 }
 
 func newSiteKey() string {
@@ -272,7 +281,7 @@ func (s *Server) loadSiteKeys(ctx context.Context, ws string, id *string) ([]sit
 		SELECT k.id::text, k.name, k.key, k.brand_id::text, k.origins, k.excluded_params, CASE WHEN k.previous_expires_at > now() THEN k.previous_expires_at END,
 			coalesce((SELECT d.events FROM site_key_days d WHERE d.key_id = k.id AND d.day = current_date), 0),
 			coalesce((SELECT d.bots FROM site_key_days d WHERE d.key_id = k.id AND d.day = current_date), 0),
-			k.created_at, k.last_used_at, k.rotated_at, k.proxy_secret_at, k.identify_secret_at, k.tests = 'on', k.capture_clicks, k.capture_forms, k.capture_errors, k.chatgpt_pixel, k.meta_pixel, k.tiktok_pixel,
+			k.created_at, k.last_used_at, k.rotated_at, k.proxy_secret_at, k.identify_secret_at, k.tests = 'on', k.capture_clicks, k.capture_forms, k.capture_errors, k.chatgpt_pixel, k.meta_pixel, k.tiktok_pixel, k.chat_widget,
 			coalesce(w.events, 0), coalesce(w.own_domain, 0), coalesce(w.safari_direct, 0)
 		FROM site_keys k
 		LEFT JOIN LATERAL (SELECT sum(d.events)::int AS events, sum(d.own_domain)::int AS own_domain, sum(d.safari_direct)::int AS safari_direct
@@ -283,7 +292,7 @@ func (s *Server) loadSiteKeys(ctx context.Context, ws string, id *string) ([]sit
 	}
 	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (siteKeyView, error) {
 		var v siteKeyView
-		err := row.Scan(&v.ID, &v.Name, &v.Key, &v.BrandID, &v.Origins, &v.ExcludedParams, &v.PreviousExpiresAt, &v.EventsToday, &v.BotsToday, &v.CreatedAt, &v.LastUsedAt, &v.RotatedAt, &v.ProxySecretAt, &v.IdentifySecretAt, &v.Tests, &v.CaptureClicks, &v.CaptureForms, &v.CaptureErrors, &v.ChatGPTPixel, &v.MetaPixel, &v.TikTokPixel,
+		err := row.Scan(&v.ID, &v.Name, &v.Key, &v.BrandID, &v.Origins, &v.ExcludedParams, &v.PreviousExpiresAt, &v.EventsToday, &v.BotsToday, &v.CreatedAt, &v.LastUsedAt, &v.RotatedAt, &v.ProxySecretAt, &v.IdentifySecretAt, &v.Tests, &v.CaptureClicks, &v.CaptureForms, &v.CaptureErrors, &v.ChatGPTPixel, &v.MetaPixel, &v.TikTokPixel, &v.ChatWidget,
 			&v.OwnDomain.Events, &v.OwnDomain.Through, &v.OwnDomain.SafariDirect)
 		v.Snippet = s.siteSnippet(v.Key, v.Origins)
 		v.OwnDomain.Status = ownDomainStatus(v.OwnDomain.Events, v.OwnDomain.Through)
@@ -297,8 +306,9 @@ func (s *Server) loadSiteKeys(ctx context.Context, ws string, id *string) ([]sit
 	if err != nil {
 		return list, err
 	}
-	// Each brand's pixels, read once.
+	// Each brand's pixels and chat widgets, read once.
 	pixels := map[string]brandPixels{}
+	widgetsByBrand := map[string][]brandChatWidget{}
 	for i := range list {
 		if list[i].BrandID == nil {
 			continue
@@ -309,7 +319,13 @@ func (s *Server) loadSiteKeys(ctx context.Context, ws string, id *string) ([]sit
 				return list, err
 			}
 		}
+		if _, ok := widgetsByBrand[b]; !ok {
+			if widgetsByBrand[b], err = s.brandChatWidgets(ctx, s.pool, ws, b); err != nil {
+				return list, err
+			}
+		}
 		list[i].ChatGPTPixelID, list[i].MetaPixelID, list[i].TikTokPixelID = pixels[b].chatgpt, pixels[b].meta.ID, pixels[b].tiktok.ID
+		list[i].ChatWidgetKey = siteChatWidgetKey(widgetsByBrand[b], list[i].Origins)
 	}
 	return list, nil
 }
@@ -536,6 +552,10 @@ func (s *Server) updateSiteKey(w http.ResponseWriter, r *http.Request) {
 	if req.TikTokPixel != nil {
 		tiktokPixel = *req.TikTokPixel
 	}
+	chatWidget := cur.ChatWidget
+	if req.ChatWidget != nil {
+		chatWidget = *req.ChatWidget
+	}
 	if req.Name != nil {
 		if name = strings.TrimSpace(*req.Name); name == "" || len(name) > 100 {
 			writeError(w, r, http.StatusBadRequest, "invalid_request", "name must be 1 to 100 characters")
@@ -595,12 +615,23 @@ func (s *Server) updateSiteKey(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if chatWidget && (!cur.ChatWidget || moved || !slices.Equal(cur.Origins, origins)) {
+		widgets, err := s.brandChatWidgets(ctx, s.pool, a.WorkspaceID, deref(brand))
+		if err != nil {
+			s.internal(w, r, err)
+			return
+		}
+		if siteChatWidgetKey(widgets, origins) == "" {
+			writeError(w, r, http.StatusBadRequest, "invalid_request", "no enabled chat widget for this brand matches the site origins: under Inbox, Support settings, add or update and enable a chat widget with matching allowed origins, or turn this switch off")
+			return
+		}
+	}
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `UPDATE site_keys SET name = $3, brand_id = $4, origins = $5, excluded_params = $6, tests = $7, capture_clicks = $8, capture_forms = $9, capture_errors = $10, chatgpt_pixel = $11, meta_pixel = $12, tiktok_pixel = $13 WHERE id = $1 AND workspace_id = $2`,
-			cur.ID, a.WorkspaceID, name, brand, origins, excluded, onOff(tests), clicks, forms, errs, pixel, metaPixel, tiktokPixel); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE site_keys SET name = $3, brand_id = $4, origins = $5, excluded_params = $6, tests = $7, capture_clicks = $8, capture_forms = $9, capture_errors = $10, chatgpt_pixel = $11, meta_pixel = $12, tiktok_pixel = $13, chat_widget = $14 WHERE id = $1 AND workspace_id = $2`,
+			cur.ID, a.WorkspaceID, name, brand, origins, excluded, onOff(tests), clicks, forms, errs, pixel, metaPixel, tiktokPixel, chatWidget); err != nil {
 			return err
 		}
-		return record(ctx, tx, &a.principal, a.WorkspaceID, "site_key.updated", "site_key", cur.ID, map[string]any{"brand_id": brand, "origins": len(origins), "excluded_params": len(excluded), "tests": tests, "capture_clicks": clicks, "capture_forms": forms, "capture_errors": errs, "chatgpt_pixel": pixel, "meta_pixel": metaPixel, "tiktok_pixel": tiktokPixel})
+		return record(ctx, tx, &a.principal, a.WorkspaceID, "site_key.updated", "site_key", cur.ID, map[string]any{"brand_id": brand, "origins": len(origins), "excluded_params": len(excluded), "tests": tests, "capture_clicks": clicks, "capture_forms": forms, "capture_errors": errs, "chatgpt_pixel": pixel, "meta_pixel": metaPixel, "tiktok_pixel": tiktokPixel, "chat_widget": chatWidget})
 	})
 	if s.allocError(w, r, err) {
 		return
@@ -701,6 +732,9 @@ type siteKeyRow struct {
 	// The script loads the pixel the brand's Meta Ads or TikTok Ads
 	// conversions go to.
 	metaPixel, tiktokPixel bool
+	// The script loads the brand's matching enabled support chat widget
+	// (site_widgets.go).
+	chatWidget bool
 	// The country of the batch's visitor, set per request: from the site's
 	// own proxy ("proxy") or the IP database ("ip"); "" when neither knows.
 	country, countrySource string

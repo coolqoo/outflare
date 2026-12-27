@@ -463,6 +463,7 @@ func (s *Server) chatLoader(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=300")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cross-Origin-Resource-Policy", "cross-origin")
 	_, _ = w.Write([]byte(strings.Replace(supportChatLoader, "/*CONFIG*/{}", string(cfg), 1)))
 	metrics.SupportChatRequest("loader", "ok")
 }

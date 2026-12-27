@@ -34761,6 +34761,48 @@ paths:
       responses:
         "204": { description: Allowed. }
         default: { $ref: "#/components/responses/Error" }
+  /v1/site/widgets:
+    post:
+      operationId: getSiteWidgets
+      summary: Resolve functional website widgets
+      description: |
+        Public: the website's site key and request Origin identify the allowed page.
+        This read-only configuration request does not record an event, consume analytics quota,
+        or set cookies. Send JSON as text/plain to skip CORS preflight.
+      tags: [support]
+      requestBody:
+        required: true
+        content:
+          text/plain:
+            schema: { type: string }
+          application/json:
+            schema:
+              type: object
+              required: [key]
+              properties:
+                key: { type: string, example: ofk_test_not_a_real_key }
+      responses:
+        "200":
+          description: Matching enabled widgets, or an empty object.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  chat:
+                    type: object
+                    required: [key]
+                    properties:
+                      key: { type: string, description: "The matching support widget's public key." }
+        default: { $ref: "#/components/responses/Error" }
+    options:
+      operationId: getSiteWidgetsPreflight
+      summary: CORS preflight for website widgets
+      description: Public.
+      tags: [support]
+      responses:
+        "204": { description: Allowed. }
+        default: { $ref: "#/components/responses/Error" }
   /v1/site/replay:
     post:
       operationId: sendSiteReplay
@@ -69916,7 +69958,7 @@ components:
         ignored: { type: string, enum: ["off"], description: "Set when nothing was taken in because the workspace hasn't turned it on." }
     SiteKey:
       type: object
-      required: [id, name, key, brand_id, origins, excluded_params, previous_expires_at, events_today, bots_today, created_at, last_used_at, rotated_at, proxy_secret_at, identify_secret_at, snippet, tests, capture_clicks, capture_forms, capture_errors, chatgpt_pixel, chatgpt_pixel_id, meta_pixel, meta_pixel_id, tiktok_pixel, tiktok_pixel_id, flicker_guard, own_domain]
+      required: [id, name, key, brand_id, origins, excluded_params, previous_expires_at, events_today, bots_today, created_at, last_used_at, rotated_at, proxy_secret_at, identify_secret_at, snippet, tests, capture_clicks, capture_forms, capture_errors, chatgpt_pixel, chatgpt_pixel_id, meta_pixel, meta_pixel_id, tiktok_pixel, tiktok_pixel_id, chat_widget, chat_widget_key, flicker_guard, own_domain]
       properties:
         id: { type: string, format: uuid }
         name: { type: string, description: Usually the site's domain. }
@@ -69943,6 +69985,8 @@ components:
         meta_pixel_id: { type: string, description: "The pixel the brand's Meta Ads conversions go to; empty when the brand sends Meta Ads no conversions, and then meta_pixel can't be turned on." }
         tiktok_pixel: { type: boolean, description: "The same for TikTok's pixel, the one the brand's TikTok Ads conversions go to. Off by default." }
         tiktok_pixel_id: { type: string, description: "The pixel the brand's TikTok Ads conversions go to; empty when the brand sends TikTok Ads no conversions, and then tiktok_pixel can't be turned on." }
+        chat_widget: { type: boolean, description: "The script loads the brand's matching enabled support chat widget, so the site needs no separate chat embed snippet. Off by default." }
+        chat_widget_key: { type: string, description: "One representative key of the brand's enabled support chat widgets matching these site origins (the first enabled widget for an unrestricted site key); empty when none match. The actual widget depends on the visitor's origin. Cannot turn chat_widget on while empty." }
         flicker_guard: { type: string, description: "Optional: a short script for the top of the site's <head>, above everything else. On a returning visitor's next visit it hides just the parts their test versions change, for a second at most, so they never see the original first." }
         own_domain: { $ref: "#/components/schemas/SiteOwnDomain" }
     SourceMap:
@@ -70634,6 +70678,7 @@ components:
         chatgpt_pixel: { type: boolean, description: "Load the brand's ChatGPT Ads pixel from the script, with the signed-in visitor's hashed email and id (off by default). Refused with invalid_request until the brand's ChatGPT Ads connection has a Pixel ID." }
         meta_pixel: { type: boolean, description: "Load the pixel the brand's Meta Ads conversions go to from the script, and send it the conversions a page causes with the server's event id (off by default). Refused with invalid_request until the brand sends Meta Ads a conversion." }
         tiktok_pixel: { type: boolean, description: "Load the pixel the brand's TikTok Ads conversions go to from the script, and send it the conversions a page causes with the server's event id (off by default). Refused with invalid_request until the brand sends TikTok Ads a conversion." }
+        chat_widget: { type: boolean, description: "Load the brand's matching enabled support chat widget from the script (off by default). Turning on, moving brands while on, or changing origins while on is refused with invalid_request until an enabled widget for the brand matches the site origins." }
     ConnectionHook:
       type: object
       description: A connection's live updates, its own webhook address.

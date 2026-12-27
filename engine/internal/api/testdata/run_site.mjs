@@ -40,6 +40,9 @@
 // TikTok's. It prints the calls each pixel got (metaq and ttq for the
 // ones the script loaded) and the scripts added to <head>. trackProps
 // are the properties of the track event, trackId its messageId.
+// widgets is what the widget configuration answer says about built-in widgets ({chat:
+// {key}}); with outflareChat the page already ran the standalone chat
+// loader; scriptSrc overrides the script's own src URL.
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
@@ -113,7 +116,7 @@ const appended = [];
 const spots = Array.from({ length: opt.policySpots || 0 }, () => ({ innerHTML: "", querySelector: () => null }));
 const document = {
   readyState: opt.loaded ? "complete" : "loading",
-  currentScript: { src: "https://app.outflare.example/site.js", getAttribute: (k) => attrs[k] ?? null },
+  currentScript: { src: opt.scriptSrc || "https://app.outflare.example/site.js", getAttribute: (k) => attrs[k] ?? null },
   referrer: opt.referrer || "",
   title: "",
   get cookie() { return [...jar].map(([k, v]) => k + "=" + v).join("; "); },
@@ -160,7 +163,13 @@ let bannerAsks = 0;
 const cookieReports = [];
 const tracked = [];
 const bodies = [];
+let widgetAsks = 0;
 const fetch = (url, init) => {
+  if (url.endsWith("/v1/site/widgets")) {
+    widgetAsks++;
+    const status = opt.widgetStatus || 200;
+    return Promise.resolve({ok: status === 200, status, json: () => Promise.resolve(opt.widgets || {})});
+  }
   if (url.includes("/v1/site/cookie-policy")) {
     return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve("<div>policy</div>") });
   }
@@ -203,6 +212,7 @@ if (opt.fbq) window.fbq = (...a) => fbq.push(a);
 const oaiq = [];
 if (opt.oaiq) window.oaiq = (...a) => oaiq.push(a);
 if (opt.ttq) window.ttq = [];
+if (opt.outflareChat) window.__outflareChat = true;
 const ctx = vm.createContext({
   window, document, history, location: loc, URL, URLSearchParams, Intl, Date, Math, JSON, Array,
   navigator: { language: opt.language || "en", sendBeacon: () => true, globalPrivacyControl: !!opt.gpc },
@@ -227,7 +237,7 @@ for (let i = 0; i < 10; i++) {
   await new Promise((r) => setImmediate(r));
   while (timers.length) timers.shift()();
 }
-console.log(JSON.stringify({ anon: window.outflare.anonymousId(), href, posts, flagAsks, flagBodies, identifies, got, classes: [...classes].sort(), tracked, stored: Object.fromEntries(storage),
+console.log(JSON.stringify({ anon: window.outflare.anonymousId(), href, posts, widgetAsks, flagAsks, flagBodies, identifies, got, classes: [...classes].sort(), tracked, stored: Object.fromEntries(storage),
   choices, bannerAsks, cookieReports, policy: spots.map((s) => s.innerHTML), local: Object.fromEntries(local), state, consent: window.outflare.consent(), dataLayer: (window.dataLayer || []).map((a) => [...a]), uetq: window.uetq || null, fbq, ran,
   metaq: opt.fbq ? [] : ((window.fbq || {}).queue || []).map((a) => [...a]), ttq: opt.ttq ? [...window.ttq] : [...(window.ttq || [])].map((a) => [...a]),
   oaiq: opt.oaiq ? oaiq : ((window.oaiq || {}).q || []).map((a) => [...a]), scripts: appended.filter((n) => n.src).map((n) => n.src),

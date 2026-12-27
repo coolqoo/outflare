@@ -110,7 +110,7 @@ Ad blockers drop scripts and requests to analytics hosts, and Safari keeps a coo
 
 The snippet sends its events to the same path (`/ofx/v1/site/events`), so they go to your own domain. When the visitor has consented, the answer sets `of_aid` from the server on your domain, which browsers keep for its full year, and your own server can read the cookie at sign-up to send `identify`.
 
-Forward `/ofx/site.js` and `/ofx/v1/site/events` to `https://app.outflare.ai/site.js` and `https://app.outflare.ai/v1/site/events` (or your own install). For example, with a Next.js rewrite:
+Forward `/ofx/site.js`, `/ofx/v1/site/events` and, if you turn on the [Support chat widget](#built-in-widgets-support-chat), `/ofx/v1/site/widgets` and `/ofx/chat/<key>/widget.js` (or forward all of `/ofx/*`) to `https://app.outflare.ai` (or your own install). For example, with a Next.js rewrite:
 
 ```js
 rewrites: async () => [{ source: "/ofx/:path*", destination: "https://app.outflare.ai/:path*" }]
@@ -330,6 +330,21 @@ Only conversions the page can send exactly as the server does go from the page: 
 If the page still carries the platform's own snippet, the script does nothing for that platform: it loads no second copy and sends no events, because the page's own code may send them already. Take the snippet off the site to let the script do it.
 
 A site with a Content Security Policy allows `https://connect.facebook.net` in `script-src` and `https://www.facebook.com` in `connect-src` and `img-src` for Meta, and `https://analytics.tiktok.com` in `script-src` and `connect-src` for TikTok.
+
+## Built-in widgets (Support chat)
+
+The same snippet can load your brand's enabled [Support chat widget](support-inbox.md#chat-on-your-website), so sites that already run `site.js` need no second script tag.
+
+1. Add and enable a chat widget for the brand under **Inbox → Support settings** (the cog at the top of the views column).
+2. On **Website tracking**, turn on **Load the Support chat widget** on the site's script (`chat_widget` on the site key). Until the brand has an enabled chat widget matching at least one of the site key's allowed origins, the switch cannot be turned on and links to Support settings. For a site key with no origin restriction, any enabled widget for its brand is eligible. A key shown in settings is an example of a matching widget; the actual widget depends on the visitor's origin.
+
+From the next page a visitor opens, `site.js`:
+
+- **Matches the page's origin.** Outflare returns the brand's enabled chat widget whose `allowed_origins` match the request's `Origin`, preferring an exact origin match over a wildcard (such as `https://*.example.com`). Pages whose origin matches no enabled widget load nothing, matching the chat iframe's `frame-ancestors` policy.
+- **Avoids duplicates.** If the page already includes the standalone chat embed script (`/chat/ofw_.../widget.js`) or `window.__outflareChat` is already set, `site.js` leaves it in charge and does not load a second copy.
+- **Loads without analytics or marketing consent or event quota.** The chat widget is a functional, user-initiated support widget, so it is not gated on analytics or marketing consent choices. It resolves the matching widget afresh using a separate request to /v1/site/widgets, not the analytics event response.
+- **Follows your own-domain proxy.** When `site.js` is served from your own domain (such as `/ofx/site.js`), it loads the widget from the same base path (`/ofx/chat/<key>/widget.js`), so the `/ofx/` rewrite covers it automatically.
+- **Can be skipped per page or site.** Add `data-chat="off"` to the `site.js` tag to keep the chat widget off on that page, or `data-widgets="off"` to turn off all built-in widgets loaded by `site.js`.
 
 ## Recordings and heatmaps
 

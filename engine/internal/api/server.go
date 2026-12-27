@@ -184,6 +184,8 @@ type Server struct {
 	replayCache replayCache
 	// pixelCache remembers each brand's ad pixel for the website script.
 	pixelCache sitePixelCache
+	// Functional widget requests have independent limits from analytics events.
+	widgetLimit, widgetProxyLimit *rateLimiter
 	// cookieReports takes what browsers see of a site's cookies.
 	cookieReports *cookies.Reporter
 	flagCache     flagCache
@@ -430,6 +432,8 @@ func NewServer(pool *pgxpool.Pool, log *slog.Logger, opts Options) *Server {
 		registerLimit:    &rateLimiter{name: "register", limit: 30, window: time.Hour},
 		siteIPLimit:      &rateLimiter{name: "site_ip", limit: 300, window: time.Minute},
 		siteKeyLimit:     &rateLimiter{name: "site_key", limit: 6000, window: time.Minute},
+		widgetLimit:      &rateLimiter{name: "site_widget", limit: 6000, window: time.Minute},
+		widgetProxyLimit: &rateLimiter{name: "site_widget_visitor", limit: 600, window: time.Minute},
 		siteVisitorLimit: &rateLimiter{name: "site_visitor", limit: 600, window: time.Minute},
 		postbackLimit:    &rateLimiter{name: "tracker_postback", limit: 6000, window: time.Minute},
 		helpIPLimit:      &rateLimiter{name: "help_ip", limit: 300, window: time.Minute},
