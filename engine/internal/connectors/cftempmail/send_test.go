@@ -172,7 +172,7 @@ func TestReadOnlyRouteInspection(t *testing.T) {
 		case "/api/mail/config":
 			fmt.Fprint(w, `{"senders":["Info@EXAMPLE.com","*@other.test"],"separateSecret":true}`)
 		case "/api/emails":
-			fmt.Fprint(w, `{"page":1,"pageSize":1,"totalPages":0,"items":[]}`)
+			fmt.Fprint(w, `{"page":1,"pageSize":1,"total":0,"totalPages":0,"hasMore":false,"nextCursor":null,"items":[]}`)
 		default:
 			t.Error("unexpected send or settings endpoint")
 		}

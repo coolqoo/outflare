@@ -32,7 +32,7 @@ func TestCFSupportComposeEndToEnd(t *testing.T) {
 	var publishIncoming atomic.Bool
 	const rfc = "<out-01@receiver.example>"
 	const ext = "83000000-1111-4111-8111-000000000001"
-	detail := map[string]any{"id": ext, "address": sender, "toAddress": sender, "sender": customer, "replyTo": customer, "subject": "Re: Original question", "textBody": "Thanks for your help", "messageId": "<incoming@customer.example>", "inReplyTo": rfc, "references": []string{rfc}, "receivedAt": "2026-12-23T12:00:00Z", "isRead": false}
+	detail := map[string]any{"id": ext, "address": "forwarded@example.com", "toAddress": sender, "sender": customer, "replyTo": customer, "subject": "Re: Original question", "textBody": "Thanks for your help", "messageId": "<incoming@customer.example>", "inReplyTo": rfc, "references": []string{rfc}, "receivedAt": "2026-12-23T12:00:00Z", "isRead": false}
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/emails":
@@ -45,7 +45,10 @@ func TestCFSupportComposeEndToEnd(t *testing.T) {
 			}
 			page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 			size, _ := strconv.Atoi(r.URL.Query().Get("pageSize"))
-			_ = json.NewEncoder(w).Encode(map[string]any{"page": page, "pageSize": size, "totalPages": 1, "items": items})
+			if page == 0 {
+				page = 1
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"page": page, "pageSize": size, "total": len(items), "totalPages": (len(items) + size - 1) / size, "hasMore": false, "nextCursor": nil, "items": items})
 		case "/api/emails/" + ext:
 			_ = json.NewEncoder(w).Encode(detail)
 		case "/api/mail/config":

@@ -32,7 +32,7 @@ func TestCFOutboundGrant(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/api/emails":
-			fmt.Fprint(w, `{"page":1,"pageSize":1,"totalPages":0,"items":[]}`)
+			fmt.Fprint(w, `{"page":1,"pageSize":1,"total":0,"totalPages":0,"hasMore":false,"nextCursor":null,"items":[]}`)
 		case "/api/mail/config":
 			probe.Add(1)
 			switch route.Load() {

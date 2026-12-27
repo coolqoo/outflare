@@ -36,22 +36,18 @@ func TestCFTempMailInbox(t *testing.T) {
 		case "/api/emails":
 			q := r.URL.Query()
 			if q.Get("pageSize") == "1" {
-				fmt.Fprint(w, `{"page":1,"pageSize":1,"totalPages":1,"items":[]}`)
+				fmt.Fprint(w, `{"page":1,"pageSize":1,"total":0,"totalPages":0,"hasMore":false,"nextCursor":null,"items":[]}`)
 				return
 			}
-			if q.Get("to_address") != addr {
-				t.Error("expected the bound recipient on every page")
+			if q.Get("to_address") != addr || q.Get("address") != "" || q.Get("includeTotal") != "0" {
+				t.Error("expected modern bound To query")
 			}
-			switch q.Get("page") {
-			case "1":
-				json.NewEncoder(w).Encode(map[string]any{"page": 1, "pageSize": 20, "totalPages": 3, "items": []any{row(first, addr), row(second, "wrong@example.com")}})
-			case "2":
-				json.NewEncoder(w).Encode(map[string]any{"page": 2, "pageSize": 20, "totalPages": 3, "items": []any{row(third, addr)}})
-			case "3":
-				fmt.Fprint(w, `{"page":3,"pageSize":20,"totalPages":3,"items":[]}`)
-			default:
-				t.Error("unexpected page")
+			if q.Get("since") != "" {
+				fmt.Fprint(w, `{"page":1,"pageSize":20,"total":0,"totalPages":0,"hasMore":false,"nextCursor":null,"items":[]}`)
+				return
 			}
+			json.NewEncoder(w).Encode(map[string]any{"page": 1, "pageSize": 20, "total": 3, "totalPages": 1, "hasMore": false, "nextCursor": nil, "items": []any{row(first, addr), row(second, "wrong@example.com"), row(third, addr)}})
+
 		case "/api/emails/" + first:
 			details.Add(1)
 			json.NewEncoder(w).Encode(row(first, addr))

@@ -47,7 +47,7 @@ func TestCFSupportDispatch(t *testing.T) {
 	add := func(to, author, replyTo, subject, rfc, parent string) {
 		mu.Lock()
 		defer mu.Unlock()
-		rec := map[string]any{"id": fmt.Sprintf("00000000-0000-4000-8000-%012d", len(incoming)+1), "toAddress": to, "sender": author,
+		rec := map[string]any{"id": fmt.Sprintf("00000000-0000-4000-8000-%012d", len(incoming)+1), "address": "forwarded@example.com", "toAddress": to, "sender": author,
 			"subject": subject, "textBody": "customer question", "receivedAt": time.Now().UTC().Format(time.RFC3339Nano),
 			"messageId": rfc, "replyTo": replyTo}
 		if replyTo == "" {
@@ -116,7 +116,7 @@ func TestCFSupportDispatch(t *testing.T) {
 					}
 				}
 			}
-			json.NewEncoder(w).Encode(map[string]any{"page": 1, "totalPages": 1, "pageSize": size, "items": rows})
+			json.NewEncoder(w).Encode(map[string]any{"page": 1, "total": len(rows), "totalPages": (len(rows) + size - 1) / size, "pageSize": size, "hasMore": false, "nextCursor": nil, "items": rows})
 		default:
 			for _, row := range incoming {
 				if r.URL.Path == "/api/emails/"+row["id"].(string) {
