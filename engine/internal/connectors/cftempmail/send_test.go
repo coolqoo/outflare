@@ -74,7 +74,7 @@ func TestWorkerSendOutcomes(t *testing.T) {
 		kind     string
 		wantID   bool
 	}{
-		{"accepted_no_rfc", 202, `{"id":"out","providerId":"<receipt@looks.like.a.header>","messageId":null,"status":"accepted"}`, nil, "", true},
+		{"accepted_no_rfc", 202, `{"id":"out","providerId":"<receipt@looks.like.a.header.test>","messageId":null,"status":"accepted"}`, nil, "", true},
 		{"accepted_invalid_rfc", 202, `{"id":"out","providerId":"provider","messageId":"<x@d>\r\ny","status":"accepted"}`, nil, "", true},
 		{"accepted_without_receipt", 202, `{"status":"accepted"}`, ErrSendUnknown, "", false},
 		{"wrong_http_success", 200, `{"id":"out","status":"accepted"}`, ErrSendUnknown, "", false},
@@ -170,7 +170,7 @@ func TestReadOnlyRouteInspection(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/api/mail/config":
-			fmt.Fprint(w, `{"senders":["Info@EXAMPLE.com","*@other.org"],"separateSecret":true}`)
+			fmt.Fprint(w, `{"senders":["Info@EXAMPLE.com","*@other.test"],"separateSecret":true}`)
 		case "/api/emails":
 			fmt.Fprint(w, `{"page":1,"pageSize":1,"totalPages":0,"items":[]}`)
 		default:
@@ -183,14 +183,14 @@ func TestReadOnlyRouteInspection(t *testing.T) {
 	for _, tc := range []struct {
 		address string
 		want    bool
-	}{{"iNfo@example.com", true}, {"alice+sales@other.org", true}, {"alice@sub.other.org", false}, {"sales@example.com", false}} {
+	}{{"iNfo@example.com", true}, {"alice+sales@other.test", true}, {"alice@sub.other.test", false}, {"sales@example.com", false}} {
 		ok, err := (Connector{}).CanSend(context.Background(), cl, creds, tc.address)
 		if err != nil || ok != tc.want {
 			t.Errorf("%s: got %t %v", tc.address, ok, err)
 		}
 	}
 	before := calls
-	if ok, _ := (Connector{}).CanSend(context.Background(), cl, creds, "*@other.org"); ok {
+	if ok, _ := (Connector{}).CanSend(context.Background(), cl, creds, "*@other.test"); ok {
 		t.Error("accepted a wildcard binding")
 	}
 	delete(creds, "send_key")
@@ -246,7 +246,7 @@ func TestValidAddressFollowsWorkerBareMailboxGrammar(t *testing.T) {
 			t.Errorf("rejected valid mailbox: %q", address)
 		}
 	}
-	for _, address := range []string{"*@example.com", "A <a@example.com>", "a..b@example.com", "u@localhost", "u@-host.example", "u@exämple.org", "a@b.com\nBcc:c@d.net", strings.Repeat("x", 65) + "@example.org", "u@" + strings.Repeat("x", 64) + ".net"} {
+	for _, address := range []string{"*@example.com", "A <a@example.com>", "a..b@example.com", "u@localhost", "u@-host.example", "u@exämple.org", "a@b.example\nBcc:c@d.example", strings.Repeat("x", 65) + "@example.org", "u@" + strings.Repeat("x", 64) + ".net"} {
 		if ValidAddress(address) {
 			t.Errorf("accepted invalid mailbox: %q", address)
 		}
