@@ -362,6 +362,27 @@ export function registerSupportTools(server: McpServer, gtm: MissionClient, work
   );
 
   server.registerTool(
+    "start_support_email",
+    {
+      title: "Start a customer support email",
+      description:
+        "Queue one plain-text service email from an explicitly enabled CF Temp Mail support address of this brand. " +
+        "Use a first-party customer or someone who already contacted this brand's Support, never a prospect list or marketing campaign. " +
+        "Show the person the address, sender and email and get their go-ahead. Reuse the same request_id if the response is lost. Queued is not delivered.",
+      inputSchema: {
+        brand: brandRef,
+        mailbox_id: id.describe("Choose the exact support mailbox with cf_send_ready=true in this brand."),
+        to: z.string().email().max(254),
+        subject: z.string().min(1).max(255),
+        body: z.string().min(1).max(20000),
+        request_id: id.describe("A new UUID for this intended send; keep it identical on retry."),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    },
+    ({ brand, ...body }) => call(() => onBrand(brand, (b) => gtm.POST("/v1/brands/{brand}/support/email", { params: { path: { brand: b } }, body }))),
+  );
+
+  server.registerTool(
     "reply_support_conversation",
     {
       title: "Reply to a customer",
@@ -374,10 +395,12 @@ export function registerSupportTools(server: McpServer, gtm: MissionClient, work
         body: z.string().min(1).max(20000).describe("Plain text."),
         status: z.enum(["pending", "closed", "open"]).optional(),
         assistant_run_id: z.string().uuid().optional().describe("The assistant's draft this reply came from (draft_support_reply), so its report counts it."),
+        confirmed_to: z.string().email().max(254).optional().describe("Only when the ticket has confirm_reply_to=true: show the exact contact.email to the person and ask them to confirm it is the intended recipient. Never infer the original Reply-To or change the address."),
+        request_id: id.optional().describe("One UUID for this intended reply. Reuse it after a lost response (for 24 hours)."),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     },
-    ({ brand, conversation_id, ...body }) => call(() => onBrand(brand, (b) => gtm.POST("/v1/brands/{brand}/support/conversations/{id}/replies", { params: { path: { brand: b, id: conversation_id } }, body }))),
+    ({ brand, conversation_id, request_id, ...body }) => call(() => onBrand(brand, (b) => gtm.POST("/v1/brands/{brand}/support/conversations/{id}/replies", { params: { path: { brand: b, id: conversation_id } }, headers: request_id ? { "Idempotency-Key": request_id } : undefined, body }))),
   );
 
   server.registerTool(

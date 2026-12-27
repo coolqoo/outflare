@@ -259,7 +259,6 @@ func Run(ctx context.Context, log *slog.Logger, cmd string, exts ...Extension) e
 	send.Register(queue)
 	syncer := &inbox.Syncer{Pool: pool, Mail: mail, Log: log}
 	syncer.Register(queue)
-	(&support.Sender{Pool: pool, Mail: mail, Log: log}).Register(queue)
 	alloc := &allocation.Service{Pool: pool, Log: log}
 	alloc.Register(queue)
 	infraSvc := &infra.Service{Pool: pool, Mail: mail, Log: log}
@@ -269,6 +268,7 @@ func Run(ctx context.Context, log *slog.Logger, cmd string, exts ...Extension) e
 	connectors.AddMetadataClients(oauthApps, registry, cfg.PublicURL)
 	integrations := &connectors.Store{Pool: pool, Box: box, Registry: registry, Client: connectorHTTP,
 		OAuthApps: oauthApps}
+	(&support.Sender{Pool: pool, Mail: mail, Connectors: integrations, Log: log}).Register(queue)
 	syncer.Connectors = integrations
 	tokens.Integrations = integrations
 	send.Platforms = integrations

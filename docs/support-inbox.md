@@ -1,5 +1,7 @@
 # Support inbox
 
+Using a self-hosted CF Temp Mail Worker? [Enable a specific Support address for replies, new customer emails and offline chat mail.](cf-temp-mail.md#enable-sending-from-one-support-address) Existing addresses stay receive-only until separately authorized. A private email reply through the Worker does not appear in an anonymous visitor’s chat; only a verified matching email identity can reconnect those threads.
+
 The support inbox is where a team answers customers who write in. Each email from a customer becomes part of a **conversation**: the team reads it, assigns it, leaves notes for each other, replies in the same email thread and closes it. It lives in the **Inbox** in the web app: the views column there has a Support group (Your inbox, Unassigned, Overdue, Open, Waiting on customer, Closed) and a Sales group for replies to cold email, so one page holds both and each team picks the views that are theirs. An old Support address opens the same conversation in the Inbox.
 
 Each brand has its own support inbox. Its routes are under `/v1/brands/{brand}/support/` (the `...` below), apart from support mailboxes and the assistant settings and SLA policies set by scope, which stay under `/v1/workspaces/{ws}/support/`.

@@ -32,7 +32,10 @@ const awaySQL = `interval '2 minutes'`
 // supportMailboxSQL picks the active support mailbox of conversation c's
 // brand that a chat carries on from by email.
 const supportMailboxSQL = `SELECT mb.id FROM mailboxes mb WHERE mb.workspace_id = c.workspace_id AND mb.brand_id = c.brand_id
-	AND mb.purpose = 'support' AND mb.status = 'active' ORDER BY mb.created_at, mb.id LIMIT 1`
+	AND mb.purpose = 'support' AND mb.status = 'active'
+	AND ((mb.source <> 'cf_temp_mail' AND mb.has_login)
+		OR EXISTS (SELECT FROM cf_temp_mail_active_senders cf WHERE cf.mailbox_id=mb.id))
+	ORDER BY mb.created_at, mb.id LIMIT 1`
 
 // Online and Away: who is taking new chats for a brand right now. A
 // teammate is online while they say so and their Inbox checked in within

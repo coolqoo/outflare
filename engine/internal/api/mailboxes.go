@@ -78,6 +78,8 @@ type mailboxView struct {
 	// send, sync or warm it up itself.
 	HasLogin          bool `json:"has_login"`
 	CFSupportEligible bool `json:"cf_support_eligible"`
+	CFSendEnabled     bool `json:"cf_send_enabled"`
+	CFSendReady       bool `json:"cf_send_ready"`
 	// What each connected platform account reports about it.
 	Platforms []mailboxPlatform `json:"platforms"`
 	CreatedAt time.Time         `json:"created_at"`
@@ -172,7 +174,7 @@ func scanMailbox(r pgx.CollectableRow) (mailboxView, error) {
 		&senderID, &senderName, &senderConfirmed,
 		&asg.SequenceID, &asg.SequenceName, &asg.State, &asg.NextSequenceID, &asg.Source, &asg.Reason,
 		&lock.Kind, &lock.SequenceID, &lock.TeamID, &lock.Until, &lock.Note,
-		&asg.IntegrationName, &asgConfirmed, &m.HasLogin, &m.CFSupportEligible, &m.Platforms,
+		&asg.IntegrationName, &asgConfirmed, &m.HasLogin, &m.CFSupportEligible, &m.CFSendEnabled, &m.CFSendReady, &m.Platforms,
 		&m.Lifecycle.Stage, &m.Lifecycle.Reason, &m.Lifecycle.Until, &m.Lifecycle.ChangedAt, &m.Lifecycle.AutoRest, &m.Lifecycle.PlanID)
 	if senderID != nil {
 		m.Sender = &mailboxSender{ID: *senderID, Name: *senderName, Confirmed: senderConfirmed}
@@ -206,6 +208,8 @@ const mailboxSelect = `
 	       ma.sequence_id::text, sq.name, ma.state, ma.next_sequence_id::text, ma.source, ma.reason,
 	       lk.kind, lk.sequence_id::text, lk.team_id::text, lk.until, lk.note,
 	       ai.name, ma.link_id IS NULL OR ma.confirmed_at IS NOT NULL, m.has_login, CASE WHEN m.source='cf_temp_mail' THEN EXISTS (SELECT FROM cf_temp_mail_active_bindings v WHERE v.mailbox_id=m.id) ELSE false END,
+	       CASE WHEN m.source='cf_temp_mail' THEN EXISTS (SELECT FROM cf_temp_mail_sync b WHERE b.mailbox_id=m.id AND b.send_enabled) ELSE false END,
+	       CASE WHEN m.source='cf_temp_mail' THEN EXISTS (SELECT FROM cf_temp_mail_active_senders v WHERE v.mailbox_id=m.id) ELSE false END,
 	       COALESCE((SELECT jsonb_agg(jsonb_build_object('integration_id', mp.integration_id, 'integration_name', pi.name, 'status', mp.status,
 	                 'status_reason', mp.status_reason, 'daily_limit', mp.daily_limit, 'warmup_enabled', mp.warmup_enabled, 'warmup_score', mp.warmup_score,
 	                 'campaigns', cardinality(mp.campaign_ids), 'observed_at', mp.observed_at) ORDER BY pi.name)
@@ -522,7 +526,7 @@ func (s *Server) updateMailbox(w http.ResponseWriter, r *http.Request) {
 		// Resuming re-verifies: the mailbox only sends again once its
 		// connection checks pass.
 		if source == "cf_temp_mail" && (req.PoolID.Set || req.Warmup != nil || req.DailyLimit != nil || req.MinGap != nil) {
-			return errInvalid("CF Temp Mail is receive only")
+			return errInvalid("CF Temp Mail does not support outreach pools, limits or warm-up; enable a Support sender in Support settings")
 		}
 		newStatus := oldStatus
 		if req.Status != nil {

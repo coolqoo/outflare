@@ -427,9 +427,17 @@ func (s *Server) runAssistant(ctx context.Context, ws, conv, message, trigger st
 	start := time.Now()
 	var brand *string
 	var channel, status, subject string
-	if err := s.pool.QueryRow(ctx, `SELECT brand_id::text, channel, status, subject FROM support_conversations
-		WHERE id = $1 AND workspace_id = $2`, conv, ws).Scan(&brand, &channel, &status, &subject); err != nil {
+	var workerEmail bool
+	if err := s.pool.QueryRow(ctx, `SELECT c.brand_id::text, c.channel, c.status, c.subject,
+		EXISTS(SELECT FROM mailboxes mb WHERE mb.id=c.mailbox_id AND mb.source='cf_temp_mail')
+		FROM support_conversations c WHERE c.id=$1 AND c.workspace_id=$2`, conv, ws).Scan(&brand, &channel, &status, &subject, &workerEmail); err != nil {
 		return assistantRunView{}, err
+	}
+	// The Worker does not expose Auto-Submitted/DSN headers. In particular,
+	// a sweep may import old mail. A per-address send grant is permission to
+	// send an approved customer reply, not permission to auto-answer a backlog.
+	if workerEmail && mode == "auto" {
+		mode = "draft"
 	}
 	// The customer's message it answers, and what came before.
 	rows, err := s.pool.Query(ctx, `SELECT m.id::text, m.kind, m.body, m.from_email, m.auto_reply
@@ -732,7 +740,7 @@ func (s *Server) assistantSend(ctx context.Context, tx pgx.Tx, ws string, brand 
 	if err != nil {
 		return false, err
 	}
-	reply := support.Reply{WorkspaceID: ws, ConversationID: conv, Body: body, Who: emails.System}
+	reply := support.Reply{WorkspaceID: ws, ConversationID: conv, Body: body, Who: emails.System, Automatic: true}
 	if res.Action == "handoff" {
 		reply.Status = support.StatusOpen
 	}

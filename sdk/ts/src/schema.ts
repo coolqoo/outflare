@@ -20069,6 +20069,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/workspaces/{ws}/mailboxes/{id}/cf-outbound": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The workspace ID, or its slug (its name in web app URLs). IDs never change; a slug can, so store IDs. */
+                ws: components["parameters"]["Workspace"];
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Allow or revoke Support sending from one CF Temp Mail recipient
+         * @description An unrestricted signed-in workspace owner or admin can opt in a bound Support address in a live workspace.
+         *     Requires the same active Worker connection, an explicitly configured send secret and a matching sender
+         *     route. Enabling checks the configuration without sending mail. Disabling does not contact the Worker.
+         *     This is not a cold email or campaign sender. Credentials are never returned.
+         */
+        put: operations["setCFTempMailOutbound"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/workspaces/{ws}/cf-temp-mail/{id}/mailboxes": {
         parameters: {
             query?: never;
@@ -20084,7 +20111,7 @@ export interface paths {
         put?: never;
         /**
          * Connect one CF Temp Mail recipient to the regular Inbox or Support
-         * @description An unrestricted signed-in workspace owner or admin binds one exact Worker To address (to_address) to a brand served by the connection. Newly imported mail enters the selected inbox. Support readers and enabled support workflows can access support conversations. The same shared Worker can serve other brands through separate explicit address bindings. No sending.
+         * @description An unrestricted signed-in workspace owner or admin binds one exact Worker To address (to_address) to a brand served by the connection. Newly imported mail enters the selected inbox. Support readers and enabled support workflows can access support conversations. The same shared Worker can serve other brands through separate explicit address bindings. Binding alone does not enable sending.
          */
         post: operations["bindCFTempMailMailbox"];
         delete?: never;
@@ -24507,6 +24534,32 @@ export interface paths {
         patch: operations["updateBrandSupportConversation"];
         trace?: never;
     };
+    "/v1/brands/{brand}/support/email": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The brand's id. Brand data lives under /v1/brands/{brand}/, so it keeps its URLs wherever the brand is. */
+                brand: components["parameters"]["BrandID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start a one-to-one email conversation from an authorized CF Temp Mail Support address
+         * @description Queues a Support message using exactly the granted brand mailbox. The recipient must be a first-party
+         *     contact of this brand or have previously written to this brand by email/chat; sales prospects alone
+         *     are not eligible. Use the same request_id and payload to recover the original result; reusing
+         *     the key with changed content gives 409. A 201 indicates a queued message, not delivery to the recipient.
+         */
+        post: operations["startSupportEmail"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/brands/{brand}/support/conversations/{id}/replies": {
         parameters: {
             query?: never;
@@ -24525,7 +24578,7 @@ export interface paths {
          * @description Scope: inbox.manage. Emails the customer in the same thread: from the support mailbox the conversation came in
          *     on, or, for one that came by forwarding, through the workspace's email provider from the address the customer
          *     wrote to (409 `no_email_provider` or `email_domain_not_verified` until that is set up). It is sent in the
-         *     background: the message's `status` goes from sending to sent or failed (with `error`). The address must pass the policy check for mail a person asked for: an unsubscribe from marketing
+         *     background: the message's `status` goes from sending to sent (provider accepted) or failed. An ambiguous Worker outcome is unknown; check the provider before resending. The address must pass the policy check for mail a person asked for: an unsubscribe from marketing
          *     doesn't stop it, a bounce or a block does (409 `blocked`). The conversation becomes pending (waiting on the
          *     customer) unless `status` says otherwise, and the first reply sets `first_reply_at`.
          */
@@ -25149,7 +25202,7 @@ export interface paths {
          * Use a mailbox for support
          * @description Scope: mailboxes.manage. From now on the mailbox's new mail goes to the support inbox instead of the sales
          *     inbox, and sequences never send from it. 409 `mailbox_in_use` while it sends for a sequence or campaign
-         *     (take it off them first) or when Outflare only knows it from a sequencer and can't read it. An active CF Temp Mail recipient may be selected by an unrestricted signed-in workspace owner or admin. Its support conversations receive mail and accept internal notes, but cannot send replies.
+         *     (take it off them first) or when Outflare only knows it from a sequencer and can't read it. An active CF Temp Mail recipient may be selected by an unrestricted signed-in workspace owner or admin. It remains receive-only until an administrator separately enables Support sending for this address.
          */
         put: operations["addSupportMailbox"];
         post?: never;
@@ -66837,6 +66890,10 @@ export interface components {
             } | null;
             /** @description The mailbox currently has an active CF Temp Mail recipient binding for its brand. */
             cf_support_eligible?: boolean;
+            /** @description Persisted administrator opt-in for this exact Support sender, even while paused. */
+            cf_send_enabled?: boolean;
+            /** @description The granted sender is eligible in Outflare now; the Worker checks its sender route on submission. */
+            cf_send_ready?: boolean;
             /** @description False for a mailbox Outflare only knows from an outside sequencer. It can be allocated to that platform's campaigns, but Outflare cannot send from it, sync its inbox or warm it up. */
             has_login: boolean;
             /** @description What each connected sequencer account reports about it. */
@@ -69921,8 +69978,10 @@ export interface components {
              */
             mailbox_id: string | null;
             mailbox_email: string | null;
-            /** @description The source receives mail only. Internal notes and triage are available; email replies cannot be sent. */
+            /** @description The source currently receives mail only. Internal notes and triage are available; email replies cannot be sent. */
             receive_only?: boolean;
+            /** @description The Worker did not retain the original reply destination. Explicitly verify contact.email and send it as confirmed_to when replying. */
+            confirm_reply_to?: boolean;
             /**
              * @description How it came in: a connected support mailbox, forwarding to the brand's support address, the chat on the website, or copied from another tool (see source).
              * @enum {string}
@@ -69993,8 +70052,11 @@ export interface components {
             body: string;
             /** @description An out-of-office or other automatic answer. */
             auto_reply: boolean;
-            /** @enum {string} */
-            status: "received" | "sending" | "sent" | "failed" | "saved";
+            /**
+             * @description For CF Temp Mail, sent means provider acceptance, not delivery. Unknown means acceptance could not be confirmed; do not send again without checking.
+             * @enum {string}
+             */
+            status: "received" | "sending" | "sent" | "failed" | "saved" | "unknown";
             /** @description Why a reply wasn't sent. */
             error: string | null;
             /** Format: date-time */
@@ -70054,6 +70116,12 @@ export interface components {
             /** Format: date-time */
             last_synced_at: string | null;
             sync_error: string | null;
+            /** @description Mailbox source; cf_temp_mail for an exact Worker recipient binding. */
+            source?: string;
+            /** @description Persisted administrator opt-in for this exact Support sender, even while paused. */
+            cf_send_enabled?: boolean;
+            /** @description The granted sender is eligible in Outflare now; the Worker checks its sender route on submission. */
+            cf_send_ready?: boolean;
         };
         KnowledgeAnswer: {
             /**
@@ -112936,6 +113004,40 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    setCFTempMailOutbound: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The workspace ID, or its slug (its name in web app URLs). IDs never change; a slug can, so store IDs. */
+                ws: components["parameters"]["Workspace"];
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    enabled: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description Outbound permission after the change. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        enabled: boolean;
+                    };
+                };
+            };
+            202: components["responses"]["MissionHeld"];
+            default: components["responses"]["Error"];
+        };
+    };
     bindCFTempMailMailbox: {
         parameters: {
             query?: never;
@@ -119802,6 +119904,52 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    startSupportEmail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The brand's id. Brand data lives under /v1/brands/{brand}/, so it keeps its URLs wherever the brand is. */
+                brand: components["parameters"]["BrandID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    mailbox_id: string;
+                    /** Format: email */
+                    to: string;
+                    subject: string;
+                    body: string;
+                    /** Format: uuid */
+                    request_id: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The conversation and queued message, including exact replays. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        conversation_id: string;
+                        /**
+                         * Format: uuid
+                         * @description Local Support message UUID, not an RFC Message-ID or a provider receipt.
+                         */
+                        message_id: string;
+                    };
+                };
+            };
+            202: components["responses"]["MissionHeld"];
+            default: components["responses"]["Error"];
+        };
+    };
     replyBrandSupportConversation: {
         parameters: {
             query?: never;
@@ -119827,6 +119975,11 @@ export interface operations {
                      * @description The assistant's draft this reply came from: marks it sent, or edited when the body differs. 400 unless it is a draft waiting on this conversation.
                      */
                     assistant_run_id?: string;
+                    /**
+                     * Format: email
+                     * @description For a historical CF Temp Mail ticket with confirm_reply_to=true, explicitly confirm the exact displayed contact.email after checking it. This never changes the recipient; missing or mismatched confirmation is blocked. An action-gated agent cannot confirm without a person.
+                     */
+                    confirmed_to?: string;
                 };
             };
         };

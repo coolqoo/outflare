@@ -611,6 +611,17 @@ func actionHash(method, path, query string, body []byte) string {
 // alwaysPerson is why a change always waits for a person, whatever the
 // token's grants say, or "" when it doesn't.
 func (s *Server) alwaysPerson(ctx context.Context, ws string, r *http.Request, body []byte) (string, error) {
+	// Legacy Worker replies require the operator to confirm a potentially
+	// different destination than the original customer's Reply-To. A broad
+	// agent grant is not a person's confirmation of that address.
+	if r.Method == http.MethodPost && strings.HasSuffix(strings.TrimRight(r.URL.Path, "/"), "/replies") && strings.Contains(r.URL.Path, "/support/conversations/") {
+		var req struct {
+			ConfirmedTo string `json:"confirmed_to"`
+		}
+		if json.Unmarshal(body, &req) != nil || req.ConfirmedTo != "" {
+			return "confirming a legacy Support email destination always needs a person", nil
+		}
+	}
 	if heldForBuiltin(r.Method, r.URL.Path) {
 		return "changes to mailboxes, sending, sign-ins, tokens, webhooks, connections, suppressions and company context always need a person", nil
 	}

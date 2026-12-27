@@ -166,7 +166,7 @@ func scanMission(row pgx.Row) (missionView, error) {
 // emails to an address it chose (lifecycle emails too), and changes to
 // email providers, mailboxes, sending servers,
 // senders, sign-ins, webhooks, the suppression list and a brand's context.
-var builtinHeld = regexp.MustCompile(`^/v1/(workspaces|brands)/[^/]+/(inbox/[^/]+/reply|mailboxes/[^/]+/test-send|mailboxes|mailboxes/import|` +
+var builtinHeld = regexp.MustCompile(`^/v1/(workspaces|brands)/[^/]+/(inbox/[^/]+/reply|support/email|mailboxes/[^/]+/test-send|mailboxes|mailboxes/import|` +
 	`sending-servers(/.*)?|senders(/.*)?|webhooks(/.*)?|suppressions/[^/]+|context|brands/[^/]+/context|api-tokens(/.*)?|integrations(/.*)?|emails|email-providers(/.*)?)/?$`)
 
 // A mailbox by id: changing or removing one also waits for a person.

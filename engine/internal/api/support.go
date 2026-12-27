@@ -35,6 +35,7 @@ func (s *Server) routesSupport(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH "+brandBase+"/conversations/{id}", s.onBrand(manage, s.updateSupportConversation))
 	mux.HandleFunc("POST "+base+"/conversations/{id}/replies", s.inBrand(manage, s.replySupportConversation))
 	mux.HandleFunc("POST "+brandBase+"/conversations/{id}/replies", s.onBrand(manage, s.replySupportConversation))
+	mux.HandleFunc("POST "+brandBase+"/email", s.onBrand(manage, s.startSupportEmail))
 	mux.HandleFunc("POST "+base+"/conversations/{id}/notes", s.inBrand(manage, s.noteSupportConversation))
 	mux.HandleFunc("POST "+brandBase+"/conversations/{id}/notes", s.onBrand(manage, s.noteSupportConversation))
 	mux.HandleFunc("POST "+brandBase+"/conversations/{id}/hand-off", s.onBrand(manage, s.handOffSupportConversation))
@@ -87,9 +88,10 @@ type supportConversationView struct {
 		Name  string `json:"name"`
 		Email string `json:"email"`
 	} `json:"contact"`
-	MailboxID    *string `json:"mailbox_id"`
-	MailboxEmail *string `json:"mailbox_email"`
-	ReceiveOnly  bool    `json:"receive_only"`
+	MailboxID      *string `json:"mailbox_id"`
+	MailboxEmail   *string `json:"mailbox_email"`
+	ReceiveOnly    bool    `json:"receive_only"`
+	ConfirmReplyTo bool    `json:"confirm_reply_to,omitempty"`
 	// How it came in: mailbox (a connected support mailbox) or forwarding
 	// (the brand's support address); for forwarding, the address and the
 	// business's own address replies go out from.
@@ -160,7 +162,8 @@ const supportConversationSelect = `
 	SELECT c.id::text, c.brand_id::text, c.record_id::text, COALESCE(NULLIF(r.name, ''), ''),
 		COALESCE(NULLIF(c.contact_email, ''), (SELECT ri.value FROM record_identities ri WHERE ri.record_id = c.record_id AND ri.namespace = 'email'
 			AND ri.valid_to IS NULL ORDER BY ri.verified DESC, ri.valid_from LIMIT 1), ''),
-		c.mailbox_id::text, m.email, COALESCE(m.source='cf_temp_mail',false), CASE WHEN c.source <> 'outflare' THEN 'imported' WHEN c.channel = 'chat' THEN 'chat' WHEN c.inbound_address_id IS NOT NULL AND c.mailbox_id IS NULL THEN 'forwarding' ELSE 'mailbox' END,
+		c.mailbox_id::text, m.email, COALESCE(m.source='cf_temp_mail' AND NOT EXISTS (SELECT FROM cf_temp_mail_active_senders v WHERE v.mailbox_id=m.id AND v.brand_id=c.brand_id AND v.workspace_id=c.workspace_id),false),
+		COALESCE(m.source='cf_temp_mail' AND c.channel='email' AND NOT c.cf_reply_address_known,false), CASE WHEN c.source <> 'outflare' THEN 'imported' WHEN c.channel = 'chat' THEN 'chat' WHEN c.inbound_address_id IS NOT NULL AND c.mailbox_id IS NULL THEN 'forwarding' ELSE 'mailbox' END,
 		ia.local_part, c.reply_from, c.channel, c.subject, c.status,
 		c.assignee_id::text, COALESCE(NULLIF(u.name, ''), u.email), c.team_id::text, t.name,
 		c.tags, c.unread, c.last_from,
@@ -189,7 +192,7 @@ func (s *Server) scanSupportConversation(row pgx.CollectableRow) (supportConvers
 	var ratingRemark *string
 	var ratedAt *time.Time
 	var ai supportAIView
-	err := row.Scan(&v.ID, &v.BrandID, &v.RecordID, &v.Contact.Name, &v.Contact.Email, &v.MailboxID, &v.MailboxEmail, &v.ReceiveOnly,
+	err := row.Scan(&v.ID, &v.BrandID, &v.RecordID, &v.Contact.Name, &v.Contact.Email, &v.MailboxID, &v.MailboxEmail, &v.ReceiveOnly, &v.ConfirmReplyTo,
 		&v.Via, &v.InboundAddress, &v.ReplyFrom, &v.Channel, &v.Subject, &v.Status, &assigneeID, &assigneeName, &teamID, &teamName, &v.Tags, &v.Unread, &v.LastFrom,
 		&v.Preview, &v.Messages, &v.FirstMessageAt, &v.FirstReplyAt, &v.ClosedAt, &v.LastMessageAt, &v.CreatedAt,
 		&v.SLA.ReplyDueAt, &v.SLA.ReplyBreachedAt, &v.SLA.ResolveDueAt, &v.SLA.ResolveBreachedAt, &v.IdentityVerified, &v.VisitorSeenAt,
@@ -706,6 +709,7 @@ func (s *Server) replySupportConversation(w http.ResponseWriter, r *http.Request
 		Status string `json:"status"`
 		// The assistant's draft this reply came from, if any.
 		AssistantRunID string `json:"assistant_run_id"`
+		ConfirmedTo    string `json:"confirmed_to"`
 	}
 	if !decode(w, r, &req) || !supportBody(w, r, req.Body) {
 		return
@@ -737,7 +741,7 @@ func (s *Server) replySupportConversation(w http.ResponseWriter, r *http.Request
 				return err
 			}
 		}
-		reply := support.Reply{WorkspaceID: a.WorkspaceID, ConversationID: c.ID, AuthorID: a.UserID, Body: req.Body, Status: req.Status,
+		reply := support.Reply{WorkspaceID: a.WorkspaceID, ConversationID: c.ID, AuthorID: a.UserID, Body: req.Body, Status: req.Status, ConfirmedTo: req.ConfirmedTo,
 			Who: s.emailWho(ctx, a)}
 		if s.emails != nil {
 			reply.Provider = s.emails
@@ -916,14 +920,21 @@ func (s *Server) supportStats(w http.ResponseWriter, r *http.Request) {
 // ---- Support mailboxes ----
 
 type supportMailboxView struct {
-	ID           string     `json:"id"`
-	Email        string     `json:"email"`
-	DisplayName  string     `json:"display_name"`
-	BrandID      *string    `json:"brand_id"`
-	Status       string     `json:"status"`
-	LastSyncedAt *time.Time `json:"last_synced_at"`
-	SyncError    *string    `json:"sync_error"`
+	ID            string     `json:"id"`
+	Email         string     `json:"email"`
+	DisplayName   string     `json:"display_name"`
+	BrandID       *string    `json:"brand_id"`
+	Status        string     `json:"status"`
+	LastSyncedAt  *time.Time `json:"last_synced_at"`
+	SyncError     *string    `json:"sync_error"`
+	Source        string     `json:"source"`
+	CFSendEnabled bool       `json:"cf_send_enabled"`
+	CFSendReady   bool       `json:"cf_send_ready"`
 }
+
+const supportMailboxColumns = `id::text, email, display_name, brand_id::text, status, last_synced_at, sync_error, source,
+    CASE WHEN source='cf_temp_mail' THEN EXISTS (SELECT FROM cf_temp_mail_sync b WHERE b.mailbox_id=mailboxes.id AND b.send_enabled) ELSE false END,
+    CASE WHEN source='cf_temp_mail' THEN EXISTS (SELECT FROM cf_temp_mail_active_senders v WHERE v.mailbox_id=mailboxes.id) ELSE false END`
 
 func (s *Server) listSupportMailboxes(w http.ResponseWriter, r *http.Request) {
 	a := accessFrom(r.Context())
@@ -934,7 +945,7 @@ func (s *Server) listSupportMailboxes(w http.ResponseWriter, r *http.Request) {
 	args := []any{a.WorkspaceID}
 	clause := sel.sql("brand_id", &args)
 	rows, err := s.pool.Query(r.Context(), `
-		SELECT id::text, email, display_name, brand_id::text, status, last_synced_at, sync_error FROM mailboxes
+		SELECT `+supportMailboxColumns+` FROM mailboxes
 		WHERE workspace_id = $1 AND purpose = 'support'`+clause+` ORDER BY email`, args...)
 	if err != nil {
 		s.internal(w, r, err)
@@ -1020,8 +1031,8 @@ func (s *Server) setMailboxPurpose(w http.ResponseWriter, r *http.Request, purpo
 				return err
 			}
 		}
-		return tx.QueryRow(ctx, `SELECT id::text, email, display_name, brand_id::text, status, last_synced_at, sync_error FROM mailboxes WHERE id = $1`, id).
-			Scan(&view.ID, &view.Email, &view.DisplayName, &view.BrandID, &view.Status, &view.LastSyncedAt, &view.SyncError)
+		return tx.QueryRow(ctx, `SELECT `+supportMailboxColumns+` FROM mailboxes WHERE id = $1`, id).
+			Scan(&view.ID, &view.Email, &view.DisplayName, &view.BrandID, &view.Status, &view.LastSyncedAt, &view.SyncError, &view.Source, &view.CFSendEnabled, &view.CFSendReady)
 	})
 	var conflict supportConflict
 	switch {
